@@ -23,12 +23,15 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
+	"github.com/takutakahashi/agentapi-proxy/internal/core/esmcontrol"
 	corerepo "github.com/takutakahashi/agentapi-proxy/internal/core/repository"
 	sessionrunnercore "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/sessionttl"
+	"github.com/takutakahashi/agentapi-proxy/internal/modules/slackbot"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
@@ -116,6 +119,8 @@ type sessionConfigurationOwnerProvider interface {
 
 // SessionController handles session management endpoints
 type SessionController struct {
+	githubWebhookRepo      repositories.WebhookRepository
+	sandboxPolicies        repositories.SandboxPolicyRepository
 	shareController        *ShareController
 	scheduleManager        schedule.Manager
 	sessionManagerProvider SessionManagerProvider
@@ -243,12 +248,12 @@ func (c *SessionController) githubRepositoriesForSession(ctx context.Context, re
 		settingsName = userID
 	}
 	if settingsName != "" && c.settingsRepo != nil {
-		exists, err := c.settingsRepo.Exists(ctx, settingsName)
+		exists, err := c.settingsRepo.Exists(settingsaccess.Launch(ctx, settingsName), settingsName)
 		if err != nil {
 			return nil, fmt.Errorf("check scoped GitHub repositories: %w", err)
 		}
 		if exists {
-			settings, err := c.settingsRepo.FindByName(ctx, settingsName)
+			settings, err := c.settingsRepo.FindByName(settingsaccess.Launch(ctx, settingsName), settingsName)
 			if err != nil {
 				return nil, fmt.Errorf("load scoped GitHub repositories: %w", err)
 			}
@@ -429,24 +434,45 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 	}
 
 	sessionID := uuid.New().String()
-	if claims, ok := ctx.Get("trigger_execution_claims").(executiontoken.ExecutionClaims); ok {
+	var startReq entities.StartRequest
+	claims, triggered := ctx.Get("trigger_execution_claims").(executiontoken.ExecutionClaims)
+	if triggered {
 		sessionID = claims.SessionID
-		if existing := c.getSessionManager().GetSession(sessionID); existing != nil {
+	}
+	if err := ctx.Bind(&startReq); err != nil {
+		log.Print("Invalid start body, using defaults")
+	}
+	if triggered && claims.SlackBotID != "" && (claims.SlackRequestHash == "" || claims.SlackDryRun != dryRun || claims.SlackRequestHash != executiontoken.WebhookRequestDigest(startReq)) {
+		return echo.ErrForbidden
+	}
+	if triggered && claims.WebhookID != "" {
+		if dryRun || !c.admitWebhook(ctx.Request().Context(), claims, startReq) {
+			return echo.NewHTTPError(http.StatusConflict, "Webhook dispatch unavailable or already attempted")
+		}
+	} else if triggered && claims.ScheduleID != "" {
+		manager, ok := c.scheduleManager.(interface {
+			AdmitStart(context.Context, executiontoken.ExecutionClaims, *entities.StartRequest) error
+		})
+		if !ok || dryRun {
+			return echo.NewHTTPError(http.StatusConflict, "Schedule admission unavailable")
+		}
+		if err := manager.AdmitStart(ctx.Request().Context(), claims, &startReq); err != nil {
+			switch err {
+			case schedule.ErrDispatchIdentity, schedule.ErrDispatchReference, schedule.ErrDispatchMembership:
+				return echo.NewHTTPError(http.StatusConflict, err.Error())
+			case schedule.ErrExecutionUnavailable:
+				return echo.NewHTTPError(http.StatusConflict, "Schedule reservation expired or already attempted")
+			}
+			if errors.As(err, new(schedule.ErrScheduleNotFound)) {
+				return echo.NewHTTPError(http.StatusConflict, "Schedule reservation not found")
+			}
+
+			return echo.NewHTTPError(http.StatusConflict, "Schedule dispatch unavailable or already attempted")
+		}
+	} else {
+		if triggered && c.getSessionManager().GetSession(sessionID) != nil {
 			return ctx.JSON(http.StatusOK, map[string]interface{}{"session_id": sessionID})
 		}
-		if claims.ScheduleID != "" && !dryRun {
-			if c.scheduleManager == nil {
-				return echo.NewHTTPError(http.StatusServiceUnavailable, "Schedule execution manager unavailable")
-			}
-			if err := c.scheduleManager.BeginClaim(ctx.Request().Context(), claims.ScheduleID, claims.ExecutionID, sessionID, claims.ExpiresAt); err != nil {
-				return echo.NewHTTPError(http.StatusConflict, "Schedule dispatch unavailable or already attempted")
-			}
-		}
-	}
-
-	var startReq entities.StartRequest
-	if err := ctx.Bind(&startReq); err != nil {
-		log.Printf("Failed to parse request body (using defaults): %v", err)
 	}
 	sessionTTLDefault := c.interactiveSessionTTL
 	if claims, ok := ctx.Get("trigger_execution_claims").(executiontoken.ExecutionClaims); ok {
@@ -489,6 +515,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 	explicitDocker := startReq.Params != nil && startReq.Params.Docker != nil
 
 	// Get authorization context from middleware (guaranteed to be non-nil by AuthMiddleware)
+	if auth.GetAuthorizationContext(ctx) == nil || auth.GetAuthorizationContext(ctx).User == nil {
+		return echo.ErrUnauthorized
+	}
 	authzCtx := auth.GetAuthorizationContext(ctx)
 	user := authzCtx.User
 	userID := string(user.ID())
@@ -520,6 +549,12 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		startReq.Scope = entities.ResourceScope(resolvedScope)
 		startReq.TeamID = resolvedTeamID
 	}
+	if startReq.Scope == entities.ScopeTeam && startReq.TeamID == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "team_id is required for team scope")
+	}
+	if !sessionAllowed(ctx, entities.PermissionSessionStart, sessionID, userID, string(startReq.Scope), startReq.TeamID) {
+		return echo.ErrForbidden
+	}
 	repository, profileConnectionID, err := c.githubRoutingDefaults(ctx.Request().Context(), startReq, userID, authzCtx)
 	if err != nil {
 		return sessionProfileResolutionHTTPError(err)
@@ -535,6 +570,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 			startReq.Params.ConnectionID = profileConnectionID
 		}
 	}
+	if claims, ok := ctx.Get("trigger_execution_claims").(executiontoken.ExecutionClaims); ok {
+		ctx.SetRequest(ctx.Request().WithContext(c.bindGitHubAutomation(ctx.Request().Context(), claims, startReq, repository, profileConnectionID, authzCtx)))
+	}
 	brokerConfigured := false
 	useBroker := shouldUseGitHubBroker(startReq, repository)
 	log.Printf("[GITHUB_BROKER] Routing session %s scope=%s repository=%q use_broker=%t explicit_token=%t explicit_connection=%t resolver_available=%t",
@@ -548,9 +586,7 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		useBroker = len(allowedRepositories) > 0
 	}
 	if useBroker && c.githubTokenResolver != nil {
-		if !authzCtx.CanCreateResource(string(startReq.Scope), startReq.TeamID) {
-			return echo.NewHTTPError(http.StatusForbidden, "user cannot create sessions in the requested scope")
-		}
+
 		var lease, connectionID string
 		var matched bool
 		var err error
@@ -586,6 +622,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		}
 		if err != nil {
 			log.Printf("[GITHUB_BROKER] Failed to issue lease for session %s repository=%q connection_id=%q: %v", sessionID, repository, connectionID, err)
+			if errors.Is(err, echo.ErrForbidden) {
+				return echo.ErrForbidden
+			}
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 		}
 		if matched {
@@ -601,6 +640,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 					if !dryRun {
 						c.revokeGitHubBrokerLeases(ctx.Request().Context(), sessionID)
 					}
+					if errors.Is(err, echo.ErrForbidden) {
+						return echo.ErrForbidden
+					}
 					return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 				}
 			}
@@ -608,6 +650,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 			if err != nil {
 				if !dryRun {
 					c.revokeGitHubBrokerLeases(ctx.Request().Context(), sessionID)
+				}
+				if errors.Is(err, echo.ErrForbidden) {
+					return echo.ErrForbidden
 				}
 				return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 			}
@@ -626,16 +671,25 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		}
 		token, err := c.githubTokenResolver.ResolveAccessToken(ctx.Request().Context(), user, startReq.Params.ConnectionID)
 		if err != nil {
+			if errors.Is(err, echo.ErrForbidden) {
+				return echo.ErrForbidden
+			}
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 		}
 		startReq.Params.GithubToken = token
 		if err := c.applyGitHubConnectionURLs(ctx.Request().Context(), &startReq, startReq.Params.ConnectionID); err != nil {
+			if errors.Is(err, echo.ErrForbidden) {
+				return echo.ErrForbidden
+			}
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 		}
 		c.logSessionTokenRouting(sessionID, "explicit", startReq.Params.ConnectionID, startReq.Params.GithubToken)
 	} else if !brokerConfigured && (startReq.Params == nil || startReq.Params.GithubToken == "") && repositoryOwner(repository) != "" && c.githubTokenResolver != nil {
 		token, connectionID, matched, err := c.githubTokenResolver.ResolveAccessTokenForOrganization(ctx.Request().Context(), user, repositoryOwner(repository))
 		if err != nil {
+			if errors.Is(err, echo.ErrForbidden) {
+				return echo.ErrForbidden
+			}
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 		}
 		if matched {
@@ -666,23 +720,6 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 				}
 			}
 			c.logSessionTokenRouting(sessionID, "authentication", startReq.Params.ConnectionID, startReq.Params.GithubToken)
-		}
-	}
-
-	// Validate team scope authorization
-	if startReq.Scope == entities.ScopeTeam {
-		if startReq.TeamID == "" {
-			return echo.NewHTTPError(http.StatusBadRequest, "team_id is required for team scope")
-		}
-
-		// Check if user can create in this team
-		if !authzCtx.CanCreateInTeam(startReq.TeamID) {
-			return echo.NewHTTPError(http.StatusForbidden, fmt.Sprintf("user is not a member of team %s", startReq.TeamID))
-		}
-	} else {
-		// Personal scope - check if user can create personal resources
-		if !authzCtx.PersonalScope.CanCreate {
-			return echo.NewHTTPError(http.StatusForbidden, "user does not have permission to create sessions")
 		}
 	}
 
@@ -741,6 +778,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		if err != nil {
 			return sessionProfileResolutionHTTPError(err)
 		}
+		if profile != nil && !auth.AuthorizeProfileSettingsSecrets(ctx.Request().Context(), profile, profileCfg) {
+			return echo.NewHTTPError(http.StatusForbidden, "settings secret use denied")
+		}
 		applySessionProfile(&startReq, profile, profileCfg, explicitSandbox, explicitDocker)
 		postingProfile = profile
 		if profile != nil && profile.Scope() == entities.ScopeTeam && startReq.Scope != entities.ScopeTeam {
@@ -759,7 +799,33 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 			return echo.NewHTTPError(http.StatusForbidden, "session profile authorizes a team the current user cannot read")
 		}
 	}
+	if startReq.Params != nil && len(startReq.Params.Storages) > 0 {
+		actor, ok := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context())
+		if !ok || !actor.HasPermission(entities.PermissionStorageAttach) {
+			return echo.NewHTTPError(http.StatusForbidden, "storage attachment denied")
+		}
+	}
+	// Carry the denial through asynchronous allocation, where the original
+	// HTTP principal is no longer present.
+	if actor, ok := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context()); ok && !actor.HasPermission(entities.PermissionCredentialsUse) {
+		if startReq.Params == nil {
+			startReq.Params = &entities.SessionParams{}
+		}
+		startReq.Params.CredentialSource = "none"
+	}
 	reuseResolution := map[string]interface{}{"reason": "reuse_not_requested", "requested": false}
+	var policyBinding *sandboxPolicyBinding
+	if startReq.Params != nil && startReq.Params.Sandbox != nil {
+		policyBinding, err = bindSandboxPolicy(ctx.Request().Context(), c.sandboxPolicies, startReq.Params.Sandbox.PolicyID, startReq.Scope, startReq.TeamID)
+		if err != nil {
+			return err
+		}
+	}
+	if contextTemplate != nil && startReq.SrcSessionID == "" {
+		if err := c.checkWorkspaceLaunch(ctx, contextTemplate, startReq); err != nil {
+			return err
+		}
+	}
 	if dryRun {
 		if existingID, reused, status, err := c.previewReuseStartSession(ctx, startReq, userID); err != nil {
 			return err
@@ -866,6 +932,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 
 	hasSlackPosting := postingProfile != nil && postingProfile.Config().SlackPosting() != nil
 	if hasSlackPosting {
+		if !sessionAllowed(ctx, entities.PermissionSessionStart, sessionID, userID, string(startReq.Scope), startReq.TeamID) {
+			return echo.ErrForbidden
+		}
 		if c.slackPosting == nil {
 			return echo.ErrServiceUnavailable
 		}
@@ -874,12 +943,22 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 			return err
 		}
 	}
-	if err := c.checkWorkspaceLaunch(ctx, contextTemplate, startReq); err != nil {
+	err = policyBinding.check(ctx.Request().Context())
+	if err == nil {
+		err = c.checkWorkspaceLaunch(ctx, contextTemplate, startReq)
+	}
+	if err != nil {
 		if hasSlackPosting {
 			c.slackPosting.deleteGrant(ctx.Request().Context(), sessionID)
 		}
 		c.revokeGitHubBrokerLeases(ctx.Request().Context(), sessionID)
 		return err
+	}
+	if !sessionAllowed(ctx, entities.PermissionSessionStart, sessionID, userID, string(startReq.Scope), startReq.TeamID) {
+		if hasSlackPosting {
+			c.slackPosting.deleteGrant(ctx.Request().Context(), sessionID)
+		}
+		return echo.ErrForbidden
 	}
 	session, err := c.sessionCreator.CreateSession(ctx.Request().Context(), sessionID, startReq, userID, userRole, teams)
 	if err != nil {
@@ -953,6 +1032,21 @@ func (c *SessionController) authorizeSlackTrigger(ctx context.Context, claims ex
 	if err != nil || bot == nil {
 		return echo.NewHTTPError(http.StatusForbidden, "unknown Slack assignment")
 	}
+	if !bot.ValidOwner() || bot.ID() != claims.SlackBotID || bot.Status() != entities.SlackBotStatusActive && !claims.SlackSimulation || bot.Revision() != claims.SlackBotRevision {
+		return echo.ErrForbidden
+	}
+	if !strings.HasPrefix(bot.ID(), slackHomeBotIDPrefix) {
+		if !slackbot.MatchesLaunch(bot, req, claims.SlackSimulation) {
+			return echo.ErrForbidden
+		}
+		if bot.Revision() == "" || tags["slackbot_revision"] != bot.Revision() {
+			return echo.ErrForbidden
+		}
+		manager, _ := c.scheduleManager.(*schedule.KubernetesManager)
+		if !manager.ValidateSlackBotDispatch(ctx, bot, slackbot.SessionReferences(bot), claims.Teams) {
+			return echo.ErrForbidden
+		}
+	}
 	if claims.UserID != bot.UserID() || claims.Scope != bot.Scope() || claims.TeamID != bot.TeamID() {
 		return echo.NewHTTPError(http.StatusForbidden, "Slack assignment ownership mismatch")
 	}
@@ -1017,6 +1111,9 @@ func (c *SessionController) previewReuseStartSession(ctx echo.Context, startReq 
 		}
 		sort.SliceStable(routes, func(i, j int) bool { return routes[i].StartedAt.After(routes[j].StartedAt) })
 		for _, route := range routes {
+			if !sessionAllowed(ctx, entities.PermissionSessionStart, route.SessionID, route.UserID, route.Scope, route.TeamID) {
+				continue
+			}
 			if route.WorkloadIdentityProfile != "" {
 				continue
 			}
@@ -1065,6 +1162,9 @@ func (c *SessionController) reuseStartSession(ctx echo.Context, startReq entitie
 		}
 		sort.SliceStable(routes, func(i, j int) bool { return routes[i].StartedAt.After(routes[j].StartedAt) })
 		for _, route := range routes {
+			if !sessionAllowed(ctx, entities.PermissionSessionStart, route.SessionID, route.UserID, route.Scope, route.TeamID) {
+				continue
+			}
 			if route.WorkloadIdentityProfile != "" {
 				continue
 			}
@@ -1097,6 +1197,21 @@ func (c *SessionController) reuseStartSession(ctx echo.Context, startReq entitie
 				if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 					return "", false, echo.NewHTTPError(http.StatusServiceUnavailable, "failed to resume reusable session")
 				}
+				// The Runner posts startup status before acknowledging resume.
+				// Refresh the revision without following a replacement or a
+				// route that no longer matches the original reuse decision.
+				fresh, lookupErr := freshSessionRoute(ctx.Request().Context(), c.sessionRouteRepo, route.SessionID)
+				if !sameSessionRoute(fresh, route, lookupErr) || fresh.Transport != route.Transport ||
+					fresh.WorkloadIdentityProfile != "" || !tagsContain(fresh.Tags, startReq.ReuseMatchTags) ||
+					!sessionAllowed(ctx, entities.PermissionSessionStart, fresh.SessionID, fresh.UserID, fresh.Scope, fresh.TeamID) {
+					return "", false, echo.ErrConflict
+				}
+				switch fresh.Status {
+				case entities.SessionStatusStarting, entities.SessionStatusResuming, entities.SessionStatusActive, entities.SessionStatusRunning:
+					route = fresh
+				default:
+					return "", false, echo.ErrConflict
+				}
 			}
 			commandID, err := telemetry.LoggedOperation(ctx.Request().Context(), "controllers.SessionController.EnqueueReusePrompt", func(operationCtx context.Context) (string, error) {
 				return enqueuer.Enqueue(operationCtx, route.SessionID, route.SessionID, route.RemoteSessionID, req)
@@ -1119,6 +1234,9 @@ func (c *SessionController) reuseStartSession(ctx echo.Context, startReq entitie
 		return c.getSessionManager().ListSessions(entities.SessionFilter{Tags: startReq.ReuseMatchTags}), nil
 	}, telemetry.Int64("session.reuse_tag_count", int64(len(startReq.ReuseMatchTags))))
 	for _, existing := range existingSessions {
+		if !sessionAllowed(ctx, entities.PermissionSessionStart, existing.ID(), existing.UserID(), string(existing.Scope()), existing.TeamID()) {
+			continue
+		}
 		if existing.Scope() != startReq.Scope || existing.TeamID() != startReq.TeamID || (startReq.Scope != entities.ScopeTeam && existing.UserID() != ownerUserID) {
 			continue
 		}
@@ -1366,6 +1484,9 @@ func (c *SessionController) SearchSessions(ctx echo.Context) error {
 
 func (c *SessionController) searchSessions(ctx echo.Context) error {
 	c.setCORSHeaders(ctx)
+	if !sessionCollection(ctx, entities.PermissionSessionList) {
+		return echo.ErrForbidden
+	}
 
 	// Get authorization context from middleware (guaranteed to be non-nil by AuthMiddleware)
 	authzCtx := auth.GetAuthorizationContext(ctx)
@@ -1466,7 +1587,7 @@ func (c *SessionController) searchSessions(ctx echo.Context) error {
 
 			// Check authorization using pre-resolved context. Admin bypasses are
 			// handled within CanAccessResource for team-scoped resources only.
-			if authzCtx.CanAccessResource(session.UserID(), string(sessionScope), session.TeamID()) {
+			if sessionAllowed(ctx, entities.PermissionSessionList, session.ID(), session.UserID(), string(session.Scope()), session.TeamID()) {
 				matching = append(matching, session)
 			}
 		}
@@ -1607,7 +1728,7 @@ func (c *SessionController) searchSessions(ctx echo.Context) error {
 			if teamIDFilter != "" && route.TeamID != teamIDFilter {
 				continue
 			}
-			if !authzCtx.CanAccessResource(route.UserID, route.Scope, route.TeamID) {
+			if !sessionAllowed(ctx, entities.PermissionSessionList, route.SessionID, route.UserID, route.Scope, route.TeamID) {
 				continue
 			}
 			tags := route.Tags
@@ -1969,8 +2090,7 @@ func (c *SessionController) UpdateSessionAnnotations(ctx echo.Context) error {
 		return c.updateRoutedSessionAnnotations(ctx, sessionID)
 	}
 
-	authzCtx := auth.GetAuthorizationContext(ctx)
-	if !authzCtx.CanModifyResource(session.UserID(), string(session.Scope()), session.TeamID()) {
+	if !sessionAllowed(ctx, entities.PermissionSessionAnnotate, session.ID(), session.UserID(), string(session.Scope()), session.TeamID()) {
 		return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to update this session")
 	}
 
@@ -2011,8 +2131,7 @@ func (c *SessionController) updateRoutedSessionAnnotations(ctx echo.Context, ses
 		return echo.NewHTTPError(http.StatusNotFound, "Session not found")
 	}
 
-	authzCtx := auth.GetAuthorizationContext(ctx)
-	if authzCtx == nil || !authzCtx.CanModifyResource(route.UserID, route.Scope, route.TeamID) {
+	if !sessionAllowed(ctx, entities.PermissionSessionAnnotate, route.SessionID, route.UserID, route.Scope, route.TeamID) {
 		return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to update this session")
 	}
 
@@ -2067,13 +2186,13 @@ func (c *SessionController) DeleteSession(ctx echo.Context) error {
 	if session == nil {
 		// Check if it's a remote session
 		if c.sessionRouteRepo != nil {
-			route, err := c.sessionRouteRepo.Get(ctx.Request().Context(), sessionID)
+			route, err := freshSessionRoute(ctx.Request().Context(), c.sessionRouteRepo, sessionID)
 			if err != nil {
 				log.Printf("Delete session: failed to look up route for %s: %v", sessionID, err)
 			} else if route != nil {
 				if route.Status == "templated" {
-					authzCtx := auth.GetAuthorizationContext(ctx)
-					if authzCtx == nil || !authzCtx.CanAccessResource(route.UserID, route.Scope, route.TeamID) {
+
+					if !sessionAllowed(ctx, entities.PermissionSessionTerminate, route.SessionID, route.UserID, route.Scope, route.TeamID) {
 						return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this session")
 					}
 					return c.workspaceTombstone(ctx, route.ContextTemplateID)
@@ -2091,7 +2210,6 @@ func (c *SessionController) DeleteSession(ctx echo.Context) error {
 			// that state as success lets the client remove the stale entry without
 			// exposing whether an unknown session ID ever existed.
 			log.Printf("Delete session: session %s is already absent (requested by %s)", sessionID, clientIP)
-			c.cleanupSessionConfiguration(ctx.Request().Context(), sessionID)
 			return ctx.JSON(http.StatusOK, map[string]interface{}{
 				"message":    "Session already absent",
 				"session_id": sessionID,
@@ -2102,8 +2220,8 @@ func (c *SessionController) DeleteSession(ctx echo.Context) error {
 	}
 
 	// Check authorization using pre-resolved authorization context (guaranteed to be non-nil by AuthMiddleware)
-	authzCtx := auth.GetAuthorizationContext(ctx)
-	if !authzCtx.CanModifyResource(session.UserID(), string(session.Scope()), session.TeamID()) {
+
+	if !workerDeleteAllowed(ctx) && !sessionAllowed(ctx, entities.PermissionSessionTerminate, session.ID(), session.UserID(), string(session.Scope()), session.TeamID()) {
 		log.Printf("Delete session failed: user does not have access to session %s (requested by %s)", sessionID, clientIP)
 		return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to delete this session")
 	}
@@ -2163,7 +2281,22 @@ func (c *SessionController) DeleteSession(ctx echo.Context) error {
 // already authenticated by WorkerControlController. Worker cleanup is allowed
 // to delete expired sessions regardless of their user or team owner.
 func (c *SessionController) DeleteSessionFromWorker(ctx echo.Context) error {
-	ctx.Set(workerAuthorizedDeleteContextKey, true)
+	if !workerDeleteAllowed(ctx) {
+		return echo.ErrForbidden
+	}
+	if g, ttl := ctx.Get(workerAuthorizedDeleteContextKey).(ttlDeleteGrant); ttl {
+		if g.target.manager == "" || c.sessionRouteRepo == nil {
+			return echo.ErrForbidden
+		}
+		route, err := freshSessionRoute(ctx.Request().Context(), c.sessionRouteRepo, g.id)
+		if err != nil || !ttlRouteCurrent(ctx, route) {
+			return echo.ErrForbidden
+		}
+		if err := c.checkRestartHold(ctx); err != nil {
+			return err
+		}
+		return c.deleteRemoteSession(ctx, route)
+	}
 	return c.DeleteSession(ctx)
 }
 
@@ -2171,7 +2304,7 @@ func (c *SessionController) revokeGitHubBrokerLeases(ctx context.Context, sessio
 	if c.githubTokenResolver == nil {
 		return
 	}
-	if err := c.githubTokenResolver.RevokeBrokerLeases(ctx, sessionID); err != nil {
+	if err := c.githubTokenResolver.RevokeBrokerLeases(&githubRevocation{ctx, sessionID}, sessionID); err != nil {
 		log.Printf("Failed to revoke GitHub broker lease for session %s: %v", sessionID, err)
 	}
 }
@@ -2212,8 +2345,8 @@ func (c *SessionController) ResumeSession(ctx echo.Context) error {
 	if session == nil {
 		return echo.NewHTTPError(http.StatusNotFound, "Session not found")
 	}
-	authzCtx := auth.GetAuthorizationContext(ctx)
-	if !authzCtx.CanAccessResource(session.UserID(), string(session.Scope()), session.TeamID()) {
+
+	if !sessionAllowed(ctx, entities.PermissionSessionResume, ctx.Param("sessionId"), session.UserID(), string(session.Scope()), session.TeamID()) {
 		return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this session")
 	}
 	ensurer, ok := c.getSessionManager().(repositories.SessionWorkloadEnsurer)
@@ -2253,8 +2386,8 @@ func (c *SessionController) SuspendSession(ctx echo.Context) error {
 	if session == nil {
 		return echo.NewHTTPError(http.StatusNotFound, "Session not found")
 	}
-	authzCtx := auth.GetAuthorizationContext(ctx)
-	if !authzCtx.CanAccessResource(session.UserID(), string(session.Scope()), session.TeamID()) {
+
+	if !sessionAllowed(ctx, entities.PermissionSessionSuspend, session.ID(), session.UserID(), string(session.Scope()), session.TeamID()) {
 		return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this session")
 	}
 	suspender, ok := c.getSessionManager().(repositories.SessionSuspender)
@@ -2268,9 +2401,38 @@ func (c *SessionController) SuspendSession(ctx echo.Context) error {
 }
 
 func (c *SessionController) suspendRemoteSession(ctx echo.Context, route *repositories.SessionRoute) error {
-	authzCtx := auth.GetAuthorizationContext(ctx)
-	if authzCtx == nil || !authzCtx.CanAccessResource(route.UserID, route.Scope, route.TeamID) {
+
+	if !sessionAllowed(ctx, entities.PermissionSessionSuspend, route.SessionID, route.UserID, route.Scope, route.TeamID) {
 		return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this session")
+	}
+	if route.Transport == repositories.SessionRouteTransportDirectRuntime {
+		if route.Status != "suspended" {
+			resp, err := c.runnerLifecycle(ctx.Request().Context(), route, "suspend", uuid.NewString())
+			if err != nil {
+				return err
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode/100 != 2 {
+				switch resp.StatusCode {
+				case http.StatusServiceUnavailable:
+					return echo.NewHTTPError(http.StatusServiceUnavailable, "session is busy")
+				case http.StatusTooEarly:
+					return echo.NewHTTPError(http.StatusServiceUnavailable, "session setup has not completed")
+				default:
+					return echo.NewHTTPError(resp.StatusCode, "failed to suspend session")
+				}
+			}
+			if err := c.recordRemoteLifecycleStatus(ctx.Request().Context(), route, "suspended"); err != nil {
+				// Concurrent suspend callers can receive the same idempotent Runner
+				// acknowledgement. Join only an already committed suspension for
+				// this exact assignment. Never overwrite a newer transition.
+				current, lookupErr := freshSessionRoute(ctx.Request().Context(), c.sessionRouteRepo, route.SessionID)
+				if !sameSessionRoute(current, route, lookupErr) || current.Status != "suspended" {
+					return echo.ErrConflict
+				}
+			}
+		}
+		return ctx.JSON(http.StatusOK, map[string]string{"session_id": route.SessionID, "status": "suspended"})
 	}
 	if route.RemoteSessionID == "" || c.esmControlTunnel == nil || !c.esmControlTunnel.IsConnected(ctx.Request().Context(), route.ManagerID) {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "External session manager outbound control connection is unavailable")
@@ -2344,11 +2506,11 @@ func (c *SessionController) SetShareController(shares *ShareController) {
 }
 
 func (c *SessionController) canAccessRuntime(ctx echo.Context, owner, scope, team string) bool {
-	authz := auth.GetAuthorizationContext(ctx)
-	if authz != nil && authz.CanAccessResource(owner, scope, team) {
+
+	if sessionAllowed(ctx, runtimeOperation(ctx), ctx.Param("sessionId"), owner, scope, team) {
 		return true
 	}
-	if c.shareController == nil || !c.shareController.allowsRuntime(ctx, ctx.Param("sessionId")) {
+	if c.shareController == nil || !c.shareController.allowsRuntime(ctx, ctx.Param("sessionId")) || !c.shareController.recheck(ctx, owner, scope, team) {
 		return false
 	}
 	ctx.Response().Before(func() {
@@ -2362,7 +2524,7 @@ func (c *SessionController) runtimeSessionRoute(ctx echo.Context, lookup func(co
 	requestCtx := ctx.Request().Context()
 	route, err := lookup(requestCtx, sessionID)
 	if route == nil && err == nil && c.shareController != nil && c.shareController.allowsRuntime(ctx, sessionID) {
-		return getSharedSessionRoute(requestCtx, c.sessionRouteRepo, sessionID)
+		return getSharedSessionRoute(ctx, c.sessionRouteRepo, sessionID)
 	}
 	return route, err
 }
@@ -2371,6 +2533,9 @@ func (c *SessionController) runtimeSessionRoute(ctx echo.Context, lookup func(co
 func (c *SessionController) RouteToSession(ctx echo.Context) error {
 	if path.Clean("/"+ctx.Param("*")) == acp.GatewayAuthBridgePath {
 		return echo.NewHTTPError(http.StatusNotFound)
+	}
+	if ctx.Request().Method == http.MethodOptions {
+		return ctx.NoContent(http.StatusNoContent)
 	}
 	if err := c.checkRestartHoldFor(ctx, c.canAccessRuntime); err != nil {
 		return err
@@ -2399,8 +2564,8 @@ func (c *SessionController) routeToSession(ctx echo.Context) error {
 				log.Printf("[ROUTE] Failed to look up session route for %s: %v", sessionID, err)
 			} else if route != nil {
 				if route.Status == "templated" {
-					authzCtx := auth.GetAuthorizationContext(ctx)
-					if authzCtx == nil || !authzCtx.CanAccessResource(route.UserID, route.Scope, route.TeamID) {
+
+					if !sessionAllowed(ctx, runtimeOperation(ctx), route.SessionID, route.UserID, route.Scope, route.TeamID) {
 						return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this session")
 					}
 					return c.workspaceTombstone(ctx, route.ContextTemplateID)
@@ -2457,6 +2622,9 @@ func (c *SessionController) routeToSession(ctx echo.Context) error {
 				return echo.NewHTTPError(http.StatusServiceUnavailable, "Failed to resume session workload").SetInternal(err)
 			}
 			if ensured != nil {
+				if ensured.ID() != session.ID() || !c.canAccessRuntime(ctx, ensured.UserID(), string(ensured.Scope()), ensured.TeamID()) {
+					return echo.ErrForbidden
+				}
 				session = ensured
 			}
 			if resuming {
@@ -2508,6 +2676,9 @@ func (c *SessionController) routeToSession(ctx echo.Context) error {
 	proxy.Director = func(req *http.Request) {
 		originalDirector(req)
 
+		if _, shared := ctx.Get(runtimeGrantKey).(auth.ShareRuntimeGrant); shared {
+			stripShareCredentials(req.Header)
+		}
 		// Remove session ID from path before forwarding
 		originalPath := req.URL.Path
 		pathParts := strings.SplitN(originalPath, "/", 3)
@@ -2580,22 +2751,28 @@ func (c *SessionController) routeToSession(ctx echo.Context) error {
 		http.Error(w, "Bad Gateway", http.StatusBadGateway)
 	}
 
+	if c.shareController != nil && !c.shareController.recheck(ctx, session.UserID(), string(session.Scope()), session.TeamID()) {
+		return echo.ErrForbidden
+	}
 	proxy.ServeHTTP(w, req)
 	return nil
 }
 
 func (c *SessionController) deleteLocalSessionAlias(ctx echo.Context, route *repositories.SessionRoute) error {
+	if !workerDeleteAllowed(ctx) && !sessionAllowed(ctx, entities.PermissionSessionTerminate, route.SessionID, route.UserID, route.Scope, route.TeamID) {
+		return echo.ErrForbidden
+	}
 	usageDimensions := c.resolveSessionUsageDimensions(ctx.Request().Context(), route.SessionID, "local_alias")
 	session := c.getSessionManager().GetSession(route.RemoteSessionID)
 	if session == nil {
 		// The runtime may already have removed itself (for example via a oneshot
 		// Stop hook). Authorize from the persisted route metadata and make DELETE
 		// idempotently clean up the stale public alias.
-		authzCtx := auth.GetAuthorizationContext(ctx)
-		if !authzCtx.CanModifyResource(route.UserID, route.Scope, route.TeamID) {
+
+		if !workerDeleteAllowed(ctx) && !sessionAllowed(ctx, entities.PermissionSessionTerminate, route.SessionID, route.UserID, route.Scope, route.TeamID) {
 			return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to delete this session")
 		}
-		if err := c.sessionRouteRepo.Delete(ctx.Request().Context(), route.SessionID); err != nil {
+		if err := c.deleteExpectedRoute(ctx.Request().Context(), route); err != nil {
 			log.Printf("Failed to delete stale session alias %s: %v", route.SessionID, err)
 			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to delete session alias")
 		}
@@ -2606,15 +2783,16 @@ func (c *SessionController) deleteLocalSessionAlias(ctx echo.Context, route *rep
 			"message": "Stale session alias removed", "session_id": route.SessionID, "status": "terminated",
 		})
 	}
-	authzCtx := auth.GetAuthorizationContext(ctx)
-	if !authzCtx.CanModifyResource(session.UserID(), string(session.Scope()), session.TeamID()) {
+
+	if !workerDeleteAllowed(ctx) && !sessionAllowed(ctx, entities.PermissionSessionTerminate, ctx.Param("sessionId"), session.UserID(), string(session.Scope()), session.TeamID()) {
 		return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to delete this session")
 	}
 	if err := c.sessionCreator.DeleteSessionByID(route.RemoteSessionID); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to delete session")
 	}
-	if err := c.sessionRouteRepo.Delete(ctx.Request().Context(), route.SessionID); err != nil {
+	if err := c.deleteExpectedRoute(ctx.Request().Context(), route); err != nil {
 		log.Printf("Failed to delete session alias %s: %v", route.SessionID, err)
+		return echo.ErrConflict
 	}
 	c.recordSessionTerminated(ctx.Request().Context(), usageDimensions, "local_alias", time.Now())
 	c.cleanupRemoteProvisionRequest(ctx.Request().Context(), route.SessionID)
@@ -2633,14 +2811,26 @@ func (c *SessionController) routeToRemoteSession(ctx echo.Context, route *reposi
 	}, telemetry.String("session.transport", route.Transport))
 }
 
+type mcpMessageTarget struct{}
+
+// WithMCPMessageTarget selects the ACP transport for an MCP user message.
+// It carries no authority. The public /message route must authorize the
+// operation, scope and current runtime before translating its destination.
+func WithMCPMessageTarget(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, mcpMessageTarget{}, id)
+}
+
 func (c *SessionController) routeToRemoteSessionRequest(ctx echo.Context, route *repositories.SessionRoute) error {
 	sessionID := ctx.Param("sessionId")
-	if ctx.Request().Method != "OPTIONS" {
+	if ctx.Request().Method == "OPTIONS" {
+		return ctx.NoContent(http.StatusNoContent)
+	}
+	{
 		authzCtx := auth.GetAuthorizationContext(ctx)
 		if authzCtx == nil {
 			return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
 		}
-		if route.UserID != "" && !c.canAccessRuntime(ctx, route.UserID, route.Scope, route.TeamID) {
+		if route.SessionID != sessionID || !c.canAccessRuntime(ctx, route.UserID, route.Scope, route.TeamID) {
 			return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this session")
 		}
 	}
@@ -2689,6 +2879,23 @@ func (c *SessionController) routeToRemoteSessionRequest(ctx echo.Context, route 
 	}
 	req.Header = ctx.Request().Header.Clone()
 	telemetry.InjectHTTP(ctx.Request().Context(), req)
+	if _, shared := ctx.Get(runtimeGrantKey).(auth.ShareRuntimeGrant); shared {
+		if route.SessionID != sessionID || !c.shareController.recheck(ctx, route.UserID, route.Scope, route.TeamID) {
+			return echo.ErrForbidden
+		}
+		stripShareCredentials(req.Header)
+	}
+	if !c.runtimeRouteCurrent(ctx, route) {
+		return echo.ErrForbidden
+	}
+	if target, ok := ctx.Request().Context().Value(mcpMessageTarget{}).(string); ok {
+		if target != sessionID || suffix != "/message" || runtimeOperation(ctx) != entities.PermissionSessionSendMessage || req.URL.RawQuery != "" {
+			return echo.ErrForbidden
+		}
+		// Direct runtimes expose ACP /rpc, not the local AgentAPI /message.
+		// The provisioner resolves the ACP session and acknowledges delivery.
+		req.URL.Path = "/internal/session-prompt"
+	}
 	resp, tunnelErr := c.esmControlTunnel.Do(ctx.Request().Context(), route.SessionID, route.SessionID, route.RemoteSessionID, req)
 	if tunnelErr != nil {
 		return echo.NewHTTPError(http.StatusBadGateway, tunnelErr.Error())
@@ -2709,11 +2916,20 @@ func sessionResumingResponse(ctx echo.Context, sessionID string) error {
 }
 
 func (c *SessionController) resumeRemoteSession(ctx echo.Context, route *repositories.SessionRoute) error {
+	if !sessionAllowed(ctx, entities.PermissionSessionResume, route.SessionID, route.UserID, route.Scope, route.TeamID) {
+		return echo.ErrForbidden
+	}
 	resp, err := c.requestRemoteResume(ctx, route)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	// The Runner acknowledges the command before it publishes a fresh runtime
+	// status. Expose the public session ID and the persisted transition.
+	if route.Transport == repositories.SessionRouteTransportDirectRuntime && resp.StatusCode == http.StatusNoContent {
+		ctx.Response().Header().Set("Retry-After", "2")
+		return ctx.JSON(http.StatusAccepted, map[string]string{"session_id": route.SessionID, "status": "resuming"})
+	}
 	for key, values := range resp.Header {
 		for _, value := range values {
 			ctx.Response().Header().Add(key, value)
@@ -2723,6 +2939,42 @@ func (c *SessionController) resumeRemoteSession(ctx echo.Context, route *reposit
 }
 
 func (c *SessionController) requestRemoteResume(ctx echo.Context, route *repositories.SessionRoute) (*http.Response, error) {
+	if route.Transport == repositories.SessionRouteTransportDirectRuntime {
+		id := uuid.NewString()
+		if c.sessionRunnerStore != nil {
+			raw, err := c.remoteResumeSettings(ctx, route)
+			if err != nil {
+				return nil, err
+			}
+			if len(raw) == 0 {
+				return nil, echo.ErrConflict
+			}
+			var settings sessionsettings.SessionSettings
+			if json.Unmarshal(raw, &settings) != nil || settings.ParentRuntime == nil || settings.ParentRuntime.Generation != route.Generation || settings.Session.ID != route.SessionID {
+				return nil, echo.ErrConflict
+			}
+			stager, ok := c.esmControlTunnel.(interface {
+				StageResume(context.Context, string, string, string, []byte) (func(), error)
+			})
+			if !ok {
+				return nil, echo.ErrServiceUnavailable
+			}
+			clear, err := stager.StageResume(ctx.Request().Context(), route.SessionID, id, settings.ParentRuntime.Token, raw)
+			if err != nil {
+				return nil, echo.ErrServiceUnavailable
+			}
+			defer clear()
+		}
+		previous := route.Status
+		if err := c.recordRemoteLifecycleStatus(ctx.Request().Context(), route, "resuming"); err != nil {
+			return nil, echo.ErrConflict
+		}
+		resp, err := c.runnerLifecycle(ctx.Request().Context(), route, "resume", id)
+		if err != nil || resp.StatusCode/100 != 2 {
+			_ = c.recordRemoteLifecycleStatus(context.WithoutCancel(ctx.Request().Context()), route, previous)
+		}
+		return resp, err
+	}
 	if route.RemoteSessionID == "" {
 		return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "External session manager has not reported a session yet")
 	}
@@ -2857,7 +3109,7 @@ func (c *SessionController) remoteResumeSettings(ctx echo.Context, route *reposi
 		if route.Scope == string(entities.ScopeTeam) && route.TeamID != "" {
 			settingsName = route.TeamID
 		}
-		if stored, findErr := c.settingsRepo.FindByName(ctx.Request().Context(), settingsName); findErr == nil && stored != nil && stored.AutoSuspend() != nil {
+		if stored, findErr := c.settingsRepo.FindByName(settingsaccess.Launch(ctx.Request().Context(), settingsName), settingsName); findErr == nil && stored != nil && stored.AutoSuspend() != nil {
 			policy := stored.AutoSuspend()
 			settings.Session.AutoSuspendEnabled = &policy.Enabled
 			settings.Session.AutoSuspendMinutes = policy.IdleTimeoutMinutes
@@ -2909,19 +3161,23 @@ func (c *SessionController) deleteRemoteSession(ctx echo.Context, route *reposit
 	// Enforce ownership here so every remote deletion path, including the local
 	// finalization below, is authorized. Worker-authorized deletes (TTL and route
 	// reconciliation) may delete regardless of owner, like managed sessions.
-	if workerAuthorized, _ := ctx.Get(workerAuthorizedDeleteContextKey).(bool); !workerAuthorized {
-		authzCtx := auth.GetAuthorizationContext(ctx)
-		if authzCtx == nil || !authzCtx.CanModifyResource(route.UserID, route.Scope, route.TeamID) {
+	if !workerDeleteAllowed(ctx) {
+
+		if !sessionAllowed(ctx, entities.PermissionSessionTerminate, route.SessionID, route.UserID, route.Scope, route.TeamID) {
 			return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to delete this session")
 		}
 	}
 	usageDimensions := c.resolveSessionUsageDimensions(ctx.Request().Context(), route.SessionID, "remote_session")
+	if !ttlRouteCurrent(ctx, route) {
+		return echo.ErrForbidden
+	}
 	if route.ManagerID == "" || route.RemoteSessionID == "" {
 		c.recordSessionStatusUsage(ctx.Request().Context(), repositories.SessionStatusEvent{SessionID: route.SessionID, Status: "terminating", Timestamp: time.Now()})
 		routeDeleted := c.sessionRouteRepo == nil
 		if c.sessionRouteRepo != nil {
-			if err := c.sessionRouteRepo.Delete(ctx.Request().Context(), sessionID); err != nil {
+			if err := c.deleteExpectedRoute(ctx.Request().Context(), route); err != nil {
 				log.Printf("[REMOTE_DELETE] Warning: failed to delete pending route entry for session %s: %v", sessionID, err)
+				return echo.ErrConflict
 			} else {
 				routeDeleted = true
 			}
@@ -2950,6 +3206,9 @@ func (c *SessionController) deleteRemoteSession(ctx echo.Context, route *reposit
 		// force=true escape hatch did, so requests that still pass it behave the same.
 		log.Printf("[REMOTE_DELETE] Manager %s is unreachable; finalizing session %s locally (remote ID: %s)",
 			route.ManagerID, sessionID, route.RemoteSessionID)
+		if !ttlRouteCurrent(ctx, route) {
+			return echo.ErrForbidden
+		}
 		if err := c.finalizeRouteLocally(ctx.Request().Context(), route, usageDimensions, "manager_unreachable"); err != nil {
 			log.Printf("[REMOTE_DELETE] Failed to finalize session %s locally: %v", sessionID, err)
 			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to delete session")
@@ -2987,6 +3246,9 @@ func (c *SessionController) deleteRemoteSession(ctx echo.Context, route *reposit
 		if !ok {
 			return echo.NewHTTPError(http.StatusServiceUnavailable, "External session manager lifecycle queue is unavailable")
 		}
+		if !ttlRouteCurrent(ctx, route) {
+			return echo.ErrForbidden
+		}
 		if route.DeletionRequestID != "" {
 			if c.reconcileQueuedDeletion(ctx.Request().Context(), route) {
 				return ctx.JSON(http.StatusOK, map[string]interface{}{
@@ -2996,6 +3258,9 @@ func (c *SessionController) deleteRemoteSession(ctx echo.Context, route *reposit
 			return ctx.JSON(http.StatusAccepted, map[string]interface{}{
 				"message": "Session deletion is still pending", "session_id": sessionID, "status": "terminating",
 			})
+		}
+		if !ttlRouteCurrent(ctx, route) {
+			return echo.ErrForbidden
 		}
 		requestID, err := enqueuer.Enqueue(ctx.Request().Context(), route.ManagerID, route.SessionID, route.RemoteSessionID, req)
 		if err != nil {
@@ -3012,11 +3277,21 @@ func (c *SessionController) deleteRemoteSession(ctx echo.Context, route *reposit
 			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to persist session deletion state")
 		}
 		c.recordSessionStatusUsage(ctx.Request().Context(), repositories.SessionStatusEvent{SessionID: route.SessionID, Status: route.Status, Timestamp: route.StatusUpdatedAt})
+		// The manager may have posted its final frame before Save made the
+		// request ID visible to AppendFrames. Check once without waiting.
+		if c.reconcileQueuedDeletion(ctx.Request().Context(), route) {
+			return ctx.JSON(http.StatusOK, map[string]interface{}{
+				"message": "Session terminated successfully", "session_id": sessionID, "status": "terminated",
+			})
+		}
 		return ctx.JSON(http.StatusAccepted, map[string]interface{}{
 			"message": "Session deletion queued", "session_id": sessionID, "status": "terminating",
 		})
 	}
 
+	if !ttlRouteCurrent(ctx, route) {
+		return echo.ErrForbidden
+	}
 	resp, err := c.esmControlTunnel.Do(ctx.Request().Context(), route.ManagerID, route.SessionID, route.RemoteSessionID, req)
 	if err != nil {
 		log.Printf("[REMOTE_DELETE] Failed to delete remote session %s over outbound control: %v", route.RemoteSessionID, err)
@@ -3040,7 +3315,7 @@ func (c *SessionController) deleteRemoteSession(ctx echo.Context, route *reposit
 	// Clean up local route entry regardless of whether External Session Manager had the session.
 	c.recordSessionStatusUsage(ctx.Request().Context(), repositories.SessionStatusEvent{SessionID: route.SessionID, Status: "terminating", Timestamp: time.Now()})
 	if c.sessionRouteRepo != nil {
-		if err := c.sessionRouteRepo.Delete(ctx.Request().Context(), sessionID); err != nil {
+		if err := c.deleteExpectedRoute(ctx.Request().Context(), route); err != nil {
 			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to finalize session route").SetInternal(err)
 		}
 	}
@@ -3089,7 +3364,7 @@ func (c *SessionController) reconcileQueuedDeletion(ctx context.Context, route *
 		}
 	}
 	c.recordSessionTerminated(ctx, usageDimensions, "direct_runtime_queued", route.StatusUpdatedAt)
-	if err := c.sessionRouteRepo.Delete(ctx, route.SessionID); err != nil {
+	if err := c.deleteExpectedRoute(ctx, route); err != nil {
 		log.Printf("[REMOTE_DELETE] Failed to finalize route %s: %v", route.SessionID, err)
 		return false
 	}
@@ -3379,7 +3654,11 @@ func (c *SessionController) GetSessionSandboxDomains(ctx echo.Context) error {
 	if !ok {
 		return echo.NewHTTPError(http.StatusNotImplemented, "Sandbox domains not available for this session type")
 	}
-	domains, err := reader.GetSessionSandboxDomains(auth.WithSandboxDomainRuntimeRead(requestCtx, sessionID), sessionID)
+	runtimeCtx, ok := grant.RuntimeRead(requestCtx, sessionSandboxDomainTarget(session))
+	if !ok || !auth.SandboxDomainRuntimeReadAuthorized(runtimeCtx, sessionID) {
+		return echo.NewHTTPError(http.StatusConflict, "Session changed before domain read")
+	}
+	domains, err := reader.GetSessionSandboxDomains(runtimeCtx, sessionID)
 	if err != nil {
 		log.Printf("[SESSION] Failed to fetch sandbox domains for %s: %v", sessionID, err)
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "Network filter not available")
@@ -3398,7 +3677,7 @@ func (c *SessionController) GetSessionSandboxDomains(ctx echo.Context) error {
 }
 
 func sessionSandboxDomainTarget(session entities.Session) auth.SandboxDomainTarget {
-	return auth.SandboxDomainTarget{ID: session.ID(), Owner: session.UserID(), Scope: string(session.Scope()), Team: session.TeamID(), CreatedAt: session.StartedAt()}
+	return auth.SandboxDomainSessionTarget(session)
 }
 
 func routedSandboxDomainTarget(route *repositories.SessionRoute) auth.SandboxDomainTarget {
@@ -3424,15 +3703,17 @@ func (c *SessionController) getRoutedSessionSandboxDomains(ctx echo.Context, ses
 	if !ok {
 		return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this session")
 	}
-	if c.esmControlTunnel == nil || !c.esmControlTunnel.IsConnected(ctx.Request().Context(), route.ManagerID) {
+	if route.SessionID != sessionID || !grant.Matches(requestCtx, routedSandboxDomainTarget(route)) {
+		return echo.NewHTTPError(http.StatusConflict, "Session route changed before domain read")
+	}
+	if route.Transport != repositories.SessionRouteTransportDirectRuntime || route.Generation <= 0 || c.esmControlTunnel == nil || !c.esmControlTunnel.IsConnected(requestCtx, route.SessionID) {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "Network filter not available")
 	}
-	targetURL := "http://esm.local/api/v1/sessions/" + url.PathEscape(route.RemoteSessionID) + "/sandbox-domains"
-	req, err := http.NewRequestWithContext(ctx.Request().Context(), http.MethodGet, targetURL, nil)
+	req, err := esmcontrol.NewSandboxDomainsRequest(requestCtx, route.SessionID, route.RemoteSessionID, route.Generation)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to build sandbox domain request").SetInternal(err)
 	}
-	resp, err := c.esmControlTunnel.Do(ctx.Request().Context(), route.ManagerID, route.SessionID, route.RemoteSessionID, req)
+	resp, err := c.esmControlTunnel.Do(requestCtx, route.SessionID, route.SessionID, route.RemoteSessionID, req)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "Network filter not available").SetInternal(err)
 	}
@@ -3607,7 +3888,7 @@ func (c *SessionController) resolveSettingsDefaultSessionProfile(
 	if scope == entities.ScopeTeam && teamID != "" {
 		settingsName = teamID
 	}
-	settings, err := c.settingsRepo.FindByName(ctx, settingsName)
+	settings, err := c.settingsRepo.FindByName(settingsaccess.Launch(ctx, settingsName), settingsName)
 	if err != nil || settings == nil || settings.DefaultSessionProfileID() == "" {
 		return nil
 	}
@@ -3835,4 +4116,32 @@ func applyProfileSessionState(startReq *entities.StartRequest, state *entities.S
 	if componentEnabled("workspace") {
 		appendManaged("workspace", "/home/agentapi/workdir")
 	}
+}
+
+func (c *SessionController) routeCurrent(ctx context.Context, r *repositories.SessionRoute) bool {
+	if r == nil || r.SessionID == "" || c.sessionRouteRepo == nil || ctx.Err() != nil {
+		return false
+	}
+	current, err := freshSessionRoute(ctx, c.sessionRouteRepo, r.SessionID)
+	return sameSessionRoute(current, r, err)
+}
+func (c *SessionController) runtimeRouteCurrent(ctx echo.Context, r *repositories.SessionRoute) bool {
+	if _, shared := ctx.Get(runtimeGrantKey).(auth.ShareRuntimeGrant); shared {
+		current, err := getSharedSessionRoute(ctx, c.sessionRouteRepo, r.SessionID)
+		return sameSessionRoute(current, r, err)
+	}
+	return c.routeCurrent(ctx.Request().Context(), r)
+}
+func sameSessionRoute(current, r *repositories.SessionRoute, err error) bool {
+	return err == nil && current != nil && current.SessionID == r.SessionID && current.UserID == r.UserID && current.TeamID == r.TeamID && current.Scope == r.Scope && current.RemoteSessionID == r.RemoteSessionID && current.ManagerID == r.ManagerID && current.Pool == r.Pool && current.Generation == r.Generation && current.AllocationID == r.AllocationID && current.RuntimeTokenHash == r.RuntimeTokenHash && current.StartedAt.Equal(r.StartedAt) && current.DeletionRequestID == "" && current.Status != "terminated"
+}
+
+// Delete the revision that was authorized, including after a queued manager ACK.
+func (c *SessionController) deleteExpectedRoute(ctx context.Context, route *repositories.SessionRoute) error {
+	if store, ok := c.sessionRouteRepo.(interface {
+		DeleteRunnerRoute(context.Context, *repositories.SessionRoute) error
+	}); ok {
+		return store.DeleteRunnerRoute(ctx, route)
+	}
+	return c.sessionRouteRepo.Delete(ctx, route.SessionID)
 }

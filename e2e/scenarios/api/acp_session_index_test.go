@@ -35,15 +35,15 @@ type acpIndexE2EPage struct {
 	Next     string           `json:"nextCursor"`
 }
 
-func acpIndexE2ECall(t *testing.T, c *apitest.Client, method string, params any, output any, wantCode int) {
+func acpIndexE2ECall(t *testing.T, c *apitest.Client, method string, params any, output any) {
 	t.Helper()
 	var reply struct {
 		Result json.RawMessage    `json:"result"`
 		Error  struct{ Code int } `json:"error"`
 	}
 	request(t, c, http.MethodPost, "/acp", map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, &reply, http.StatusOK)
-	if reply.Error.Code != wantCode {
-		t.Fatalf("%s returned error code %d, want %d", method, reply.Error.Code, wantCode)
+	if reply.Error.Code != 0 {
+		t.Fatalf("%s returned error code %d", method, reply.Error.Code)
 	}
 	if output != nil {
 		if err := json.Unmarshal(reply.Result, output); err != nil {
@@ -65,7 +65,7 @@ func TestACPSessionIndex(t *testing.T) {
 	var info acpIndexE2ERow
 	acpIndexE2ECall(t, c, "initialize", map[string]any{"_meta": map[string]any{"jetbrains": map[string]any{"air": map[string]any{
 		"version": 1, "capabilities": []string{"sessionIndex"},
-	}}}}, &info, 0)
+	}}}}, &info)
 	for _, cap := range []string{"sessionIndex", "sessionBatchGet", "sessionRename", "sessionArchive", "sessionListSubscribe"} {
 		if !slices.Contains(info.Meta.JetBrains.AIR.Capabilities, cap) {
 			t.Fatalf("initialize did not advertise %s", cap)
@@ -94,7 +94,7 @@ func TestACPSessionIndex(t *testing.T) {
 	for i, id := range ids {
 		waitForSessionStatus(t, c, tags[i], id, 4*time.Minute, "active", "running", "stable")
 		var page acpIndexE2EPage
-		acpIndexE2ECall(t, c, "_session/batch_get", map[string]any{"sessionIds": []string{id}}, &page, 0)
+		acpIndexE2ECall(t, c, "_session/batch_get", map[string]any{"sessionIds": []string{id}}, &page)
 		if (len(page.Sessions) == 1) != (i < 2) {
 			t.Fatalf("unexpected batch result for adapter %d", i)
 		}
@@ -103,7 +103,7 @@ func TestACPSessionIndex(t *testing.T) {
 		var page acpIndexE2EPage
 		acpIndexE2ECall(t, c, "session/list", map[string]any{"cwd": cwd, "cursor": cursor, "_meta": map[string]any{
 			"jetbrains": map[string]any{"air": map[string]any{"list": map[string]any{"limit": 1, "archived": archived}}},
-		}}, &page, 0)
+		}}, &page)
 		return page
 	}
 	first := list("", "unarchived")
@@ -114,16 +114,16 @@ func TestACPSessionIndex(t *testing.T) {
 	var subscribed struct {
 		ID string `json:"subscriptionId"`
 	}
-	acpIndexE2ECall(t, c, "_session/list/subscribe", map[string]string{"cwd": cwd}, &subscribed, 0)
+	acpIndexE2ECall(t, c, "_session/list/subscribe", map[string]string{"cwd": cwd}, &subscribed)
 	if subscribed.ID == "" {
 		t.Fatal("missing index subscription ID")
 	}
-	acpIndexE2ECall(t, c, "_session/rename", map[string]string{"sessionId": id, "title": "  Index  renamed "}, nil, 0)
+	acpIndexE2ECall(t, c, "_session/rename", map[string]string{"sessionId": id, "title": "  Index  renamed "}, nil)
 	for range 2 {
-		acpIndexE2ECall(t, c, "_session/archive", map[string]string{"sessionId": id}, nil, 0)
+		acpIndexE2ECall(t, c, "_session/archive", map[string]string{"sessionId": id}, nil)
 	}
 	assertACPIndexChange(t, c, subscribed.ID, id)
-	acpIndexE2ECall(t, c, "_session/list/unsubscribe", map[string]string{"subscriptionId": subscribed.ID}, nil, 0)
+	acpIndexE2ECall(t, c, "_session/list/unsubscribe", map[string]string{"subscriptionId": subscribed.ID}, nil)
 	second := list(first.Next, "unarchived")
 	if len(second.Sessions) != 1 || second.Sessions[0].ID == id || second.Next != "" {
 		t.Fatal("cursor did not advance past the archived anchor")
@@ -132,9 +132,9 @@ func TestACPSessionIndex(t *testing.T) {
 	if len(archived.Sessions) != 1 || archived.Sessions[0].ID != id || archived.Sessions[0].Title != "Index renamed" {
 		t.Fatal("archived session did not retain its public ID and title")
 	}
-	acpIndexE2ECall(t, c, "_session/unarchive", map[string]string{"sessionId": id}, nil, 0)
+	acpIndexE2ECall(t, c, "_session/unarchive", map[string]string{"sessionId": id}, nil)
 	var batch acpIndexE2EPage
-	acpIndexE2ECall(t, c, "_session/batch_get", map[string]any{"sessionIds": []string{id, "missing-" + apitest.UniqueName(), ids[2]}}, &batch, 0)
+	acpIndexE2ECall(t, c, "_session/batch_get", map[string]any{"sessionIds": []string{id, "missing-" + apitest.UniqueName(), ids[2]}}, &batch)
 	if len(batch.Sessions) != 1 || batch.Sessions[0].ID != id ||
 		batch.Sessions[0].Meta.JetBrains.AIR.Archived == nil || *batch.Sessions[0].Meta.JetBrains.AIR.Archived {
 		t.Fatal("batch get did not return only the restored session")
@@ -147,7 +147,17 @@ func TestACPSessionIndex(t *testing.T) {
 	}, &token, http.StatusCreated)
 	cleanupAuthorizationResource(t, c, "/api-tokens/"+url.PathEscape(token.Token.ID))
 	readOnly := c.WithBearer(token.PlaintextToken)
-	acpIndexE2ECall(t, readOnly, "_session/archive", map[string]string{"sessionId": id}, nil, -32603)
+	// The permission check runs before the JSON-RPC method is dispatched.
+	request(t, readOnly, http.MethodGet, "/user/info", nil, nil, http.StatusOK)
+	request(t, readOnly, http.MethodPost, "/acp", map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "_session/archive",
+		"params": map[string]string{"sessionId": id},
+	}, nil, http.StatusForbidden)
+	var unchanged acpIndexE2EPage
+	acpIndexE2ECall(t, c, "_session/batch_get", map[string]any{"sessionIds": []string{id}}, &unchanged)
+	if len(unchanged.Sessions) != 1 || unchanged.Sessions[0].ID != id || unchanged.Sessions[0].Meta.JetBrains.AIR.Archived == nil || *unchanged.Sessions[0].Meta.JetBrains.AIR.Archived {
+		t.Fatal("denied archive changed the restored session")
+	}
 }
 
 func assertACPIndexChange(t *testing.T, c *apitest.Client, subID, id string) {

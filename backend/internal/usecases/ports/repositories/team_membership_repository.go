@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 var (
@@ -23,5 +24,5 @@ type TeamMembershipRepository interface {
 	AcquireSync(ctx context.Context, teamPrincipalID, operationID string, now time.Time) (*entities.TeamMembershipSnapshot, error)
 	Replace(ctx context.Context, snapshot *entities.TeamMembershipSnapshot, operationID string) error
 	ReleaseSync(ctx context.Context, teamPrincipalID, operationID string) error
-	Delete(ctx context.Context, teamPrincipalID string) error
+	Delete(ctx context.Context, team *entities.TeamConfig, grant auth.TeamMutation) error
 }

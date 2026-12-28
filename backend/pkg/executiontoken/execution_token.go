@@ -15,17 +15,24 @@ import (
 // ExecutionClaims authorizes a schedule, webhook, or SlackBot call to the normal session
 // creation API. It carries identity, not session configuration.
 type ExecutionClaims struct {
-	ScheduleID      string                 `json:"schedule_id,omitempty"`
-	SlackBotID      string                 `json:"slackbot_id,omitempty"`
-	WebhookID       string                 `json:"webhook_id,omitempty"`
-	TriggeredUserID string                 `json:"triggered_user_id,omitempty"`
-	ExecutionID     string                 `json:"execution_id"`
-	SessionID       string                 `json:"session_id"`
-	UserID          string                 `json:"user_id"`
-	Scope           entities.ResourceScope `json:"scope"`
-	TeamID          string                 `json:"team_id,omitempty"`
-	Teams           []string               `json:"teams,omitempty"`
-	ExpiresAt       int64                  `json:"expires_at"`
+	SlackBotRevision   string                 `json:"slackbot_revision,omitempty"`
+	SlackRequestHash   string                 `json:"slack_request_hash,omitempty"`
+	SlackSimulation    bool                   `json:"slack_simulation,omitempty"`
+	SlackDryRun        bool                   `json:"slack_dry_run,omitempty"`
+	ScheduleID         string                 `json:"schedule_id,omitempty"`
+	SlackBotID         string                 `json:"slackbot_id,omitempty"`
+	WebhookID          string                 `json:"webhook_id,omitempty"`
+	WebhookRevision    string                 `json:"webhook_revision,omitempty"`
+	WebhookRequestHash string                 `json:"webhook_request_hash,omitempty"`
+	WebhookTriggerID   string                 `json:"webhook_trigger_id,omitempty"`
+	TriggeredUserID    string                 `json:"triggered_user_id,omitempty"`
+	ExecutionID        string                 `json:"execution_id"`
+	SessionID          string                 `json:"session_id"`
+	UserID             string                 `json:"user_id"`
+	Scope              entities.ResourceScope `json:"scope"`
+	TeamID             string                 `json:"team_id,omitempty"`
+	Teams              []string               `json:"teams,omitempty"`
+	ExpiresAt          int64                  `json:"expires_at"`
 }
 
 func SignExecutionToken(secret []byte, claims ExecutionClaims) (string, error) {
@@ -71,4 +78,14 @@ func VerifyExecutionToken(secret []byte, token string, now time.Time) (Execution
 		return claims, errors.New("expired or incomplete execution token")
 	}
 	return claims, nil
+}
+
+// WebhookRequestDigest binds the signed execution to the exact /start body.
+func WebhookRequestDigest(r entities.StartRequest) string {
+	data, err := json.Marshal(r)
+	if err != nil {
+		return ""
+	}
+	digest := sha256.Sum256(data)
+	return base64.RawURLEncoding.EncodeToString(digest[:])
 }

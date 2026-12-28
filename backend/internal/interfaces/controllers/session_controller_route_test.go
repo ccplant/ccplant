@@ -67,7 +67,7 @@ type sandboxDomainTunnel struct {
 }
 
 func (t *sandboxDomainTunnel) IsConnected(_ context.Context, managerID string) bool {
-	return managerID == "manager-a"
+	return managerID == "public-id"
 }
 
 func (t *sandboxDomainTunnel) Do(_ context.Context, managerID, sessionID, remoteID string, req *http.Request) (*http.Response, error) {
@@ -76,6 +76,7 @@ func (t *sandboxDomainTunnel) Do(_ context.Context, managerID, sessionID, remote
 }
 
 type lifecycleTunnel struct {
+	staged   []byte
 	path     string
 	paths    []string
 	body     []byte
@@ -111,6 +112,10 @@ func (t *lifecycleTunnel) IsConnected(_ context.Context, managerID string) bool 
 	return managerID == "manager-a"
 }
 
+func (t *lifecycleTunnel) StageResume(_ context.Context, _, _, _ string, raw []byte) (func(), error) {
+	t.staged = raw
+	return func() {}, nil
+}
 func (t *lifecycleTunnel) Do(_ context.Context, _, _, _ string, req *http.Request) (*http.Response, error) {
 	if t.onDo != nil {
 		t.onDo()
@@ -225,6 +230,7 @@ func TestStartSessionReusesMatchingDirectRuntimeThroughPromptCommand(t *testing.
 		User:          entities.NewUser("user-1", entities.UserTypeRegular, "user-1"),
 		PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanCreate: true, CanRead: true},
 	})
+	authenticateSessionFixture(ctx)
 
 	if err := controller.StartSession(ctx); err != nil {
 		t.Fatal(err)
@@ -267,6 +273,7 @@ func TestStartSessionInterruptsRunningDirectRuntimeBeforePrompt(t *testing.T) {
 		User:          entities.NewUser("user-1", entities.UserTypeRegular, "user-1"),
 		PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanCreate: true, CanRead: true},
 	})
+	authenticateSessionFixture(ctx)
 
 	if err := controller.StartSession(ctx); err != nil {
 		t.Fatal(err)
@@ -293,6 +300,7 @@ func TestStartSessionStopsRunningManagedSessionBeforePrompt(t *testing.T) {
 		User:          entities.NewUser("user-1", entities.UserTypeRegular, "user-1"),
 		PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanCreate: true, CanRead: true},
 	})
+	authenticateSessionFixture(ctx)
 
 	if err := controller.StartSession(ctx); err != nil {
 		t.Fatal(err)
@@ -379,6 +387,7 @@ func TestSearchSessionsPushesPersonalOwnerIntoRouteQuery(t *testing.T) {
 	rec := httptest.NewRecorder()
 	ctx := e.NewContext(req, rec)
 	ctx.Set("authz_context", &auth.AuthorizationContext{PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanRead: true}})
+	authenticateSessionFixture(ctx)
 
 	require.NoError(t, controller.SearchSessions(ctx))
 	require.Equal(t, "user-1", routeRepo.lastFilter.UserID)
@@ -404,6 +413,7 @@ func TestSearchSessionsPushesAuthorizedTeamsIntoRouteQuery(t *testing.T) {
 		PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanRead: true},
 		TeamScope:     auth.TeamScopeAuth{Teams: []string{"acme/a", "acme/b"}},
 	})
+	authenticateSessionFixture(ctx)
 
 	require.NoError(t, controller.SearchSessions(ctx))
 	require.ElementsMatch(t, []string{"acme/a", "acme/b"}, routeRepo.lastFilter.TeamIDs)
@@ -482,6 +492,7 @@ func TestUpdateSessionAnnotationsPersistsRoutedSession(t *testing.T) {
 		User:          entities.NewUser("user-1", entities.UserTypeRegular, "user-1"),
 		PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanCreate: true, CanRead: true, CanUpdate: true},
 	})
+	authenticateSessionFixture(ctx)
 
 	require.NoError(t, controller.UpdateSessionAnnotations(ctx))
 	require.Equal(t, http.StatusOK, rec.Code)
@@ -510,6 +521,7 @@ func TestUpdateSessionAnnotationsRejectsUnauthorizedRoutedSession(t *testing.T) 
 		User:          entities.NewUser("other", entities.UserTypeRegular, "other"),
 		PersonalScope: auth.PersonalScopeAuth{UserID: "other", CanUpdate: true},
 	})
+	authenticateSessionFixture(ctx)
 
 	err := controller.UpdateSessionAnnotations(ctx)
 	httpErr, ok := err.(*echo.HTTPError)
@@ -519,7 +531,7 @@ func TestUpdateSessionAnnotationsRejectsUnauthorizedRoutedSession(t *testing.T) 
 }
 
 func (t *directRuntimeTunnel) IsConnected(_ context.Context, managerID string) bool {
-	return managerID == "public-id"
+	return managerID == "public-id" || managerID == "shared-id"
 }
 
 func (t *directRuntimeTunnel) Do(_ context.Context, managerID, _, _ string, req *http.Request) (*http.Response, error) {
@@ -545,6 +557,7 @@ func routeContext(e *echo.Echo, method, path, sessionID string) (echo.Context, *
 	ctx.Set("authz_context", &auth.AuthorizationContext{
 		PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanRead: true},
 	})
+	authenticateSessionFixture(ctx)
 	return ctx, rec
 }
 
@@ -565,6 +578,7 @@ func TestGetSessionSandboxDomainsRoutesToExternalRuntime(t *testing.T) {
 		&routeSessionManagerProvider{manager: manager}, nil,
 		controllers.WithSessionRouteRepository(&fakeACPRouteRepo{route: &repositories.SessionRoute{
 			SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a",
+			Transport: repositories.SessionRouteTransportDirectRuntime, Generation: 1,
 			UserID: "user-1", Scope: string(entities.ScopeUser), Sandbox: sandbox,
 		}}),
 		controllers.WithESMControlTunnel(tunnel),
@@ -578,10 +592,10 @@ func TestGetSessionSandboxDomainsRoutesToExternalRuntime(t *testing.T) {
 	service := sandboxDomainAuthService{user: user}
 	require.NoError(t, auth.AuthMiddleware(&config.Config{}, service)(controller.GetSessionSandboxDomains)(ctx))
 	require.Equal(t, http.StatusOK, recorder.Code)
-	require.Equal(t, "manager-a", tunnel.managerID)
+	require.Equal(t, "public-id", tunnel.managerID)
 	require.Equal(t, "public-id", tunnel.sessionID)
 	require.Equal(t, "remote-id", tunnel.remoteID)
-	require.Equal(t, "/api/v1/sessions/remote-id/sandbox-domains", tunnel.path)
+	require.Equal(t, "/internal/sandbox-domains", tunnel.path)
 	var response controllers.SandboxDomainsResponse
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
 	require.Equal(t, []string{"ok.example"}, response.Allowed)
@@ -613,6 +627,7 @@ func TestSearchSessionsIsolatesRequestedTeamAcrossLocalAndRoutedSessions(t *test
 		PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanRead: true},
 		TeamScope:     auth.TeamScopeAuth{Teams: []string{"acme/a", "acme/b"}},
 	})
+	authenticateSessionFixture(ctx)
 
 	if err := controller.SearchSessions(ctx); err != nil {
 		t.Fatal(err)
@@ -651,6 +666,7 @@ func TestSearchSessionsIncludesTeamRouteOwnedByAnotherMember(t *testing.T) {
 		PersonalScope: auth.PersonalScopeAuth{UserID: "team-member", CanRead: true},
 		TeamScope:     auth.TeamScopeAuth{Teams: []string{"acme/a"}},
 	})
+	authenticateSessionFixture(ctx)
 
 	if err := controller.SearchSessions(ctx); err != nil {
 		t.Fatal(err)
@@ -699,6 +715,7 @@ func TestSearchSessionsExposesModelOptionsFromSessionProfileForRoutedSessions(t 
 	ctx.Set("authz_context", &auth.AuthorizationContext{
 		PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanRead: true},
 	})
+	authenticateSessionFixture(ctx)
 
 	if err := controller.SearchSessions(ctx); err != nil {
 		t.Fatal(err)
@@ -747,6 +764,7 @@ func TestSearchSessionsPreloadsDistinctProfilesConcurrently(t *testing.T) {
 		e := echo.New()
 		ctx := e.NewContext(httptest.NewRequest(http.MethodGet, "/search", nil), httptest.NewRecorder())
 		ctx.Set("authz_context", &auth.AuthorizationContext{PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanRead: true}})
+		authenticateSessionFixture(ctx)
 		done <- controller.SearchSessions(ctx)
 	}()
 	deadline := time.Now().Add(time.Second)
@@ -899,8 +917,8 @@ func TestDeleteSessionAlreadyAbsentIsIdempotent(t *testing.T) {
 	if response["session_id"] != "missing-id" || response["status"] != "terminated" {
 		t.Fatalf("response = %#v, want missing-id terminated", response)
 	}
-	if store.deletedConfiguration != "missing-id" {
-		t.Fatalf("deleted configuration = %q, want missing-id", store.deletedConfiguration)
+	if store.deletedConfiguration != "" {
+		t.Fatalf("deleted configuration = %q, want no deletion without a verified target", store.deletedConfiguration)
 	}
 }
 
@@ -1184,12 +1202,12 @@ func TestSuspendRemoteSessionFallsBackToPublicSessionID(t *testing.T) {
 	}
 }
 
-func TestResumeRemoteSessionFallsBackToPublicSessionID(t *testing.T) {
+func TestResumeDirectSessionNeverFallsBackToManager(t *testing.T) {
 	tunnel := &lifecycleTunnel{statuses: []int{http.StatusNotFound, http.StatusOK}}
 	routeRepo := &deletionRouteRepo{route: &repositories.SessionRoute{
 		SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a",
-		Transport: repositories.SessionRouteTransportDirectRuntime,
-		UserID:    "user-1", Scope: string(entities.ScopeUser), Status: "suspended",
+		Transport: repositories.SessionRouteTransportDirectRuntime, Generation: 1,
+		UserID: "user-1", Scope: string(entities.ScopeUser), Status: "suspended",
 	}}
 	controller := controllers.NewSessionController(
 		&routeSessionManagerProvider{manager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}, nil,
@@ -1200,8 +1218,8 @@ func TestResumeRemoteSessionFallsBackToPublicSessionID(t *testing.T) {
 	if err := controller.ResumeSession(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if rec.Code != http.StatusOK || !reflect.DeepEqual(tunnel.paths, []string{
-		"/api/v1/sessions/remote-id/resume", "/api/v1/sessions/public-id/resume",
+	if rec.Code != http.StatusNotFound || !reflect.DeepEqual(tunnel.paths, []string{
+		"/internal/runtime-lifecycle",
 	}) {
 		t.Fatalf("status=%d paths=%v body=%s", rec.Code, tunnel.paths, rec.Body.String())
 	}
@@ -1278,8 +1296,8 @@ func TestResumeRemoteSessionRefreshesCredentialsFromSavedInput(t *testing.T) {
 		&routeSessionManagerProvider{manager: manager}, resumeSettingsCreator{},
 		controllers.WithSessionRouteRepository(&deletionRouteRepo{route: &repositories.SessionRoute{
 			SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a",
-			Transport: repositories.SessionRouteTransportDirectRuntime,
-			UserID:    "user-1", Scope: string(entities.ScopeUser), Status: "suspended",
+			Transport: repositories.SessionRouteTransportDirectRuntime, Generation: 2,
+			UserID: "user-1", Scope: string(entities.ScopeUser), Status: "suspended",
 		}}),
 		controllers.WithESMControlTunnel(tunnel),
 		controllers.WithSessionRunnerStore(store),
@@ -1290,7 +1308,8 @@ func TestResumeRemoteSessionRefreshesCredentialsFromSavedInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got sessionsettings.SessionSettings
-	if err := json.Unmarshal(tunnel.body, &got); err != nil {
+	require.NotContains(t, string(tunnel.body), "fresh-token")
+	if err := json.Unmarshal(tunnel.staged, &got); err != nil {
 		t.Fatal(err)
 	}
 	if got.Env["GITHUB_TOKEN"] != "fresh-token" {
@@ -1328,7 +1347,7 @@ func TestRouteToSessionUsesDirectSessionRuntime(t *testing.T) {
 	manager := &ensuringSessionManager{fakeSessionManager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}
 	tunnel := &directRuntimeTunnel{}
 	routeRepo := &fakeACPRouteRepo{route: &repositories.SessionRoute{
-		SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a", Transport: "direct_session_runtime",
+		SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a", Transport: "direct_session_runtime", UserID: "user-1", Scope: "user",
 	}}
 	controller := controllers.NewSessionController(
 		&routeSessionManagerProvider{manager: manager},
@@ -1365,7 +1384,7 @@ func TestSharedSessionUsesEncryptedDirectRuntimeRoute(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 
-	const namespace, sessionID, teamID = "test", "public-id", "team-a"
+	const namespace, sessionID, teamID = "test", "shared-id", "team-a"
 	client := kvstore.NewKubernetesAdapter(fake.NewSimpleClientset(), store)
 	routes := infrarepos.NewKubernetesSessionRouteRepository(client, namespace)
 	shares := infrarepos.NewKubernetesShareRepository(client, namespace)
@@ -1379,7 +1398,27 @@ func TestSharedSessionUsesEncryptedDirectRuntimeRoute(t *testing.T) {
 	}))
 	share := entities.NewSessionShare(sessionID, "owner")
 	share.TeamID, share.Mode = teamID, entities.ShareReadWrite
-	require.NoError(t, shares.Save(share))
+	authenticate := func(c echo.Context, u *entities.User) {
+		c.Request().Header.Set("X-API-Key", "test-share")
+		require.NoError(t, auth.AuthMiddleware(&config.Config{}, sandboxDomainAuthService{user: u})(func(echo.Context) error { return nil })(c))
+	}
+	owner := entities.NewUser("owner", entities.UserTypeRegular, "owner")
+	owner.AddPermission(entities.PermissionSessionUpdate)
+	owner.SetResolvedTeamIDs([]string{teamID})
+	ownerRequest := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/", nil), httptest.NewRecorder())
+	authenticate(ownerRequest, owner)
+	ownerCtx := ownerRequest.Request().Context()
+	target := auth.ShareTarget{ID: sessionID, Owner: "owner", Scope: "user"}
+	write, ok := auth.AuthorizeShareWrite(ownerCtx, target, nil, share)
+	require.True(t, ok)
+	require.NoError(t, shares.Save(ownerCtx, share, write))
+	view, ok := auth.AuthorizeShareView(ownerCtx, sessionID)
+	require.True(t, ok)
+	_, err = shares.FindBySessionID(ownerCtx, sessionID, view)
+	require.ErrorIs(t, err, repositories.ErrShareNotFound)
+	_, err = shares.FindForChange(ownerCtx, sessionID, view)
+	require.ErrorIs(t, err, repositories.ErrShareNotFound)
+	require.ErrorIs(t, shares.Save(ownerCtx, share, write), repositories.ErrShareConflict)
 
 	// Use a cold route cache, as when a recipient reaches a different API replica.
 	routes = infrarepos.NewKubernetesSessionRouteRepository(client, namespace)
@@ -1406,7 +1445,7 @@ func TestSharedSessionUsesEncryptedDirectRuntimeRoute(t *testing.T) {
 		reqCtx := echo.New().NewContext(req, rec)
 		reqCtx.SetParamNames("sessionId")
 		reqCtx.SetParamValues(sessionID)
-		reqCtx.Set("internal_user", member)
+		authenticate(reqCtx, member)
 		reqCtx.Set("authz_context", &auth.AuthorizationContext{
 			User: member, PersonalScope: auth.PersonalScopeAuth{UserID: string(member.ID())},
 		})
@@ -1428,7 +1467,20 @@ func TestSharedSessionUsesEncryptedDirectRuntimeRoute(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 	require.Equal(t, "/rpc", tunnel.path)
 
-	require.NoError(t, shares.Delete(sessionID))
+	lookup, ok := auth.AuthorizeShareSettings(ownerCtx, target, entities.PermissionShareRevoke)
+	require.True(t, ok)
+	revoke, ok := auth.AuthorizeShareRevoke(ownerCtx, lookup, share)
+	require.True(t, ok)
+	replacement := entities.NewSessionShare(sessionID, "owner")
+	replacement.Mode, replacement.TeamID = entities.ShareReadOnly, teamID
+	rotate, ok := auth.AuthorizeShareWrite(ownerCtx, target, share, replacement)
+	require.True(t, ok)
+	require.NoError(t, shares.Save(ownerCtx, replacement, rotate))
+	require.ErrorIs(t, shares.Delete(ownerCtx, sessionID, revoke), repositories.ErrShareConflict)
+	require.ErrorIs(t, shares.Save(ownerCtx, replacement, rotate), repositories.ErrShareConflict)
+	revoke, ok = auth.AuthorizeShareRevoke(ownerCtx, lookup, replacement)
+	require.True(t, ok)
+	require.NoError(t, shares.Delete(ownerCtx, sessionID, revoke))
 	revoked, _ := request(http.MethodGet, "/"+sessionID+"/messages", "")
 	httpError := new(echo.HTTPError)
 	require.ErrorAs(t, controller.RouteToSession(revoked), &httpError)
@@ -1485,8 +1537,8 @@ func TestRouteToSuspendedRemoteSessionTransparentlyStartsResume(t *testing.T) {
 	tunnel := &lifecycleTunnel{}
 	routeRepo := &deletionRouteRepo{route: &repositories.SessionRoute{
 		SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a",
-		Transport: repositories.SessionRouteTransportDirectRuntime,
-		UserID:    "user-1", Scope: string(entities.ScopeUser), Status: "suspended",
+		Transport: repositories.SessionRouteTransportDirectRuntime, Generation: 1,
+		UserID: "user-1", Scope: string(entities.ScopeUser), Status: "suspended",
 	}}
 	var statusWhenResumeSent string
 	tunnel.onDo = func() { statusWhenResumeSent = routeRepo.route.Status }
@@ -1503,7 +1555,7 @@ func TestRouteToSuspendedRemoteSessionTransparentlyStartsResume(t *testing.T) {
 	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "2" {
 		t.Fatalf("status=%d retry-after=%q body=%s", rec.Code, rec.Header().Get("Retry-After"), rec.Body.String())
 	}
-	if tunnel.path != "/api/v1/sessions/remote-id/resume" || !strings.Contains(rec.Body.String(), `"code":"session_resuming"`) {
+	if tunnel.path != "/internal/runtime-lifecycle" || !strings.Contains(rec.Body.String(), `"code":"session_resuming"`) {
 		t.Fatalf("resume path=%q body=%s", tunnel.path, rec.Body.String())
 	}
 	if routeRepo.route.Status != "resuming" {
@@ -1598,5 +1650,239 @@ func TestRemoteStatusChangeReachesStatusWait(t *testing.T) {
 	}
 	if evt.SessionID != "public-id" || evt.Status != "active" {
 		t.Fatalf("event = %+v, want public-id active", evt)
+	}
+}
+
+func authenticateSessionFixture(c echo.Context) {
+	az := auth.GetAuthorizationContext(c)
+	u := az.User
+	if u == nil {
+		u = entities.NewUser(entities.UserID(az.PersonalScope.UserID), entities.UserTypeRegular, az.PersonalScope.UserID)
+	}
+	u.SetResolvedTeamIDs(az.TeamScope.Teams)
+	c.Request().Header.Set("X-API-Key", "fixture")
+	if err := auth.AuthMiddleware(&config.Config{}, sandboxDomainAuthService{user: u})(func(echo.Context) error { return nil })(c); err != nil {
+		panic(err)
+	}
+}
+
+func TestMCPDirectMessageTarget(t *testing.T) {
+	for _, tc := range []struct{ target, owner, method, path, want string }{
+		{"public-id", "user-1", http.MethodPost, "/public-id/message", "/internal/session-prompt"},
+		{"other", "user-1", http.MethodPost, "/public-id/message", ""},
+		{"public-id", "other", http.MethodPost, "/public-id/message", ""},
+		{"public-id", "user-1", http.MethodGet, "/public-id/status", ""},
+		{"", "user-1", http.MethodPost, "/public-id/message", "/message"},
+	} {
+		manager := &ensuringSessionManager{fakeSessionManager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}
+		tunnel := &directRuntimeTunnel{}
+		repo := &fakeACPRouteRepo{route: &repositories.SessionRoute{SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a", Transport: "direct_session_runtime", UserID: tc.owner, Scope: "user"}}
+		controller := controllers.NewSessionController(&routeSessionManagerProvider{manager: manager}, nil, controllers.WithSessionRouteRepository(repo), controllers.WithESMControlTunnel(tunnel))
+		ctx, _ := routeContext(echo.New(), tc.method, tc.path, "public-id")
+		if tc.target != "" {
+			ctx.SetRequest(ctx.Request().WithContext(controllers.WithMCPMessageTarget(ctx.Request().Context(), tc.target)))
+		}
+		err := controller.RouteToSession(ctx)
+		if tc.want == "" {
+			require.Error(t, err)
+		} else {
+			require.NoError(t, err)
+		}
+		require.Equal(t, tc.want, tunnel.path)
+	}
+}
+
+func TestDirectSessionLifecycleResponses(t *testing.T) {
+	for _, tc := range []struct {
+		op                     string
+		runnerCode, publicCode int
+		before, after, message string
+	}{
+		{"resume", 204, 202, "suspended", "resuming", ""},
+		{"resume", 409, 409, "suspended", "suspended", ""},
+		{"suspend", 204, 200, "active", "suspended", ""},
+		{"suspend", 503, 503, "active", "active", "session is busy"},
+		{"suspend", 425, 503, "active", "active", "session setup has not completed"},
+		{"suspend", 502, 502, "active", "active", "failed to suspend session"},
+		{"suspend", 403, 403, "active", "active", "failed to suspend session"},
+	} {
+		t.Run(fmt.Sprintf("%s-%d", tc.op, tc.runnerCode), func(t *testing.T) {
+			tunnel := &lifecycleTunnel{status: tc.runnerCode}
+			repo := &deletionRouteRepo{route: &repositories.SessionRoute{
+				SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a",
+				Transport: repositories.SessionRouteTransportDirectRuntime, Generation: 1,
+				UserID: "user-1", Scope: string(entities.ScopeUser), Status: tc.before,
+			}}
+			controller := controllers.NewSessionController(&routeSessionManagerProvider{manager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}, nil, controllers.WithSessionRouteRepository(repo), controllers.WithESMControlTunnel(tunnel))
+			ctx, rec := routeContext(echo.New(), http.MethodPost, "/sessions/public-id/"+tc.op, "public-id")
+			handler := controller.ResumeSession
+			if tc.op == "suspend" {
+				handler = controller.SuspendSession
+			}
+			if err := handler(ctx); err != nil {
+				ctx.Echo().HTTPErrorHandler(err, ctx)
+			}
+			require.Equal(t, tc.publicCode, rec.Code)
+			require.Equal(t, tc.after, repo.route.Status)
+			require.Equal(t, []string{"/internal/runtime-lifecycle"}, tunnel.paths)
+			if tc.message != "" {
+				require.Contains(t, rec.Body.String(), tc.message)
+			}
+			if tc.publicCode == 202 {
+				require.JSONEq(t, `{"session_id":"public-id","status":"resuming"}`, rec.Body.String())
+				require.Equal(t, "2", rec.Header().Get("Retry-After"))
+			}
+		})
+	}
+}
+
+type concurrentSuspendRepo struct {
+	*deletionRouteRepo
+	winner repositories.SessionRoute
+}
+
+func (r *concurrentSuspendRepo) Save(context.Context, *repositories.SessionRoute) error {
+	r.route = &r.winner
+	return echo.ErrConflict
+}
+
+func TestConcurrentSuspendOnlyJoinsSameAssignment(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     string
+		generation int64
+		want       int
+	}{
+		{"joined", "suspended", 1, 200},
+		{"replacement", "suspended", 2, 409},
+		{"already resuming", "resuming", 1, 409},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			route := repositories.SessionRoute{
+				SessionID: "public-id", RemoteSessionID: "runner", ManagerID: "m", Transport: repositories.SessionRouteTransportDirectRuntime,
+				UserID: "user-1", Scope: string(entities.ScopeUser), Generation: 1, Status: "active",
+			}
+			repo := &concurrentSuspendRepo{deletionRouteRepo: &deletionRouteRepo{route: &route}, winner: route}
+			repo.winner.Status, repo.winner.Generation = tc.status, tc.generation
+			controller := controllers.NewSessionController(&routeSessionManagerProvider{manager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}, nil, controllers.WithSessionRouteRepository(repo), controllers.WithESMControlTunnel(&lifecycleTunnel{status: 204}))
+			ctx, rec := routeContext(echo.New(), http.MethodPost, "/sessions/public-id/suspend", "public-id")
+			if err := controller.SuspendSession(ctx); err != nil {
+				ctx.Echo().HTTPErrorHandler(err, ctx)
+			}
+			require.Equal(t, tc.want, rec.Code)
+		})
+	}
+}
+
+func TestReuseRechecksRouteAfterResume(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*repositories.SessionRoute)
+	}{
+		{"status advanced", nil},
+		{"generation changed", func(r *repositories.SessionRoute) { r.Generation++ }},
+		{"tags changed", func(r *repositories.SessionRoute) { r.Tags = nil }},
+		{"owner changed", func(r *repositories.SessionRoute) { r.UserID = "other" }},
+		{"another suspend", func(r *repositories.SessionRoute) { r.Status = "suspended" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			routes := &deletionRouteRepo{route: &repositories.SessionRoute{
+				SessionID: "existing", RemoteSessionID: "runner", ManagerID: "manager", Generation: 1,
+				Transport: repositories.SessionRouteTransportDirectRuntime, Status: "suspended",
+				UserID: "user-1", Scope: string(entities.ScopeUser), Tags: map[string]string{"schedule_id": "one"},
+			}}
+			var posted *repositories.SessionRoute
+			tunnel := &lifecycleTunnel{status: 204, onDo: func() {
+				next := *routes.route
+				next.Status = "starting"
+				next.Revision = &repositories.SessionRouteRevision{ResourceVersion: "2"}
+				if tc.change != nil {
+					tc.change(&next)
+				}
+				posted = &next
+				routes.route = posted
+			}}
+			controller := controllers.NewSessionController(&routeSessionManagerProvider{manager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}, nil, controllers.WithSessionRouteRepository(routes), controllers.WithESMControlTunnel(tunnel))
+			req := httptest.NewRequest(http.MethodPost, "/start", strings.NewReader(`{"reuse_match_tags":{"schedule_id":"one"},"reuse_message":"next"}`))
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			rec := httptest.NewRecorder()
+			ctx := echo.New().NewContext(req, rec)
+			ctx.Set("authz_context", &auth.AuthorizationContext{User: entities.NewUser("user-1", entities.UserTypeRegular, "user-1"), PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanCreate: true, CanRead: true}})
+			authenticateSessionFixture(ctx)
+			err := controller.StartSession(ctx)
+			require.NotNil(t, posted)
+			if tc.change != nil {
+				require.Error(t, err)
+				require.False(t, tunnel.enqueued)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, tunnel.enqueued)
+			require.Same(t, posted, routes.route)
+			require.Equal(t, "running", routes.route.Status)
+		})
+	}
+}
+
+func TestDeleteDirectRuntimeAlreadyCompletedWhenRouteSaved(t *testing.T) {
+	creator := &fakeSessionCreator{}
+	routes := &deletionRouteRepo{route: &repositories.SessionRoute{SessionID: "public-id", RemoteSessionID: "runner", ManagerID: "manager-a", Transport: repositories.SessionRouteTransportDirectRuntime, UserID: "user-1", Scope: string(entities.ScopeUser)}}
+	controller := controllers.NewSessionController(&routeSessionManagerProvider{manager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}, creator, controllers.WithSessionRouteRepository(routes), controllers.WithESMControlTunnel(&lifecycleTunnel{done: true, status: http.StatusNoContent}))
+	ctx, rec := routeContext(echo.New(), http.MethodDelete, "/sessions/public-id", "public-id")
+	if err := controller.DeleteSession(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusOK || !routes.deleted || !reflect.DeepEqual(creator.deletedAllocations, []string{"public-id"}) {
+		t.Fatalf("completed delete: HTTP %d, removed=%t, released=%v", rec.Code, routes.deleted, creator.deletedAllocations)
+	}
+}
+
+// Both suspend requests have read "running" when the last turn completes.
+// Deliver the runtime's stable report before either Runner acknowledgement.
+func TestSuspendJoinsAfterRuntimeBecomesIdle(t *testing.T) {
+	for _, tc := range []struct {
+		report, final string
+		code          int
+	}{
+		{"stable", "suspended", http.StatusOK},
+		{"resuming", "resuming", http.StatusConflict},
+	} {
+		t.Run(tc.report, func(t *testing.T) {
+			ctx := t.Context()
+			store, err := kvstore.NewLibSQLStore(ctx, "file://"+filepath.Join(t.TempDir(), "suspend.db"), "")
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, store.Close()) })
+			client := kvstore.NewKubernetesAdapter(fake.NewSimpleClientset(), store)
+			routes := infrarepos.NewKubernetesSessionRouteRepository(client, "test")
+			require.NoError(t, routes.Save(ctx, &repositories.SessionRoute{
+				SessionID: "public-id", RemoteSessionID: "runner", ManagerID: "manager", Generation: 1,
+				Transport: repositories.SessionRouteTransportDirectRuntime, Status: "running",
+				UserID: "user-1", Scope: string(entities.ScopeUser),
+			}))
+			tunnel := &lifecycleTunnel{status: http.StatusNoContent}
+			controller := controllers.NewSessionController(&routeSessionManagerProvider{manager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}, nil, controllers.WithSessionRouteRepository(routes), controllers.WithESMControlTunnel(tunnel))
+			suspend := func() int {
+				c, rec := routeContext(echo.New(), http.MethodPost, "/sessions/public-id/suspend", "public-id")
+				if err := controller.SuspendSession(c); err != nil {
+					c.Echo().HTTPErrorHandler(err, c)
+				}
+				return rec.Code
+			}
+			var second int
+			tunnel.onDo = func() {
+				tunnel.onDo = func() {
+					current, err := routes.GetFresh(ctx, "public-id")
+					require.NoError(t, err)
+					require.Equal(t, "running", current.Status)
+					require.NoError(t, controller.RecordRemoteSessionStatus(ctx, current, tc.report))
+				}
+				second = suspend()
+			}
+			first := suspend()
+			got, err := routes.GetFresh(ctx, "public-id")
+			require.NoError(t, err)
+			require.Equal(t, []int{tc.code, tc.code}, []int{first, second})
+			require.Equal(t, tc.final, got.Status)
+		})
 	}
 }

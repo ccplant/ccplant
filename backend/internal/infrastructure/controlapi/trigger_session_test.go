@@ -77,6 +77,10 @@ func TestTriggerStartPreservesConfigurationAndIdentity(t *testing.T) {
 			require.Equal(t, int64(1893456000), claims.ExpiresAt)
 			require.Equal(t, "trigger", map[string]string{"schedule_id": claims.ScheduleID, "webhook_id": claims.WebhookID, "slackbot_id": claims.SlackBotID}[origin])
 			require.Equal(t, req.Environment, start.Environment)
+			if origin == "slackbot_id" {
+				require.Equal(t, executiontoken.WebhookRequestDigest(start), claims.SlackRequestHash)
+				require.False(t, claims.SlackDryRun)
+			}
 			require.Equal(t, "profile", start.SessionProfileID)
 			require.Equal(t, payload, start.WebhookPayload)
 			require.Equal(t, req.WorkspaceSelector, start.WorkspaceSelector)

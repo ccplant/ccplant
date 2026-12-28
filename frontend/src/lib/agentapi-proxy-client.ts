@@ -1399,7 +1399,7 @@ export class AgentAPIProxyClient {
     return this.makeRequest('/addon-catalog');
   }
 
-  async validateAddonManifest(name: string): Promise<{ valid: true; manifest_digest: string }> {
+  async validateAddonManifest(name: string): Promise<{ valid: true; manifest_digest: string; revision: string }> {
     return this.makeRequest(`/addon-catalog/${encodeURIComponent(name)}/validate-manifest`);
   }
 
@@ -1965,6 +1965,18 @@ export class AgentAPIProxyClient {
 
   async getTeamMembers(teamId: string): Promise<TeamMembershipState> {
     return await this.makeRequest<TeamMembershipState>(`/teams/${encodeURIComponent(teamId)}/members`);
+  }
+
+  async changeTeamMember(teamId: string, principal: string, generation: number, action: 'grant' | 'revoke' | 'admin' | 'member'): Promise<void> {
+    const base = '/teams/' + encodeURIComponent(teamId) + '/members';
+    const member = base + '/' + encodeURIComponent(principal);
+    if (action === 'revoke') {
+      return this.makeRequest<void>(member + '?expected_generation=' + generation, { method: 'DELETE' });
+    }
+    return this.makeRequest<void>(action === 'grant' ? base : member, {
+      method: action === 'grant' ? 'POST' : 'PATCH',
+      body: JSON.stringify({ principal_id: principal, expected_generation: generation, role: action === 'grant' ? 'member' : action }),
+    });
   }
 
   async syncTeamMembers(teamId: string): Promise<TeamMembershipSyncResult> {

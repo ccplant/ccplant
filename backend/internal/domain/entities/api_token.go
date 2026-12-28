@@ -2,6 +2,7 @@ package entities
 
 import (
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -38,8 +39,33 @@ var ErrAPITokenAlreadyExists = errors.New("api token already exists")
 // is returned to the caller exactly once, on creation. It must never be logged
 // or returned by list/get operations.
 type APIToken struct {
+	revision                          string
+	legacyGoogleConnectionPermissions bool
 	legacyGitHubConnectionPermissions bool
+	legacyLocalUserPermissions        bool
+	legacySharePermissions            bool
+	legacySessionPoolPermissions      bool
+	legacyAPITokenPermissions         bool
+	legacyWebhookPermissions          bool
+	legacySlackBotPermissions         bool
+	legacySchedulePermissions         bool
+	legacySessionManagerPermissions   bool
+	legacySessionPermissions          bool
+	legacyAddonPermissions            bool
+	legacyCodexPermissions            bool
+	legacyAntigravityPermissions      bool
+	legacyTeamPermissions             bool
+	legacyMembershipPermissions       bool
+	legacyRunnerPermissions           bool
+	legacyNotificationPermissions     bool
+	legacySessionSecretPermissions    bool
 	legacySandboxDomainPermissions    bool
+	legacySandboxPolicyPermissions    bool
+	legacySlackIdentityPermissions    bool
+	legacyCredentialPermissions       bool
+	legacySettingsSecretPermissions   bool
+	legacySettingsPermissions         bool
+	legacyUserFilePermissions         bool
 	id                                string
 	secret                            string // plaintext token; returned only once on creation
 	displayPrefix                     string // short, safe prefix for display on list/get
@@ -177,10 +203,28 @@ func (t *APIToken) IsExpiredAt(now time.Time) bool {
 }
 
 // HasPermission reports whether the token grants the given permission. The
-// admin permission grants everything.
+// legacy admin shortcut does not apply to token management.
 func (t *APIToken) HasPermission(p Permission) bool {
+	if slices.Contains(SlackBotPermissions(), p) || slices.Contains(WebhookPermissions(), p) || slices.Contains(SchedulePermissions(), p) {
+		return slices.Contains(t.permissions, p)
+	}
+	if slices.Contains(NotificationPermissions(), p) {
+		return slices.Contains(t.permissions, p)
+	}
+	if slices.Contains(RunnerPermissions(), p) {
+		return slices.Contains(t.permissions, p) && (p == PermissionRunnerLogs || slices.Contains(t.permissions, PermissionAdmin))
+	}
+	if GitHubConnectionLegacyPermission(p) != "" {
+		return slices.Contains(t.permissions, p)
+	}
+	if slices.Contains(SystemSettingsPermissions(), p) {
+		return slices.Contains(t.permissions, PermissionAdmin) && slices.Contains(t.permissions, p)
+	}
+	if p == PermissionSlackPostingConfigure || IsSessionOperation(p) || slices.Contains(SessionPoolPermissions(), p) || slices.Contains(SessionManagerPermissions(), p) || slices.Contains(MembershipPermissions(), p) || slices.Contains(AuditPermissions(), p) || slices.Contains(SettingsPermissions(), p) || slices.Contains(MemoryPermissions(), p) || slices.Contains(AddonPermissions(), p) || slices.Contains(AntigravityPermissions(), p) || slices.Contains(CodexPermissions(), p) || slices.Contains(APITokenPermissions(), p) || slices.Contains(OneTimeSecretPermissions(), p) {
+		return slices.Contains(t.permissions, p)
+	}
 	for _, perm := range t.permissions {
-		if perm == p || perm == PermissionAdmin {
+		if perm == p || (perm == PermissionAdmin && GoogleConnectionLegacyPermission(p) == "") {
 			return true
 		}
 	}
@@ -241,6 +285,16 @@ func copyTime(t *time.Time) *time.Time {
 	return &cp
 }
 
+// MarkLegacyGoogleConnectionPermissions records that the token predates
+// explicit Google connection permissions.
+func (t *APIToken) MarkLegacyGoogleConnectionPermissions() {
+	t.legacyGoogleConnectionPermissions = true
+}
+
+func (t *APIToken) HasLegacyGoogleConnectionPermissions() bool {
+	return t.legacyGoogleConnectionPermissions
+}
+
 // MarkLegacyGitHubConnectionPermissions records that the token predates
 // explicit GitHub connection permissions.
 func (t *APIToken) MarkLegacyGitHubConnectionPermissions() {
@@ -258,3 +312,87 @@ func (t *APIToken) MarkLegacySandboxDomainPermissions() {
 func (t *APIToken) HasLegacySandboxDomainPermissions() bool {
 	return t.legacySandboxDomainPermissions
 }
+func (t *APIToken) MarkLegacySandboxPolicyPermissions() {
+	t.legacySandboxPolicyPermissions = true
+}
+
+func (t *APIToken) HasLegacySandboxPolicyPermissions() bool {
+	return t.legacySandboxPolicyPermissions
+}
+func (t *APIToken) MarkLegacySlackIdentityPermissions() {
+	t.legacySlackIdentityPermissions = true
+}
+
+func (t *APIToken) HasLegacySlackIdentityPermissions() bool {
+	return t.legacySlackIdentityPermissions
+}
+
+func (t *APIToken) MarkLegacyCredentialPermissions() {
+	t.legacyCredentialPermissions = true
+}
+func (t *APIToken) HasLegacyCredentialPermissions() bool {
+	return t.legacyCredentialPermissions
+}
+
+func (t *APIToken) MarkLegacyRunnerPermissions()         { t.legacyRunnerPermissions = true }
+func (t *APIToken) MarkLegacyNotificationPermissions()   { t.legacyNotificationPermissions = true }
+func (t *APIToken) MarkLegacySharePermissions()          { t.legacySharePermissions = true }
+func (t *APIToken) MarkLegacyAPITokenPermissions()       { t.legacyAPITokenPermissions = true }
+func (t *APIToken) MarkLegacyTeamPermissions()           { t.legacyTeamPermissions = true }
+func (t *APIToken) MarkLegacyMembershipPermissions()     { t.legacyMembershipPermissions = true }
+func (t *APIToken) MarkLegacySessionSecretPermissions()  { t.legacySessionSecretPermissions = true }
+func (t *APIToken) HasLegacySharePermissions() bool      { return t.legacySharePermissions }
+func (t *APIToken) HasLegacyAPITokenPermissions() bool   { return t.legacyAPITokenPermissions }
+func (t *APIToken) MarkLegacyWebhookPermissions()        { t.legacyWebhookPermissions = true }
+func (t *APIToken) MarkLegacySlackBotPermissions()       { t.legacySlackBotPermissions = true }
+func (t *APIToken) MarkLegacySchedulePermissions()       { t.legacySchedulePermissions = true }
+func (t *APIToken) HasLegacyWebhookPermissions() bool    { return t.legacyWebhookPermissions }
+func (t *APIToken) HasLegacySlackBotPermissions() bool   { return t.legacySlackBotPermissions }
+func (t *APIToken) HasLegacySchedulePermissions() bool   { return t.legacySchedulePermissions }
+func (t *APIToken) MarkLegacySessionManagerPermissions() { t.legacySessionManagerPermissions = true }
+func (t *APIToken) MarkLegacySessionPermissions()        { t.legacySessionPermissions = true }
+func (t *APIToken) MarkLegacyAddonPermissions()          { t.legacyAddonPermissions = true }
+func (t *APIToken) MarkLegacyCodexPermissions()          { t.legacyCodexPermissions = true }
+func (t *APIToken) HasLegacySessionPermissions() bool    { return t.legacySessionPermissions }
+func (t *APIToken) HasLegacySessionManagerPermissions() bool {
+	return t.legacySessionManagerPermissions
+}
+func (t *APIToken) MarkLegacySessionPoolPermissions()       { t.legacySessionPoolPermissions = true }
+func (t *APIToken) HasLegacySessionPoolPermissions() bool   { return t.legacySessionPoolPermissions }
+func (t *APIToken) HasLegacyAddonPermissions() bool         { return t.legacyAddonPermissions }
+func (t *APIToken) MarkLegacyAntigravityPermissions()       { t.legacyAntigravityPermissions = true }
+func (t *APIToken) HasLegacyCodexPermissions() bool         { return t.legacyCodexPermissions }
+func (t *APIToken) HasLegacyAntigravityPermissions() bool   { return t.legacyAntigravityPermissions }
+func (t *APIToken) HasLegacyTeamPermissions() bool          { return t.legacyTeamPermissions }
+func (t *APIToken) HasLegacyMembershipPermissions() bool    { return t.legacyMembershipPermissions }
+func (t *APIToken) HasLegacyRunnerPermissions() bool        { return t.legacyRunnerPermissions }
+func (t *APIToken) HasLegacyNotificationPermissions() bool  { return t.legacyNotificationPermissions }
+func (t *APIToken) HasLegacySessionSecretPermissions() bool { return t.legacySessionSecretPermissions }
+
+func (t *APIToken) MarkLegacySettingsSecretPermissions() {
+	t.legacySettingsSecretPermissions = true
+}
+func (t *APIToken) MarkLegacySettingsPermissions() {
+	t.legacySettingsPermissions = true
+}
+func (t *APIToken) MarkLegacyUserFilePermissions() {
+	t.legacyUserFilePermissions = true
+}
+
+func (t *APIToken) HasLegacySettingsSecretPermissions() bool {
+	return t.legacySettingsSecretPermissions
+}
+func (t *APIToken) HasLegacySettingsPermissions() bool {
+	return t.legacySettingsPermissions
+}
+func (t *APIToken) HasLegacyUserFilePermissions() bool {
+	return t.legacyUserFilePermissions
+}
+
+func (t *APIToken) Revision() string     { return t.revision }
+func (t *APIToken) SetRevision(v string) { t.revision = v }
+
+var ErrAPITokenConflict = errors.New("api token changed")
+
+func (t *APIToken) MarkLegacyLocalUserPermissions()     { t.legacyLocalUserPermissions = true }
+func (t *APIToken) HasLegacyLocalUserPermissions() bool { return t.legacyLocalUserPermissions }

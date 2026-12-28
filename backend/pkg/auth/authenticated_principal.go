@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/serviceauth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
@@ -15,10 +16,21 @@ type AuthenticatedPrincipal struct {
 }
 
 type authenticatedIdentity struct {
+	parent                serviceauth.Principal
+	sessionAdmin          bool
+	tokenDelegation       func(entities.Permission) bool
+	tokenService          bool
+	auditAdmin            bool
+	managerAdmin          bool
 	storage               authzscope.Principal
 	permissions           []entities.Permission
 	teamOnly              bool
+	sessionTeamCapability bool
+	githubTeams           []entities.GitHubTeamMembership
 	githubConnectionAdmin bool
+	systemSettingsAdmin   bool
+	runnerAdmin           bool
+	googleConnectionAdmin bool
 	sandboxPolicyAdmin    bool
 	sandboxPolicyTeamIDs  []string
 }
@@ -38,7 +50,13 @@ func withScopedAuthenticatedPrincipal(ctx context.Context, principal authzscope.
 
 func AuthenticatedPrincipalFromContext(ctx context.Context) (AuthenticatedPrincipal, bool) {
 	principal, ok := ctx.Value(authenticatedPrincipalKey{}).(AuthenticatedPrincipal)
-	return principal, ok && principal.snapshot != nil && principal.snapshot.storage.ActorID != ""
+	if !ok || principal.snapshot == nil || principal.snapshot.storage.ActorID == "" {
+		return AuthenticatedPrincipal{}, false
+	}
+	if proxy := principal.snapshot.parent; proxy.Kind() == serviceauth.ParentProxy && !proxy.Matches(ctx) {
+		return AuthenticatedPrincipal{}, false
+	}
+	return principal, true
 }
 
 // StorageIdentity returns a copy of the verified identity for a storage adapter.
@@ -54,4 +72,41 @@ func (p AuthenticatedPrincipal) StorageIdentity() authzscope.Principal {
 
 func (p AuthenticatedPrincipal) HasPermission(permission entities.Permission) bool {
 	return p.snapshot != nil && slices.Contains(p.snapshot.permissions, permission)
+}
+
+func (p AuthenticatedPrincipal) AuditAdmin() bool {
+	return p.snapshot != nil && p.snapshot.auditAdmin && !p.snapshot.teamOnly && !p.snapshot.tokenService
+}
+
+// AuditTeam returns the sole owner of a team credential. Ordinary membership
+// does not make a personal request a team operation.
+func (p AuthenticatedPrincipal) AuditTeam() (string, bool) {
+	if p.snapshot == nil || !p.snapshot.teamOnly {
+		return "", false
+	}
+	if len(p.snapshot.storage.TeamIDs) != 1 {
+		return "", true
+	}
+	return p.snapshot.storage.TeamIDs[0], true
+}
+
+func (p AuthenticatedPrincipal) ManagerAdmin() bool {
+	return p.snapshot != nil && p.snapshot.managerAdmin && !p.snapshot.teamOnly && !p.snapshot.tokenService
+}
+
+func (p AuthenticatedPrincipal) ManagerSettingsTeams() []string {
+	if !p.HasPermission(entities.PermissionSessionManagerAvailable) {
+		return nil
+	}
+	var ids []string
+	for _, t := range p.snapshot.githubTeams {
+		ids = append(ids, t.Organization+"/"+t.TeamSlug)
+	}
+	return ids
+}
+
+// SessionAdministrator preserves the admin prerequisite independently of
+// the per-operation permission on a named token.
+func (p AuthenticatedPrincipal) SessionAdministrator() bool {
+	return p.snapshot != nil && !p.snapshot.teamOnly && p.snapshot.sessionAdmin
 }

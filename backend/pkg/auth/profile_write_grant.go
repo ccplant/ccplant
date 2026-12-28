@@ -204,13 +204,13 @@ type ProfileSecretDetachGrant struct {
 
 func AuthorizeProfileSecretDetach(ctx context.Context, owner, id string) (ProfileSecretDetachGrant, bool) {
 	actor, ok := AuthenticatedPrincipalFromContext(ctx)
-	if !ok || !actor.HasPermission(entities.PermissionSessionCreate) || ctx.Err() != nil || id == "" || owner == "" {
+	if !ok || !actor.HasPermission(entities.PermissionProfileSecretDetach) || ctx.Err() != nil || id == "" || owner == "" {
 		return ProfileSecretDetachGrant{}, false
 	}
 	identity := actor.StorageIdentity()
 	allowed := identity.Admin
 	if owner != "base" {
-		allowed = authzscope.Allows(authzscope.UserScope(owner), authzscope.UserScope(identity.UserID)) ||
+		allowed = (!actor.snapshot.teamOnly && authzscope.Allows(authzscope.UserScope(owner), authzscope.UserScope(identity.UserID))) ||
 			authzscope.AllowsTeamMembership(owner, identity.TeamIDs) ||
 			(identity.Admin && strings.Contains(owner, "/"))
 	}

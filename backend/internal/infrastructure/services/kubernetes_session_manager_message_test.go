@@ -243,7 +243,7 @@ func TestResolveAutoAgentType(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			m := &KubernetesSessionManager{client: fake.NewSimpleClientset(tt.objects...), namespace: namespace}
 			req := &entities.RunServerRequest{UserID: "user1", Scope: entities.ScopeUser, AgentType: tt.agentType}
-			if got := m.resolveAutoAgentType(context.Background(), req); got != tt.want {
+			if got := m.resolveAutoAgentType(credentialAllocationFixture(req), req); got != tt.want {
 				t.Fatalf("resolveAutoAgentType() = %q, want %q", got, tt.want)
 			}
 		})

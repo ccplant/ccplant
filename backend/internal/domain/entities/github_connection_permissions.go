@@ -3,6 +3,7 @@ package entities
 import "slices"
 
 const (
+	PermissionGitHubUse             Permission = "github_connection:use"
 	PermissionGitHubList            Permission = "github_connection:list"
 	PermissionGitHubCreate          Permission = "github_connection:create"
 	PermissionGitHubRead            Permission = "github_connection:read"
@@ -23,6 +24,7 @@ const (
 )
 
 var githubConnectionLegacyPermissions = map[Permission]Permission{
+	PermissionGitHubUse:             PermissionSessionCreate,
 	PermissionGitHubList:            PermissionAdmin,
 	PermissionGitHubCreate:          PermissionAdmin,
 	PermissionGitHubRead:            PermissionAdmin,
@@ -74,7 +76,7 @@ func expandGitHubConnectionPermissions(permissions []Permission, adminRole bool)
 // caller. Named tokens have an explicit, versioned permission set.
 func (u *User) GitHubConnectionPermissions() []Permission {
 	if !u.namedAPIToken {
-		return expandGitHubConnectionPermissions(u.permissions, u.IsAdmin())
+		return slices.Clone(u.githubDefaults)
 	}
 	return u.Permissions()
 }
@@ -83,4 +85,21 @@ func (u *User) GitHubConnectionPermissions() []Permission {
 // the former routes: an admin role or an explicit administrative capability.
 func (u *User) CanAdministerGitHubConnections() bool {
 	return u.IsAdmin() || slices.Contains(u.permissions, PermissionAdmin)
+}
+
+func (u *User) refreshGitHubDefaults() {
+	if !u.namedAPIToken {
+		u.githubDefaults = expandGitHubConnectionPermissions(u.permissions, u.IsAdmin())
+	}
+}
+
+// v4 already introduced the management and identity operations. Only use
+// was previously implicit; do not re-expand the other operations.
+func InheritLegacyGitHubUse(ps []Permission) []Permission {
+	result := slices.Clone(ps)
+	result = slices.DeleteFunc(result, func(p Permission) bool { return p == PermissionGitHubUse })
+	if slices.Contains(result, PermissionSessionCreate) {
+		result = append(result, PermissionGitHubUse)
+	}
+	return result
 }

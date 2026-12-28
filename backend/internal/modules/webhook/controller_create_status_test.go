@@ -13,6 +13,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/services"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 )
 
 type createStatusWebhookRepository struct {
@@ -66,7 +69,7 @@ func TestCreateWebhook_Paused(t *testing.T) {
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	rec := httptest.NewRecorder()
 
-	err = controller.CreateWebhook(e.NewContext(req, rec))
+	err = authenticatedCreate(controller, e.NewContext(req, rec))
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusCreated, rec.Code)
 	require.NotNil(t, repo.created)
@@ -90,8 +93,18 @@ func TestCreateWebhook_InvalidStatus(t *testing.T) {
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	rec := httptest.NewRecorder()
 
-	err = controller.CreateWebhook(e.NewContext(req, rec))
+	err = authenticatedCreate(controller, e.NewContext(req, rec))
 	var httpErr *echo.HTTPError
 	require.ErrorAs(t, err, &httpErr)
 	assert.Equal(t, http.StatusBadRequest, httpErr.Code)
+}
+
+type webhookAuthFixture struct{ services.AuthService }
+
+func (webhookAuthFixture) ValidateAPIKey(context.Context, string) (*entities.User, error) {
+	return entities.NewUser("alice", entities.UserTypeRegular, "alice"), nil
+}
+func authenticatedCreate(c *WebhookController, e echo.Context) error {
+	e.Request().Header.Set("X-API-Key", "fixture")
+	return auth.AuthMiddleware(config.StaticProvider{Config: &config.Config{}}, webhookAuthFixture{})(c.CreateWebhook)(e)
 }

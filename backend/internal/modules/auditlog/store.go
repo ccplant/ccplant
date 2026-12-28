@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,11 +19,14 @@ import (
 
 const (
 	keyPrefix    = kvstore.AuditKeyPrefix
+	scopeLabel   = "ccplant.io/audit-scope"
 	kindLabel    = "ccplant.io/audit-kind"
 	sessionLabel = "ccplant.io/audit-session"
 )
 
 type Event struct {
+	Scope      string                    `json:"scope"`
+	Owner      string                    `json:"owner,omitempty"`
 	ID         string                    `json:"id"`
 	Kind       string                    `json:"kind"`
 	RecordedAt time.Time                 `json:"recorded_at"`
@@ -33,7 +39,7 @@ type Event struct {
 type APIRequest struct {
 	Method string `json:"method"`
 	Route  string `json:"route"`
-	IP     string `json:"ip"`
+	IP     string `json:"ip,omitempty"`
 	Status int    `json:"status"`
 }
 
@@ -46,7 +52,11 @@ func NewStore(kv kvstore.Store, namespace string) *Store {
 	return &Store{kv: kv, namespace: namespace}
 }
 
-func (s *Store) Append(ctx context.Context, event Event) error {
+func (s *Store) appendEvent(ctx context.Context, r *http.Request, g appendGrant) error {
+	if ctx.Err() != nil || r == nil || g.request != r || g.store != s || g.verify == nil || !g.verify() || !g.event.valid() {
+		return kvstore.ErrAccessDenied
+	}
+	event := g.event
 	payload, err := json.Marshal(event)
 	if err != nil {
 		return err
@@ -55,7 +65,7 @@ func (s *Store) Append(ctx context.Context, event Event) error {
 	if event.SessionID != "" {
 		key = keyPrefix + event.SessionID + "-" + event.ID
 	}
-	eventLabels := map[string]string{kindLabel: event.Kind}
+	eventLabels := map[string]string{kindLabel: event.Kind, scopeLabel: event.Scope}
 	if event.SessionID != "" {
 		eventLabels[sessionLabel] = event.SessionID
 	}
@@ -72,7 +82,11 @@ func (s *Store) Append(ctx context.Context, event Event) error {
 	return err
 }
 
-func (s *Store) Get(ctx context.Context, id string) (Event, error) {
+func (s *Store) get(ctx context.Context, g grant[apiDetail]) (Event, error) {
+	if !g.valid(ctx, s) {
+		return Event{}, kvstore.ErrAccessDenied
+	}
+	id := g.target.id
 	if !ValidID(id) {
 		return Event{}, kvstore.ErrNotFound
 	}
@@ -80,10 +94,18 @@ func (s *Store) Get(ctx context.Context, id string) (Event, error) {
 	if err != nil {
 		return Event{}, err
 	}
-	return decode(record)
+	event, err := s.decode(record)
+	if err != nil || event.ID != id || event.SessionID != "" {
+		return Event{}, kvstore.ErrNotFound
+	}
+	return g.disclose(event), nil
 }
 
-func (s *Store) ListPage(ctx context.Context, cursor string, limit int) ([]Event, string, error) {
+func (s *Store) listPage(ctx context.Context, g grant[page]) ([]Event, string, error) {
+	if !g.valid(ctx, s) || g.target.limit < 1 || g.target.limit > 50 {
+		return nil, "", kvstore.ErrAccessDenied
+	}
+	cursor, limit := g.target.cursor, g.target.limit
 	pager, ok := s.kv.(kvstore.AuditPager)
 	if !ok {
 		return nil, "", errors.New("KV store does not support audit pagination")
@@ -94,19 +116,20 @@ func (s *Store) ListPage(ctx context.Context, cursor string, limit int) ([]Event
 	}
 	events := make([]Event, 0, len(records))
 	for _, record := range records {
-		event, err := decode(record)
+		event, err := s.decode(record)
 		if err != nil {
-			return nil, "", err
+			continue
 		}
-		if event.Executor != nil {
-			event.Executor.Args = nil
-		}
-		events = append(events, event)
+		events = append(events, g.disclose(event))
 	}
 	return events, next, nil
 }
 
-func (s *Store) GetExecutor(ctx context.Context, sessionID, id string) (Event, error) {
+func (s *Store) getExecutor(ctx context.Context, g grant[executorDetail]) (Event, error) {
+	if !g.valid(ctx, s) {
+		return Event{}, kvstore.ErrAccessDenied
+	}
+	sessionID, id := g.target.session, g.target.id
 	if !ValidID(sessionID) || !ValidID(id) {
 		return Event{}, kvstore.ErrNotFound
 	}
@@ -114,10 +137,18 @@ func (s *Store) GetExecutor(ctx context.Context, sessionID, id string) (Event, e
 	if err != nil {
 		return Event{}, err
 	}
-	return decode(record)
+	event, err := s.decode(record)
+	if err != nil || event.ID != id || event.SessionID != sessionID {
+		return Event{}, kvstore.ErrNotFound
+	}
+	return g.disclose(event), nil
 }
 
-func (s *Store) ListExecutor(ctx context.Context, sessionID string) ([]Event, error) {
+func (s *Store) listExecutor(ctx context.Context, g grant[sessionList]) ([]Event, error) {
+	if !g.valid(ctx, s) || !ValidID(g.target.session) {
+		return nil, kvstore.ErrAccessDenied
+	}
+	sessionID := g.target.session
 	selector := labels.Set{kindLabel: "executor", sessionLabel: sessionID}.AsSelector().String()
 	records, err := s.kv.List(ctx, kvstore.Query{Kind: kvstore.KindSecret, Namespace: s.namespace, KeyPrefix: keyPrefix + sessionID + "-", LabelSelector: selector})
 	if err != nil {
@@ -125,11 +156,11 @@ func (s *Store) ListExecutor(ctx context.Context, sessionID string) ([]Event, er
 	}
 	result := make([]Event, 0, len(records))
 	for _, record := range records {
-		event, err := decode(record)
-		if err != nil {
-			return nil, err
+		event, err := s.decode(record)
+		if err != nil || event.SessionID != sessionID {
+			continue
 		}
-		result = append(result, event)
+		result = append(result, g.disclose(event))
 	}
 	return result, nil
 }
@@ -139,12 +170,58 @@ func ValidID(id string) bool {
 	return err == nil && parsed.String() == id
 }
 
-func decode(record kvstore.Record) (Event, error) {
+func (s *Store) decode(record kvstore.Record) (Event, error) {
 	var secret corev1.Secret
 	if err := json.Unmarshal(record.Value, &secret); err != nil {
 		return Event{}, err
 	}
 	var event Event
 	err := json.Unmarshal(secret.Data["event.json"], &event)
-	return event, err
+	if err != nil {
+		return Event{}, err
+	}
+	// Only a legacy record with an identifiable actor can be attributed.
+	if record.Labels[scopeLabel] == "" && secret.Labels[scopeLabel] == "" && event.Scope == "" && event.Owner == "" && event.ActorID != "" {
+		event.Scope = "user"
+		event.Owner = event.ActorID
+	} else if event.Scope == "" || record.Labels[scopeLabel] != event.Scope || secret.Labels[scopeLabel] != event.Scope {
+		return Event{}, kvstore.ErrNotFound
+	}
+	key := keyPrefix + event.ID
+	if event.SessionID != "" {
+		key = keyPrefix + event.SessionID + "-" + event.ID
+	}
+	if secret.Labels[kindLabel] != event.Kind || secret.Labels[sessionLabel] != event.SessionID || record.Kind != kvstore.KindSecret || record.Namespace != s.namespace || secret.Namespace != s.namespace || record.Key != key || secret.Name != key || record.Labels[kindLabel] != event.Kind || record.Labels[sessionLabel] != event.SessionID || !event.valid() {
+		return Event{}, kvstore.ErrNotFound
+	}
+	return event, nil
+}
+
+func (e Event) valid() bool {
+	if !ValidID(e.ID) || e.RecordedAt.IsZero() {
+		return false
+	}
+	switch e.Scope {
+	case authzscope.ScopeSystem:
+		if !authzscope.Allows(authzscope.ResourceScope(e.Scope, e.ActorID, e.Owner), authzscope.SystemScope()) || e.Kind != "api" {
+			return false
+		}
+	case "user":
+		if strings.TrimSpace(e.Owner) == "" || e.Owner != e.ActorID {
+			return false
+		}
+	case "team":
+		if strings.TrimSpace(e.Owner) == "" {
+			return false
+		}
+	default:
+		return false
+	}
+	switch e.Kind {
+	case "api":
+		return e.API != nil && e.Executor == nil && e.SessionID == ""
+	case "executor":
+		return e.API == nil && e.Executor != nil && e.Executor.ID == e.ID && ValidID(e.SessionID)
+	}
+	return false
 }

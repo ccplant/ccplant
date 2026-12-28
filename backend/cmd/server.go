@@ -50,17 +50,7 @@ var ServerCmd = &cobra.Command{
 var _ = []any{startScheduleWorker, startStockInventoryWorker, startSlackSocketManager}
 
 func resolveKubernetesNamespace(candidates ...string) string {
-	for _, candidate := range candidates {
-		if namespace := strings.TrimSpace(candidate); namespace != "" {
-			return namespace
-		}
-	}
-	if data, err := os.ReadFile("/var/run/secrets/kubernetes.io/serviceaccount/namespace"); err == nil {
-		if namespace := strings.TrimSpace(string(data)); namespace != "" {
-			return namespace
-		}
-	}
-	return "default"
+	return config.ResolveKubernetesNamespace(candidates...)
 }
 
 func resolvePersistenceNamespace(configData *config.Config) string {
@@ -305,7 +295,7 @@ func startScheduleWorker(configData *config.Config, proxyServer *app.Server) *sc
 	namespace := resolveKubernetesNamespace(configData.ScheduleWorker.Namespace, configData.KubernetesSession.Namespace)
 
 	// Create schedule manager
-	scheduleManager := schedule.NewKubernetesManager(proxyServer.GetPersistenceClient(), namespace)
+	scheduleManager := proxyServer.GetScheduleManager()
 
 	// Parse worker config durations
 	checkInterval, err := time.ParseDuration(configData.ScheduleWorker.CheckInterval)
@@ -482,6 +472,7 @@ func registerWebhookHandlers(configData *config.Config, proxyServer *app.Server)
 
 	// Create and register webhook handlers with baseURL from config
 	webhookHandlers := webhook.NewHandlers(webhookRepo, newTriggerSessionManager(configData), configData.Webhook.BaseURL, proxyServer.GetSessionProfileRepository()).
+		WithReferences(proxyServer.GetScheduleManager()).
 		WithSettingsRepository(proxyServer.GetSettingsRepository()).
 		WithGitHubApplicationUserResolver(proxyServer)
 	proxyServer.AddCustomHandler(webhookHandlers)
@@ -533,7 +524,7 @@ func registerSlackBotHandlers(configData *config.Config, proxyServer *app.Server
 	slackbotRepo := repositories.NewKubernetesSlackBotRepository(proxyServer.GetPersistenceClient(), namespace)
 
 	// Create and register SlackBot management handlers (no event reception - handled by Socket Mode)
-	slackbotHandlers := slackbot.NewHandlers(slackbotRepo, newSlackTriggerSessionManager(configData), proxyServer.GetSessionProfileRepository(), proxyServer.GetSettingsRepository())
+	slackbotHandlers := slackbot.NewHandlers(slackbotRepo, proxyServer.GetSessionRouteRepository(), proxyServer.GetScheduleManager(), slackbot.Connection{Name: configData.KubernetesSession.SlackBotTokenSecretName, Key: configData.KubernetesSession.SlackBotTokenSecretKey}, newSlackTriggerSessionManager(configData), proxyServer.GetSessionProfileRepository(), proxyServer.GetSettingsRepository())
 	proxyServer.AddCustomHandler(slackbotHandlers)
 
 	log.Printf("[SLACKBOT_HANDLERS] SlackBot management handlers registered successfully")

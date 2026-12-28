@@ -15,7 +15,7 @@ test('addon broker exposes selection-safe team profiles and applies the selected
       name: addonName,
       display_name: 'Profile review addon',
       ui_origin: addonOrigin,
-      entry_url: `/addons/${addonName}`,
+      revision: 'fixture', entry_url: `/addons/${addonName}`,
       access: 'authenticated',
       scope: 'team',
       team_id: 'acme/platform',
@@ -23,7 +23,7 @@ test('addon broker exposes selection-safe team profiles and applies the selected
       tag_policy: { visible_keys: ['repository'] },
     }] },
   }))
-  await page.route(`**/api/v1/addon-catalog/${addonName}/validate-manifest`, route => route.fulfill({ json: { valid: true, manifest_digest: 'approved' } }))
+  await page.route(`**/api/v1/addon-catalog/${addonName}/validate-manifest`, route => route.fulfill({ json: { valid: true, revision: 'fixture', manifest_digest: 'approved' } }))
   await page.route(/\/api\/v1\/session-profiles(?:\?.*)?$/, route => {
     profileRequestURL = route.request().url()
     return route.fulfill({ json: { session_profiles: [

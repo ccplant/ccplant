@@ -13,11 +13,14 @@ test('resource dropdown groups catalog addons @addon-resource-dropdown', async (
     },
   }))
 
+  await page.route('**/api/v1/team-addons*', route => route.fulfill({ json: { addons: [] } }))
+  await page.route('**/api/v1/user/info', route => route.fulfill({ json: { username: 'fixture', teams: [] } }))
+  await page.route('**/api/user/info', route => route.fulfill({ json: { proxy: { teams: [], team_principals: [], repositories: [] } } }))
   await page.goto('/addons')
   await page.getByRole('button', { name: /Addons/ }).first().click()
 
   const separator = page.getByRole('separator', { name: 'addons' }).first()
-  await expect(separator).toHaveText('--- addons ---')
+  await expect(separator).toHaveText('addons')
   const menu = separator.locator('..')
   await expect(menu.getByRole('link', { name: 'xxx', exact: true })).toHaveAttribute('href', '/addons/xxx')
   await expect(menu.getByRole('link', { name: 'yyy', exact: true })).toHaveAttribute('href', '/addons/yyy')

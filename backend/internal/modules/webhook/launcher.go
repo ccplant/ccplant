@@ -11,14 +11,17 @@ import (
 	"github.com/google/uuid"
 	"github.com/takutakahashi/agentapi-proxy/internal/core/configrender"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 // WebhookSessionService encapsulates common logic shared between
 // GitHub and Custom webhook controllers: session creation, session reuse,
 // template rendering, trigger sorting, session limits, and delivery recording.
 type WebhookSessionService struct {
+	refs           *schedule.KubernetesManager
 	repo           repositories.WebhookRepository
 	sessionManager repositories.SessionManager
 	launcher       *sessionuc.LaunchUseCase
@@ -73,9 +76,48 @@ type SessionCreationParams struct {
 func (s *WebhookSessionService) CreateSessionFromWebhook(ctx context.Context, params SessionCreationParams) (string, bool, error) {
 	webhook := params.Webhook
 	trigger := params.Trigger
+	if s.repo == nil || !webhook.ValidOwner() || trigger == nil {
+		return "", false, fmt.Errorf("missing webhook grant")
+	}
+	current, readErr := s.repo.Get(ctx, webhook.ID())
+	if readErr != nil || !current.ValidOwner() || current.Status() != entities.WebhookStatusActive || current.ID() != webhook.ID() || current.Revision() != webhook.Revision() || (!verified(ctx, current) && !auth.WebhookCommit[auth.WebhookExecute](ctx, current)) {
+		return "", false, fmt.Errorf("webhook grant expired")
+	}
+	webhook = current
+	found := false
+	for _, candidate := range current.Triggers() {
+		if candidate.ID() == trigger.ID() && candidate.Enabled() {
+			trigger = &candidate
+			found = true
+			break
+		}
+	}
+	if !found {
+		return "", false, fmt.Errorf("trigger unavailable")
+	}
 
 	sessionConfig := configrender.MergeSessionConfigs(webhook.SessionConfig(), trigger.SessionConfig())
 
+	ref := sessionReference(sessionConfig)
+	if !fixedReferences(ref) {
+		return "", false, fmt.Errorf("dynamic webhook destination")
+	}
+	if repo := params.Tags["repository"]; repo != "" {
+		if configured := ref.Tags["repository"]; configured != "" && !strings.EqualFold(repo, configured) {
+			return "", false, fmt.Errorf("repository outside webhook scope")
+		}
+		if ref.Params != nil && ref.Params.RepoFullName != "" && !strings.EqualFold(repo, ref.Params.RepoFullName) {
+			return "", false, fmt.Errorf("repository outside webhook scope")
+		}
+	}
+	var teams []string
+	if s.refs != nil {
+		var valid bool
+		teams, valid = s.refs.ValidateAutomation(ctx, webhook.ID(), webhook.UserID(), webhook.Scope(), webhook.TeamID(), schedule.SessionConfig{}, ref, true)
+		if !valid {
+			return "", false, fmt.Errorf("webhook references unavailable")
+		}
+	}
 	env, err := s.renderConfigMap(sessionConfig, params.Payload, func(sc *entities.WebhookSessionConfig) map[string]string {
 		return sc.Environment()
 	})
@@ -100,6 +142,10 @@ func (s *WebhookSessionService) CreateSessionFromWebhook(ctx context.Context, pa
 		return "", false, fmt.Errorf("failed to render session params: %w", err)
 	}
 	credentialSource := resolveCredentialSource(tags, renderedParams)
+	if (credentialSource == "github_sender" || credentialSource == "triggered_user") && (!verified(ctx, webhook) || webhook.WebhookType() != entities.WebhookTypeGitHub) {
+		return "", false, fmt.Errorf("verified GitHub sender required")
+	}
+	tags["webhook_revision"], tags["webhook_id"], tags["trigger_id"] = webhook.Revision(), webhook.ID(), trigger.ID()
 	triggeredUsername, err := s.resolveTriggeredUserID(ctx, tags, params.Payload, credentialSource)
 	if err != nil {
 		return "", false, err
@@ -179,7 +225,7 @@ func (s *WebhookSessionService) CreateSessionFromWebhook(ctx context.Context, pa
 		TriggeredUserID:          triggeredUsername,
 		Scope:                    webhook.Scope(),
 		TeamID:                   webhook.TeamID(),
-		Teams:                    sessionuc.ResolveTeams(webhook.Scope(), webhook.TeamID(), webhook.UserTeams()),
+		Teams:                    sessionuc.ResolveTeams(webhook.Scope(), webhook.TeamID(), teams),
 		Environment:              env,
 		Tags:                     tags,
 		InitialMessage:           initialMessage,
@@ -291,6 +337,11 @@ func usernameFromPayloadActor(payload map[string]interface{}, actorKey string) s
 
 // RecordDelivery records a webhook delivery event.
 func (s *WebhookSessionService) RecordDelivery(ctx context.Context, webhookID, deliveryID string, status entities.DeliveryStatus, trigger *entities.WebhookTrigger, sessionID string, sessionReused bool, deliveryErr error) error {
+	current, readErr := s.repo.Get(ctx, webhookID)
+	if readErr != nil || !verified(ctx, current) || current.ID() != webhookID {
+		return fmt.Errorf("invalid delivery authorization")
+	}
+
 	record := entities.NewWebhookDeliveryRecord(deliveryID, status)
 	if trigger != nil {
 		record.SetMatchedTrigger(trigger.ID())
@@ -300,7 +351,7 @@ func (s *WebhookSessionService) RecordDelivery(ctx context.Context, webhookID, d
 	}
 	record.SetSessionReused(sessionReused)
 	if deliveryErr != nil {
-		record.SetError(deliveryErr.Error())
+		record.SetError("webhook delivery failed")
 	}
 	// Custom webhooks do not have a provider delivery ID and retain their
 	// historical append-only delivery metadata behavior.
@@ -320,6 +371,11 @@ func (s *WebhookSessionService) RecordDelivery(ctx context.Context, webhookID, d
 // ClaimDelivery atomically claims a GitHub delivery ID before any session side
 // effect. A duplicate returns the original claim and must not be processed.
 func (s *WebhookSessionService) ClaimDelivery(ctx context.Context, webhookID, deliveryID string) (*entities.WebhookDeliveryRecord, bool, error) {
+	current, readErr := s.repo.Get(ctx, webhookID)
+	if readErr != nil || !verified(ctx, current) || current.ID() != webhookID {
+		return nil, false, fmt.Errorf("invalid delivery authorization")
+	}
+
 	if strings.TrimSpace(deliveryID) == "" {
 		return nil, false, fmt.Errorf("delivery ID is required")
 	}

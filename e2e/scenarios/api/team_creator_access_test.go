@@ -19,7 +19,7 @@ func TestTeamCreatorAccess(t *testing.T) {
 	request(t, caller, http.MethodPost, "/api-tokens", map[string]any{
 		"name":        name,
 		"scope":       "personal",
-		"permissions": []string{"session:read", "session:create", "session:delete"},
+		"permissions": []string{"session:read", "session:create", "session:delete", "settings:read", "settings:write", "settings:delete", "team:create", "team_membership:read", "team:rename", "team:delete", "session_profile:create", "session_profile:read", "session_profile:delete", "credentials:read", "credentials:write", "credentials:delete"},
 		"expires_at":  time.Now().Add(5 * time.Minute).UTC().Format(time.RFC3339),
 	}, &issued, http.StatusCreated)
 	t.Cleanup(func() {

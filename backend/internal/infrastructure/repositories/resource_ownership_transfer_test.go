@@ -10,6 +10,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
@@ -128,11 +129,20 @@ func TestSlackBotTransferPreservesWriteOnlyTokensAndRejectsStaleOwner(t *testing
 	bot.SetTeams([]string{"org/previous-team"})
 	bot.SetBotToken("write-only-bot-token")
 	bot.SetAppToken("write-only-app-token")
-	if err := repo.Create(ctx, bot); err != nil {
+	if err := repo.Create(slackCreateContext(t, bot), bot); err != nil {
 		t.Fatal(err)
 	}
 	from := portrepos.ResourceOwnership{Scope: entities.ScopeUser, OwnerID: "alice"}
 	to := portrepos.ResourceOwnership{Scope: entities.ScopeTeam, OwnerID: "alice", TeamID: "org/team"}
+	ctx = slackActorContext(t, "alice", "org/team")
+	grant, ok := auth.IssueSlackBot[auth.SlackBotTransfer](ctx, bot.ID(), bot)
+	if !ok {
+		t.Fatal("grant")
+	}
+	ctx, ok = auth.BindSlackBotTransfer(ctx, grant, bot, to.Scope, to.OwnerID, to.TeamID)
+	if !ok {
+		t.Fatal("destination")
+	}
 	if err := repo.TransferOwnership(ctx, "bot", from, to); err != nil {
 		t.Fatal(err)
 	}
@@ -159,25 +169,37 @@ func TestSlackBotTransferPreservesWriteOnlyTokensAndRejectsStaleOwner(t *testing
 }
 
 func TestWebhookDeleteCreateRaceCannotOverwriteReplacement(t *testing.T) {
-	ctx := context.Background()
+	ctx := sandboxTestRequest(t, "org/team")
 	client := fake.NewSimpleClientset()
 	repo := NewKubernetesWebhookRepository(client, "ns")
 	original := entities.NewWebhook("hook", "original", "alice", entities.WebhookTypeCustom)
 	original.SetTriggers([]entities.WebhookTrigger{entities.NewWebhookTrigger("trigger", "trigger")})
 	original.SetSecret("original-secret")
-	if err := repo.Create(ctx, original); err != nil {
+	create, _ := auth.IssueWebhook[auth.WebhookCreate](ctx, "hook", original)
+	if err := repo.Create(create.Bind(ctx), original); err != nil {
 		t.Fatal(err)
 	}
+	transfer, _ := auth.IssueWebhook[auth.WebhookTransfer](ctx, "hook", original)
+	stale, ok := auth.BindWebhookTransfer(ctx, transfer, original, entities.ScopeTeam, "alice", "org/team")
+	if !ok {
+		t.Fatal("transfer")
+	}
+	g, ok := auth.IssueWebhook[auth.WebhookDelete](ctx, "hook", original)
+	if !ok {
+		t.Fatal("delete grant")
+	}
+	ctx = g.Bind(ctx)
 	if err := repo.Delete(ctx, "hook"); err != nil {
 		t.Fatal(err)
 	}
-	replacement := entities.NewWebhook("hook", "replacement", "bob", entities.WebhookTypeCustom)
+	replacement := entities.NewWebhook("hook", "replacement", "alice", entities.WebhookTypeCustom)
 	replacement.SetTriggers([]entities.WebhookTrigger{entities.NewWebhookTrigger("trigger", "trigger")})
 	replacement.SetSecret("replacement-secret")
-	if err := repo.Create(ctx, replacement); err != nil {
+	newGrant, _ := auth.IssueWebhook[auth.WebhookCreate](ctx, "hook", replacement)
+	if err := repo.Create(newGrant.Bind(ctx), replacement); err != nil {
 		t.Fatal(err)
 	}
-	err := repo.TransferOwnership(ctx, "hook", portrepos.ResourceOwnership{Scope: entities.ScopeUser, OwnerID: "alice"}, portrepos.ResourceOwnership{Scope: entities.ScopeTeam, OwnerID: "alice", TeamID: "org/team"})
+	err := repo.TransferOwnership(stale, "hook", portrepos.ResourceOwnership{Scope: entities.ScopeUser, OwnerID: "alice"}, portrepos.ResourceOwnership{Scope: entities.ScopeTeam, OwnerID: "alice", TeamID: "org/team"})
 	if !errors.Is(err, portrepos.ErrResourceOwnershipConflict) {
 		t.Fatalf("replacement overwrite error=%v", err)
 	}
@@ -185,7 +207,7 @@ func TestWebhookDeleteCreateRaceCannotOverwriteReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.UserID() != "bob" || got.Name() != "replacement" || got.Secret() != "replacement-secret" {
+	if got.UserID() != "alice" || got.Name() != "replacement" || got.Secret() != "replacement-secret" {
 		t.Fatalf("replacement changed: owner=%s name=%s", got.UserID(), got.Name())
 	}
 }

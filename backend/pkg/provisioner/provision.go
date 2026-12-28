@@ -256,6 +256,10 @@ func normalizeNativeSettings(settings *sessionsettings.SessionSettings) {
 //  8. Send the initial message if specified in settings
 //  9. Set status to "ready"; supervise the subprocess
 func (s *Server) runProvision(parent context.Context, settings *sessionsettings.SessionSettings) {
+	s.runProvisionWithConversation(parent, settings, false)
+}
+
+func (s *Server) runProvisionWithConversation(parent context.Context, settings *sessionsettings.SessionSettings, unprompted bool) {
 	markerPath := sessionRestoreMarkerPath(settings.Session.ID)
 	abortedMarkerPath := sessionProvisionAbortedMarkerPath(settings.Session.ID)
 	ctx, cancel := context.WithCancel(parent)
@@ -391,11 +395,8 @@ func (s *Server) runProvision(parent context.Context, settings *sessionsettings.
 			s.setStatus(StatusError, "failed to prepare restored connection identity")
 			return
 		}
-		restoreCWD := filepath.Dir(workdirRepoPath)
-		if settings.Repository != nil && strings.TrimSpace(settings.Repository.FullName) != "" {
-			restoreCWD = workdirRepoPath
-		}
-		found, err := s.restoreSessionState(ctx, restoreSource, restoreCWD, settings.WorkspaceKept)
+		restoreCWD := sessionRestoreDirectory(restoreSource, workdirRepoPath, settings.Repository != nil && strings.TrimSpace(settings.Repository.FullName) != "")
+		found, err := s.restoreSessionState(ctx, restoreSource, restoreCWD, settings.WorkspaceKept, settings.ParentRuntime)
 		if ignoreStartupRestoreFailure(settings, err, found, restoreRequired) {
 			log.Printf("[PROVISIONER] Session state restore failed while auto-suspend is enabled; continuing with fresh state: %v", sessionRestoreFailure(err, found, restoreSource))
 			restoreRequired = false
@@ -619,7 +620,7 @@ func (s *Server) runProvision(parent context.Context, settings *sessionsettings.
 		agentEnv = mergeEnv(agentEnv, map[string]string{"HC_TERMINAL_ID": parentID})
 		log.Printf("[PROVISIONER] Herdr notifications will be delivered through parent terminal %s", parentID)
 	}
-	if shouldRequireConversationResume(settings) {
+	if !unprompted && shouldRequireConversationResume(settings) {
 		agentArgs = append([]string{agentArgs[0], "--require-resume"}, agentArgs[1:]...)
 	}
 	if settings.Startup.CommandWrapperTemplate != "" {
@@ -928,7 +929,19 @@ func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
 
-func (s *Server) restoreSessionState(ctx context.Context, sourceID, cwd string, keepWorkspace bool) (bool, error) {
+func sessionRestoreDirectory(source, repo string, hasRepository bool) string {
+	if hasRepository {
+		return repo
+	}
+	if strings.HasPrefix(source, "tpl_") {
+		if info, err := os.Lstat(repo); err == nil && info.IsDir() {
+			return repo
+		}
+	}
+	return filepath.Dir(repo)
+}
+
+func (s *Server) restoreSessionState(ctx context.Context, sourceID, cwd string, keepWorkspace bool, runtime ...*sessionsettings.ParentRuntimeConfig) (bool, error) {
 	unpack := sessionstate.Unpack
 	if keepWorkspace {
 		unpack = sessionstate.UnpackMissing
@@ -975,7 +988,8 @@ func (s *Server) restoreSessionState(ctx context.Context, sourceID, cwd string, 
 	restoreCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	directReq, directErr := http.NewRequestWithContext(restoreCtx, http.MethodGet, proxy+"/internal/session-state/"+url.PathEscape(statePathID)+"/download-url"+stateQuery, nil)
-	if directErr == nil {
+	direct := stateQuery != "" && len(runtime) > 0 && runtime[0] != nil && runtime[0].Enabled
+	if !direct && directErr == nil {
 		directReq.Header.Set("Authorization", "Bearer "+token)
 		directResp, err := s.httpClient.Do(directReq)
 		if err != nil {
@@ -1021,12 +1035,25 @@ func (s *Server) restoreSessionState(ctx context.Context, sourceID, cwd string, 
 			return false, fmt.Errorf("direct restore endpoint returned HTTP %d", directResp.StatusCode)
 		}
 	}
-	req, err := http.NewRequestWithContext(restoreCtx, http.MethodGet, proxy+"/internal/session-state/"+url.PathEscape(statePathID)+stateQuery, nil)
+	target := proxy + "/internal/session-state/" + url.PathEscape(statePathID) + stateQuery
+	if direct {
+		var e error
+		target, e = runtime[0].PersistenceURL(sourceID)
+		if e != nil {
+			return false, e
+		}
+		token = runtime[0].Token
+	}
+	req, err := http.NewRequestWithContext(restoreCtx, http.MethodGet, target, nil)
 	if err != nil {
 		return false, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := s.httpClient.Do(req)
+	client := *s.httpClient
+	if direct {
+		client.CheckRedirect = denyPersistenceRedirect
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return false, err
 	}
@@ -1607,7 +1634,7 @@ func (s *Server) runFilesSync(ctx context.Context, settings *sessionsettings.Ses
 			}
 
 			log.Printf("[FILES_SYNC] Files changed, syncing %d file(s) through control API", len(files))
-			if err := saveManagedFilesVersioned(ctx, client, proxyURL, sessionID, token, files, settings.CredentialSyncID, lastHashes); err != nil {
+			if err := saveManagedFilesVersioned(ctx, client, proxyURL, sessionID, token, files, settings.CredentialSyncID, lastHashes, settings.ParentRuntime); err != nil {
 				log.Printf("[FILES_SYNC] ERROR: control API sync failed: %v", err)
 				// Do not update lastHashes so the next tick retries the sync.
 			} else {
@@ -1675,18 +1702,35 @@ func saveManagedFiles(ctx context.Context, client *http.Client, proxyURL, sessio
 	}
 	return saveManagedFilesVersioned(ctx, client, proxyURL, sessionID, token, files, syncID, nil)
 }
-func saveManagedFilesVersioned(ctx context.Context, client *http.Client, proxyURL, sessionID, token string, files []sessionsettings.ManagedFile, syncID string, expected map[string]string) error {
+func saveManagedFilesVersioned(ctx context.Context, client *http.Client, proxyURL, sessionID, token string, files []sessionsettings.ManagedFile, syncID string, expected map[string]string, runtime ...*sessionsettings.ParentRuntimeConfig) error {
 	body, err := json.Marshal(map[string]any{"files": files, "expected": expected})
 	if err != nil {
 		return err
 	}
 	endpoint := proxyURL + "/internal/session-control/" + url.PathEscape(sessionID) + "/managed-files"
+	direct := len(runtime) > 0 && runtime[0] != nil && runtime[0].Enabled
+	if direct {
+		endpoint, err = runtime[0].PersistenceURL("")
+		if err != nil {
+			return err
+		}
+		token = runtime[0].Token
+		copyClient := *client
+		copyClient.CheckRedirect = denyPersistenceRedirect
+		client = &copyClient
+		body, err = json.Marshal(map[string]any{"files": files, "expected": expected, "sync_id": syncID})
+		if err != nil {
+			return err
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("X-Session-Control-Token", token)
+	if !direct {
+		req.Header.Set("X-Session-Control-Token", token)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Credential-Sync-ID", syncID)
 	resp, err := client.Do(req)
@@ -2880,3 +2924,5 @@ func networkFilterControlClient() (*http.Client, string) {
 	}
 	return http.DefaultClient, "http://127.0.0.1:3129"
 }
+
+func denyPersistenceRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

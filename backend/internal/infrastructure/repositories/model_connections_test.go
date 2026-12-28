@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	services "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
 	"k8s.io/client-go/kubernetes/fake"
 )
@@ -26,12 +27,12 @@ func TestConnectionEncryptedRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(data), "codex-private-key")
 	require.NotContains(t, string(data), "claude-private-key")
-	require.NoError(t, repo.Save(context.Background(), settings))
-	loaded, err := repo.FindByName(context.Background(), "user")
+	require.NoError(t, repo.Save(settingsWriteRequest(t, settings), settings))
+	loaded, err := repo.FindByName(settingsaccess.Launch(context.Background(), "user"), "user")
 	require.NoError(t, err)
 	require.Equal(t, "codex-private-key", loaded.CodexConnection().APIKey)
 	require.Equal(t, "claude-private-key", loaded.ClaudeConnection().APIKey)
 	repo.encryptionRegistry = nil
-	_, err = repo.FindByName(context.Background(), "user")
+	_, err = repo.FindByName(settingsaccess.Launch(context.Background(), "user"), "user")
 	require.Error(t, err)
 }

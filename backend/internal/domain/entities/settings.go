@@ -174,6 +174,7 @@ type Settings struct {
 	githubRepositories      []string          // Additional repositories available to scoped sessions through the GitHub App broker
 	slackUserID             string            // Slack DM notification user ID
 	slackIdentity           *SlackMemberIdentity
+	settingsRevision        string
 	slackChallenge          *SlackIdentityChallenge
 	slackHomeChannelEnabled bool     // Allow the verified Slack identity to operate personal sessions from DM
 	notificationChannels    []string // Active notification channels (e.g. "web", "slack")
@@ -184,6 +185,7 @@ type Settings struct {
 	defaultAgentType        string            // Agent type used when a session does not specify one
 	autoSuspend             *AutoSuspendSettings
 	secretSettings          []SecretSetting
+	pendingSecretDetaches   []string
 	createdAt               time.Time
 	updatedAt               time.Time
 }
@@ -672,3 +674,12 @@ func (s *Settings) CompatibleAPISecret(id string) (map[string]string, error) {
 	}
 	return nil, fmt.Errorf("compatible API settings secret was not found")
 }
+
+func (s *Settings) PendingSecretDetaches() []string { return slices.Clone(s.pendingSecretDetaches) }
+func (s *Settings) SetPendingSecretDetaches(ids []string) {
+	s.pendingSecretDetaches = slices.Clone(ids)
+}
+
+// SettingsRevision is the persistence fence, never accepted from an API request.
+func (s *Settings) SettingsRevision() string            { return s.settingsRevision }
+func (s *Settings) SetSettingsRevision(revision string) { s.settingsRevision = revision }

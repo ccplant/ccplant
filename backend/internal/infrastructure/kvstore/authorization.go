@@ -62,8 +62,10 @@ func authorizeRecord(ctx context.Context, record Record, operation string) bool 
 	// must be readable even when startup runs as a non-admin principal. Keep all
 	// mutations behind the normal owner check; the settings controller separately
 	// restricts base updates and deletes to administrators.
-	if operation == "decrypt" && record.Labels["agentapi.proxy/settings-name"] == "base" {
-		return true
+	if record.Kind == KindSecret && record.Labels["agentapi.proxy/settings-name"] == "base" {
+		allowed := principal.Admin || operation == "decrypt" && authzscope.CanReadBaseSettings(ctx, record.Namespace, record.Key)
+		auditStorageAccess(principal.ActorID, ownerScopeForRecord(record), record, operation, allowed)
+		return allowed
 	}
 	ref := resolveLegacyScope(record.Labels)
 	if ref.domain == ownerUnresolved {
@@ -147,4 +149,11 @@ func observeScope(actorHash, scope string) {
 func shortAuditHash(value string) string {
 	digest := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(digest[:8])
+}
+
+// MatchesOwnerScope accepts the explicit legacy owner or the storage-derived
+// scope used by Kubernetes and encrypted stores. Callers must also validate
+// the resource labels against the decoded document.
+func (r Record) MatchesOwnerScope(legacy string) bool {
+	return r.OwnerScope == legacy || r.OwnerScope == ownerScopeForRecord(r)
 }

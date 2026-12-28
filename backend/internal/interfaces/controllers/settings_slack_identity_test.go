@@ -3,6 +3,8 @@ package controllers
 import (
 	"context"
 	"encoding/json"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -31,7 +33,7 @@ func TestSlackIdentityChallengeGetsMemberFromSlackDM(t *testing.T) {
 	beginCtx := e.NewContext(beginReq, beginRec)
 	beginCtx.SetParamNames("name")
 	beginCtx.SetParamValues("user-1")
-	beginCtx.Set("internal_user", createTestUser("user-1", false))
+	authenticateSecretRequest(t, beginCtx, createTestUser("user-1", false))
 	require.NoError(t, controller.BeginSlackIdentityChallenge(beginCtx))
 	require.Equal(t, http.StatusAccepted, beginRec.Code)
 	var response struct {
@@ -67,7 +69,7 @@ func TestSlackIdentityChallengeRejectsWrongWorkspace(t *testing.T) {
 	ctx := e.NewContext(req, rec)
 	ctx.SetParamNames("name")
 	ctx.SetParamValues("user-1")
-	ctx.Set("internal_user", createTestUser("user-1", false))
+	authenticateSecretRequest(t, ctx, createTestUser("user-1", false))
 	require.NoError(t, controller.BeginSlackIdentityChallenge(ctx))
 	var response struct {
 		Code string `json:"code"`
@@ -75,4 +77,8 @@ func TestSlackIdentityChallengeRejectsWrongWorkspace(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
 	_, err := slackidentity.Complete(req.Context(), repo, "T_OTHER", "U1", response.Code)
 	require.ErrorIs(t, err, slackidentity.ErrInvalidCode)
+}
+
+func (m *mockSettingsRepository) SaveSlackIdentity(ctx context.Context, s *entities.Settings, _ auth.SlackIdentityMutation) error {
+	return m.Save(ctx, s)
 }

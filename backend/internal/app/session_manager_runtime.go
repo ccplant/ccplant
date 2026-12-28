@@ -115,15 +115,12 @@ func NewSessionManagerRuntime(parent context.Context, cfg *config.Config, verbos
 	persistence := manager.GetClient()
 	var applicationStore kvstore.Store
 	if !remoteMode {
-		var wrapped bool
-		applicationStore, wrapped, err = buildApplicationKVStore(cfg.KVStore, persistence)
+		applicationStore, _, err = buildApplicationKVStore(cfg.KVStore, persistence)
 		if err != nil {
 			_ = manager.Shutdown(5 * time.Second)
 			return nil, fmt.Errorf("initialize session-manager KV store: %w", err)
 		}
-		if wrapped {
-			persistence = kvstore.NewKubernetesAdapter(persistence, applicationStore)
-		}
+		persistence = kvstore.ApplicationPersistence(persistence, applicationStore)
 	}
 
 	applicationNamespace := cfg.KVStore.Namespace
@@ -134,10 +131,10 @@ func NewSessionManagerRuntime(parent context.Context, cfg *config.Config, verbos
 	if err := runtimeProvider.Reload(parent); err != nil {
 		log.Printf("[SESSION_MANAGER] Runtime settings reload failed; using startup configuration: %v", err)
 	} else if runtimeProvider.Version() > 0 {
-		cfg = runtimeProvider.Current()
+		cfg = runtimeProvider.SessionManager().Current()
 	}
 	if !remoteMode {
-		manager.SetConfigProvider(runtimeProvider)
+		manager.SetConfigProvider(runtimeProvider.SessionManager())
 	}
 	runtimeCtx, runtimeCancel := context.WithCancel(parent)
 	runtimeProvider.Start(runtimeCtx, 30*time.Second, func(err error) {
@@ -1068,6 +1065,9 @@ func (c *localAllocationClient) Complete(ctx context.Context, sessionID string, 
 		}
 		if allocation == nil {
 			return fmt.Errorf("load allocation %s before saving session route: allocation not found", sessionID)
+		}
+		if !result.MatchesClaim(allocation) {
+			return fmt.Errorf("stale allocation completion")
 		}
 		if allocation.SessionID != sessionID {
 			return fmt.Errorf("load allocation %s before saving session route: durable allocation has session ID %s", sessionID, allocation.SessionID)

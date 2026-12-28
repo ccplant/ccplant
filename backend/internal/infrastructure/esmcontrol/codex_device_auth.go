@@ -15,6 +15,7 @@ import (
 	"time"
 
 	sessionrunnercore "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/codexauth"
 )
 
@@ -108,6 +109,12 @@ func (l *CodexDeviceAuthLauncher) AvailableForSubject(ctx context.Context, subje
 }
 
 func (l *CodexDeviceAuthLauncher) StartCodexDeviceAuth(ctx context.Context, request codexauth.WorkloadRequest) error {
+	if !auth.CodexDispatchAllowed(ctx, request) {
+		return codexauth.ErrAttemptConflict
+	}
+	return l.startWorkload(ctx, request)
+}
+func (l *CodexDeviceAuthLauncher) startWorkload(ctx context.Context, request codexauth.WorkloadRequest) error {
 	if request.AttemptID == "" || request.CallbackURL == "" || request.Token == "" || request.ExpiresAt.IsZero() || request.SubjectID == "" {
 		return errors.New("attempt_id, callback_url, token, expires_at, and subject_id are required")
 	}
@@ -137,6 +144,9 @@ func (l *CodexDeviceAuthLauncher) startOnManager(ctx context.Context, request co
 		return "", errors.New("no authorized and healthy session pool is available for Codex auth")
 	}
 	if resolved.Kind() == sessionrunnercore.RouteKindLocal {
+		if request.ManagerID != "" {
+			return "", errors.New("manager mismatch")
+		}
 		if l.local == nil {
 			return "", errors.New("local Codex auth workload launcher is unavailable")
 		}
@@ -153,9 +163,15 @@ func (l *CodexDeviceAuthLauncher) startOnManager(ctx context.Context, request co
 		return "", errors.New("external Codex auth workload tunnel is unavailable")
 	}
 	managers := orderManagers(resolved.Managers())
+	if (request.Provider == "codex" || request.Provider == "antigravity") && request.ManagerID == "" {
+		return "", errors.New("unbound auth manager")
+	}
 	log.Printf("[CODEX_AUTH_ESM] Attempt %s resolved pool=%s binding=%s with %d candidate manager(s)", request.AttemptID, resolved.PoolName(), resolved.BindingID(), len(managers))
 	lastErr := errors.New("no connected session manager is available for codex device auth")
 	for _, manager := range managers {
+		if request.ManagerID != "" && manager.ID != request.ManagerID {
+			continue
+		}
 		if l.tunnel == nil {
 			break
 		}
@@ -193,6 +209,10 @@ func (l *CodexDeviceAuthLauncher) startOnManager(ctx context.Context, request co
 }
 
 func (l *CodexDeviceAuthLauncher) CancelCodexDeviceAuth(ctx context.Context, attemptID string) error {
+	// A public cancellation must use CancelBoundCodex with a bound grant.
+	return codexauth.ErrAttemptConflict
+}
+func (l *CodexDeviceAuthLauncher) cancelWorkload(ctx context.Context, attemptID string) error {
 	if attemptID == "" {
 		return errors.New("attempt id is required")
 	}
@@ -303,4 +323,56 @@ func (l *CodexDeviceAuthLauncher) deleteWorkload(ctx context.Context, managerID,
 	default:
 		return fmt.Errorf("manager %s returned HTTP %d: %s", managerID, resp.StatusCode, strings.TrimSpace(string(detail)))
 	}
+}
+
+// ResolveCodexManager selects one authorized destination before the attempt
+// and its worker digest are committed. Start re-resolves the pinned supplier.
+func (l *CodexDeviceAuthLauncher) ResolveCodexManager(ctx context.Context, subject sessionrunnercore.Subject, requested string) (string, error) {
+	if l.routes == nil {
+		return "", errors.New("missing auth route resolver")
+	}
+	route, err := l.routes.ResolveRoute(ctx, subject, sessionrunnercore.RouteRequest{RequiredManagerID: requested})
+	if err != nil {
+		return "", err
+	}
+	if route != nil {
+		if route.Kind() == sessionrunnercore.RouteKindLocal && requested == "" && l.local != nil {
+			return "", nil
+		}
+		if route.Kind() == sessionrunnercore.RouteKindPool && l.tunnel != nil {
+			for _, m := range orderManagers(route.Managers()) {
+				if (requested == "" || requested == m.ID) && l.tunnel.IsConnected(ctx, m.ID) {
+					return m.ID, nil
+				}
+			}
+		}
+	}
+	return "", errors.New("no authorized auth manager")
+}
+
+// A missing legacy binding is never a reason to broadcast a Codex cancellation.
+func (l *CodexDeviceAuthLauncher) CancelBoundCodex(ctx context.Context, id, manager string) error {
+	if !auth.CodexCleanupAllowed(ctx, id, manager) {
+		return codexauth.ErrAttemptConflict
+	}
+	return l.cancelBound(ctx, id, manager)
+}
+func (l *CodexDeviceAuthLauncher) cancelBound(ctx context.Context, id, manager string) error {
+	ctx, cancel := context.WithTimeout(ctx, codexDeviceAuthCancelBudget)
+	defer cancel()
+	if cached, ok := l.active.Load(id); ok {
+		target := cached.(activeCodexAuthTarget)
+		if manager != "" && manager != target.managerID {
+			return errors.New("auth manager mismatch")
+		}
+		manager = target.managerID
+		l.active.Delete(id)
+	}
+	if manager != "" && l.tunnel != nil {
+		return l.deleteWorkload(ctx, manager, id)
+	}
+	if manager == "" && l.local != nil {
+		return l.local.CancelCodexDeviceAuth(ctx, id)
+	}
+	return nil
 }

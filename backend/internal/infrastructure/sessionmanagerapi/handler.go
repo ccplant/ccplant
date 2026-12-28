@@ -320,6 +320,10 @@ func (h *Handler) ensureWorkload(c echo.Context) error {
 }
 
 func (h *Handler) provisionSettings(c echo.Context) error {
+	grant, ok := issueSettingsGrant[resolveSettingsOp](h, c)
+	if !ok {
+		return c.NoContent(http.StatusUnauthorized)
+	}
 	builder, ok := h.manager.(portrepos.RemoteProvisionSettingsBuilder)
 	if !ok {
 		return unsupported(c, "provision settings are not supported")
@@ -331,11 +335,11 @@ func (h *Handler) provisionSettings(c echo.Context) error {
 	if input.Request == nil {
 		return badRequest(c, errors.New("request is required"))
 	}
-	settings, err := builder.BuildRemoteProvisionSettings(c.Request().Context(), c.Param("sessionId"), input.Request)
+	settings, err := builder.BuildRemoteProvisionSettings(c.Request().Context(), grant.session, input.Request)
 	if err != nil {
 		return internalError(c, err)
 	}
-	return c.JSON(http.StatusOK, settings)
+	return grant.deliver(c, settings)
 }
 
 func (h *Handler) touchSession(c echo.Context) error {
@@ -362,9 +366,20 @@ func (h *Handler) sandboxDomains(c echo.Context) error {
 		return unsupported(c, "sandbox domains are not supported")
 	}
 	id := c.Param("sessionId")
-	domains, err := reader.GetSessionSandboxDomains(auth.WithSandboxDomainRuntimeRead(c.Request().Context(), id), id)
+	session := h.manager.GetSession(id)
+	if session == nil {
+		return echo.NewHTTPError(http.StatusNotFound)
+	}
+	runtimeCtx, authorized := auth.SandboxDomainManagerRead(c.Request(), session, h.tokenHash)
+	if !authorized {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
+	domains, err := reader.GetSessionSandboxDomains(runtimeCtx, id)
 	if err != nil {
 		return internalError(c, err)
+	}
+	if !auth.SandboxDomainRuntimeMatches(runtimeCtx, auth.SandboxDomainSessionTarget(h.manager.GetSession(id))) {
+		return echo.NewHTTPError(http.StatusConflict)
 	}
 	return c.JSON(http.StatusOK, domains)
 }
@@ -636,15 +651,19 @@ func (h *Handler) validateRestart(c echo.Context) error {
 	return c.NoContent(204)
 }
 func (h *Handler) currentSettings(c echo.Context) error {
+	grant, ok := issueSettingsGrant[currentSettingsOp](h, c)
+	if !ok {
+		return c.NoContent(http.StatusUnauthorized)
+	}
 	m, ok := h.manager.(portrepos.SessionRestarter)
 	if !ok {
 		return unsupported(c, "restart unavailable")
 	}
-	settings, err := m.CurrentSessionSettings(c.Request().Context(), c.Param("sessionId"))
+	settings, err := m.CurrentSessionSettings(c.Request().Context(), grant.session)
 	if err != nil {
 		return internalError(c, err)
 	}
-	return c.JSON(200, settings)
+	return grant.deliver(c, settings)
 }
 func (h *Handler) pauseSession(c echo.Context) error {
 	m, ok := h.manager.(portrepos.SessionRestarter)
@@ -655,4 +674,45 @@ func (h *Handler) pauseSession(c echo.Context) error {
 		return internalError(c, err)
 	}
 	return c.NoContent(204)
+}
+
+// The private process bearer is the sole principal for these RPCs.
+// Preserve the distinction between reading an existing snapshot and building
+// one for a launch. The two responses may otherwise have identical schemas.
+type currentSettingsOp struct{}
+type resolveSettingsOp struct{}
+type settingsGrant[T currentSettingsOp | resolveSettingsOp] struct {
+	operation             T
+	request               *http.Request
+	session, path, method string
+}
+
+func issueSettingsGrant[T currentSettingsOp | resolveSettingsOp](h *Handler, c echo.Context) (settingsGrant[T], bool) {
+	var g settingsGrant[T]
+	token, ok := parseBearer(c.Request().Header.Get(echo.HeaderAuthorization))
+	digest := sha256.Sum256([]byte(token))
+	if !ok || subtle.ConstantTimeCompare(digest[:], h.tokenHash[:]) != 1 || c.Param("sessionId") == "" {
+		return g, false
+	}
+	g.request, g.session, g.path, g.method = c.Request(), c.Param("sessionId"), c.Path(), c.Request().Method
+	switch any(g.operation).(type) {
+	case currentSettingsOp:
+		return g, g.method == http.MethodGet && g.path == RoutePrefix+"/sessions/:sessionId/settings"
+	case resolveSettingsOp:
+		return g, g.method == http.MethodPost && g.path == RoutePrefix+"/sessions/:sessionId/provision-settings"
+	}
+	return g, false
+}
+
+func (g settingsGrant[T]) deliver(c echo.Context, settings *sessionsettings.SessionSettings) error {
+	if g.request != c.Request() || g.request.Context().Err() != nil || g.path != c.Path() || g.method != c.Request().Method || g.session != c.Param("sessionId") || settings == nil {
+		return c.NoContent(http.StatusConflict)
+	}
+	// Stock sessions may have a different public ID. Only the authenticated
+	// manager resolves such aliases from its current, locally stored settings.
+	if _, resolve := any(g.operation).(resolveSettingsOp); resolve && settings.Session.ID != "" && settings.Session.ID != g.session {
+		return c.NoContent(http.StatusConflict)
+	}
+	c.Response().Header().Set("Cache-Control", "no-store")
+	return c.JSON(http.StatusOK, settings)
 }

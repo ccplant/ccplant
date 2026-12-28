@@ -15,10 +15,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
 	"github.com/takutakahashi/agentapi-proxy/pkg/agentpolicy"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"golang.org/x/sync/errgroup"
@@ -26,8 +28,10 @@ import (
 
 // SessionProfileController handles session profile CRUD endpoints
 type SessionProfileController struct {
-	repo         repositories.SessionProfileRepository
-	settingsRepo repositories.SettingsRepository
+	postingBots     repositories.SlackBotRepository
+	sandboxPolicies repositories.SandboxPolicyRepository
+	repo            repositories.SessionProfileRepository
+	settingsRepo    repositories.SettingsRepository
 }
 
 // NewSessionProfileController creates a new SessionProfileController
@@ -242,8 +246,17 @@ func (c *SessionProfileController) CreateSessionProfile(ctx echo.Context) error 
 	if err := validateSessionProfileConfig(config); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
+	if !auth.AllowsGitHubReference(ctx.Request().Context(), nil, config.Params()) {
+		return echo.ErrForbidden
+	}
 	profile.SetConfig(config)
 
+	if err := c.checkPolicyAssignment(ctx, profile); err != nil {
+		return err
+	}
+	if err := c.authorizePostingChange(ctx, profile, entities.NewSessionProfileConfig(), config); err != nil {
+		return err
+	}
 	if err := c.repo.Create(ctx.Request().Context(), profile, grant); err != nil {
 		log.Printf("Failed to create session profile: %v", err)
 		if errors.Is(err, repositories.ErrSessionProfileGraphConflict) {
@@ -260,6 +273,10 @@ func (c *SessionProfileController) ListSessionProfiles(ctx echo.Context) error {
 	user := auth.GetUserFromContext(ctx)
 	if user == nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "authentication required")
+	}
+	grant, ok := auth.AuthorizeProfileCollection[auth.ProfileList](ctx.Request().Context())
+	if !ok {
+		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
 	userID := string(user.ID())
 
@@ -302,7 +319,7 @@ func (c *SessionProfileController) ListSessionProfiles(ctx echo.Context) error {
 			group.Go(func() error {
 				// Settings are optional here: preserve the existing behavior where a
 				// missing/unavailable preference record simply enables no team profiles.
-				settings, _ = c.settingsRepo.FindByName(groupCtx, userID)
+				settings, _ = c.settingsRepo.FindByName(settingsaccess.Profile(groupCtx, userID), userID)
 				return nil
 			})
 		}
@@ -323,6 +340,9 @@ func (c *SessionProfileController) ListSessionProfiles(ctx echo.Context) error {
 			}
 		}
 		for _, profile := range teamProfiles {
+			if profile == nil {
+				continue
+			}
 			_, enabled := enabledTeamProfileIDs[profile.ID()]
 			if includeAvailableTeamProfiles || enabled {
 				profiles = append(profiles, profile)
@@ -332,6 +352,9 @@ func (c *SessionProfileController) ListSessionProfiles(ctx echo.Context) error {
 
 	responses := make([]SessionProfileResponse, 0, len(profiles))
 	for _, p := range profiles {
+		if !grant.Allows(requestCtx, p) {
+			continue
+		}
 		response := c.toResponse(p)
 		if p.Scope() == entities.ScopeTeam {
 			_, response.PersonalEnabled = enabledTeamProfileIDs[p.ID()]
@@ -354,11 +377,11 @@ func listEnabledTeamSessionProfiles(
 	if profileRepo == nil || settingsRepo == nil || userID == "" || len(teamIDs) == 0 {
 		return nil, nil
 	}
-	exists, err := settingsRepo.Exists(ctx, userID)
+	exists, err := settingsRepo.Exists(settingsaccess.Profile(ctx, userID), userID)
 	if err != nil || !exists {
 		return nil, err
 	}
-	settings, err := settingsRepo.FindByName(ctx, userID)
+	settings, err := settingsRepo.FindByName(settingsaccess.Profile(ctx, userID), userID)
 	if err != nil || settings == nil {
 		return nil, err
 	}
@@ -390,6 +413,10 @@ func (c *SessionProfileController) PreviewSessionProfile(ctx echo.Context) error
 	user := auth.GetUserFromContext(ctx)
 	if user == nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "authentication required")
+	}
+	grant, ok := auth.AuthorizeProfileCollection[auth.ProfilePreview](ctx.Request().Context())
+	if !ok {
+		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
 	userID := string(user.ID())
 
@@ -435,6 +462,13 @@ func (c *SessionProfileController) PreviewSessionProfile(ctx echo.Context) error
 		profiles = append(profiles, teamProfiles...)
 	}
 
+	visible := make([]*entities.SessionProfile, 0, len(profiles))
+	for _, profile := range profiles {
+		if grant.Allows(ctx.Request().Context(), profile) {
+			visible = append(visible, profile)
+		}
+	}
+	profiles = visible
 	if profile := selectSessionProfileByTags(profiles, req.Tags); profile != nil {
 		return ctx.JSON(http.StatusOK, map[string]interface{}{
 			"source":  "selector_tags",
@@ -447,7 +481,7 @@ func (c *SessionProfileController) PreviewSessionProfile(ctx echo.Context) error
 		if scope == entities.ScopeTeam && resolvedTeamID != "" {
 			settingsName = resolvedTeamID
 		}
-		settings, err := c.settingsRepo.FindByName(ctx.Request().Context(), settingsName)
+		settings, err := c.settingsRepo.FindByName(settingsaccess.Profile(ctx.Request().Context(), settingsName), settingsName)
 		if err == nil && settings != nil && settings.DefaultSessionProfileID() != "" {
 			defaultID := settings.DefaultSessionProfileID()
 			for _, p := range profiles {
@@ -488,6 +522,10 @@ func (c *SessionProfileController) GetSessionProfile(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusUnauthorized, "authentication required")
 	}
 
+	grant, ok := auth.AuthorizeProfileRead[auth.ProfileDetail](ctx.Request().Context(), id)
+	if !ok {
+		return echo.NewHTTPError(http.StatusForbidden, "access denied")
+	}
 	profile, err := c.repo.Get(ctx.Request().Context(), id)
 	if err != nil {
 		if _, ok := err.(entities.ErrSessionProfileNotFound); ok {
@@ -496,7 +534,7 @@ func (c *SessionProfileController) GetSessionProfile(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to get session profile")
 	}
 
-	if !c.canAccess(ctx, user, profile) {
+	if !grant.Allows(ctx.Request().Context(), profile) || !c.canAccess(ctx, user, profile) {
 		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
 
@@ -505,11 +543,15 @@ func (c *SessionProfileController) GetSessionProfile(ctx echo.Context) error {
 
 // ListSessionProfileVersions handles GET /session-profiles/:id/versions.
 func (c *SessionProfileController) ListSessionProfileVersions(ctx echo.Context) error {
+	grant, ok := auth.AuthorizeProfileRead[auth.ProfileHistory](ctx.Request().Context(), ctx.Param("id"))
+	if !ok {
+		return echo.NewHTTPError(http.StatusForbidden, "access denied")
+	}
 	profile, user, err := c.authorizedProfile(ctx)
 	if err != nil {
 		return err
 	}
-	if !c.canAccess(ctx, user, profile) {
+	if !grant.Allows(ctx.Request().Context(), profile) || !c.canAccess(ctx, user, profile) {
 		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
 	versionRepo, ok := c.repo.(repositories.SessionProfileVersionRepository)
@@ -519,6 +561,9 @@ func (c *SessionProfileController) ListSessionProfileVersions(ctx echo.Context) 
 	versions, err := versionRepo.ListVersions(ctx.Request().Context(), profile.ID())
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to list session profile versions")
+	}
+	if !auth.AllowsProfileHistory(ctx.Request().Context(), grant, profile, versions) {
+		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
 	responses := make([]SessionProfileResponse, 0, len(versions))
 	for _, version := range versions {
@@ -550,7 +595,10 @@ func (c *SessionProfileController) RollbackSessionProfile(ctx echo.Context) erro
 		return echo.NewHTTPError(http.StatusNotFound, "session profile version not found")
 	}
 	target.SetOwnership(profile.Scope(), profile.UserID(), profile.TeamID())
-	targetConfig := target.Config()
+	previousConfig, targetConfig := profile.Config(), target.Config()
+	if !auth.AllowsGitHubReference(ctx.Request().Context(), previousConfig.Params(), targetConfig.Params()) {
+		return echo.ErrForbidden
+	}
 	if err := c.validateSourceSessionProfile(ctx.Request().Context(), user, target, targetConfig); err != nil {
 		return err
 	}
@@ -565,6 +613,12 @@ func (c *SessionProfileController) RollbackSessionProfile(ctx echo.Context) erro
 	}
 	if err := validateSessionProfileConfig(targetConfig); err != nil {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, err.Error())
+	}
+	if err := c.checkPolicyAssignment(ctx, target); err != nil {
+		return err
+	}
+	if err := c.authorizePostingChange(ctx, profile, previousConfig, targetConfig); err != nil {
+		return err
 	}
 	rolled, err := versionRepo.Rollback(ctx.Request().Context(), profile.ID(), req.Version, grant)
 	if err != nil {
@@ -718,11 +772,17 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 		if err := c.validateProfileSecretReferences(ctx.Request().Context(), profile, &config, &previous); err != nil {
 			return err
 		}
+		if !auth.AllowsGitHubReference(ctx.Request().Context(), previous.Params(), config.Params()) {
+			return echo.ErrForbidden
+		}
 		if err := applyProfileConnections(&config, profile.Config(), *req.Config); err != nil {
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 		}
 		if err := validateSessionProfileConfig(config); err != nil {
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		}
+		if err := c.authorizePostingChange(ctx, profile, previous, config); err != nil {
+			return err
 		}
 		if len(req.MigrateCompatibleAPI) > 0 {
 			if err := profile.Validate(); err != nil {
@@ -735,6 +795,9 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 		profile.SetConfig(config)
 	}
 
+	if err := c.checkPolicyAssignment(ctx, profile); err != nil {
+		return err
+	}
 	if err := c.repo.Update(ctx.Request().Context(), profile, grant); err != nil {
 		log.Printf("Failed to update session profile %s: %v", id, err)
 		if errors.Is(err, repositories.ErrSessionProfileGraphConflict) {
@@ -1153,8 +1216,11 @@ func (c *SessionProfileController) validateProfileSecretReferences(ctx context.C
 		return nil
 	}
 	owner := entities.SlackPostingSettingsOwner(profile, *cfg)
+	if !auth.AuthorizeProfileSettingsSecrets(ctx, profile, *cfg) {
+		return echo.NewHTTPError(http.StatusForbidden, "settings secret use denied")
+	}
 	canDetach := previous != nil && entities.SlackPostingSettingsOwner(profile, *previous) == owner
-	settings, err := c.settingsRepo.FindByName(ctx, owner)
+	settings, err := c.settingsRepo.FindByName(settingsaccess.Profile(ctx, owner), owner)
 	if err != nil {
 		if !canDetach || !errors.Is(err, repositories.ErrSettingsNotFound) {
 			return echo.NewHTTPError(http.StatusBadRequest, "referenced settings secrets were not found")
@@ -1265,4 +1331,58 @@ func sessionProfileSourceAllowed(source, child *entities.SessionProfile, user *e
 	default:
 		return false
 	}
+}
+
+func (c *SessionProfileController) WithPostingBots(bots repositories.SlackBotRepository) *SessionProfileController {
+	c.postingBots = bots
+	return c
+}
+
+func (c *SessionProfileController) authorizePostingChange(ec echo.Context, profile *entities.SessionProfile, old, next entities.SessionProfileConfig) error {
+	if !auth.PostingChanged(old.SlackPosting(), old.SettingsTeamID(), next) {
+		return nil
+	}
+	ctx := ec.Request().Context()
+	policy := next.SlackPosting()
+	current := func(context.Context) bool { return true }
+	if policy.SecretID != "" {
+		current = func(check context.Context) bool { return auth.AuthorizeProfileSettingsSecrets(check, profile, next) }
+	} else if policy.EffectiveBotID() != entities.DefaultSlackPostingBotID {
+		if c.postingBots == nil {
+			return echo.ErrForbidden
+		}
+		principal, ok := auth.AuthenticatedPrincipalFromContext(ctx)
+		if !ok {
+			return echo.ErrForbidden
+		}
+		identity := principal.StorageIdentity()
+		bot, err := c.postingBots.Get(ctx, policy.SlackBotID)
+		if err != nil || bot == nil || bot.ID() != policy.SlackBotID || bot.Status() != entities.SlackBotStatusActive {
+			return echo.ErrForbidden
+		}
+		switch bot.Scope() {
+		case entities.ScopeTeam:
+			if !authzscope.AllowsTeamMembership(bot.TeamID(), identity.TeamIDs) || profile.Scope() == entities.ScopeTeam && profile.TeamID() != bot.TeamID() {
+				return echo.ErrForbidden
+			}
+		case entities.ScopeUser:
+			if profile.Scope() == entities.ScopeTeam || bot.UserID() != identity.UserID || bot.TeamID() != "" {
+				return echo.ErrForbidden
+			}
+		default:
+			return echo.ErrForbidden
+		}
+		revision := bot.Revision()
+		created, updated, owner, team, scope := bot.CreatedAt(), bot.UpdatedAt(), bot.UserID(), bot.TeamID(), bot.Scope()
+		current = func(check context.Context) bool {
+			live, err := c.postingBots.Get(check, policy.SlackBotID)
+			return err == nil && live != nil && live.ID() == policy.SlackBotID && live.Revision() == revision && live.Status() == entities.SlackBotStatusActive && live.CreatedAt().Equal(created) && live.UpdatedAt().Equal(updated) && live.UserID() == owner && live.TeamID() == team && live.Scope() == scope
+		}
+	}
+	bound, ok := auth.AuthorizePostingConfiguration(ctx, profile, next, current)
+	if !ok {
+		return echo.ErrForbidden
+	}
+	ec.SetRequest(ec.Request().WithContext(bound))
+	return nil
 }

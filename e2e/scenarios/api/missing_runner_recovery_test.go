@@ -35,24 +35,10 @@ func TestMissingRunnerRecovery(t *testing.T) {
 	pool := "missing-runner-" + tag
 	runnerID := "missing-" + tag
 
-	poolCreated := false
-	runnerCreated := false
-	sessionID := ""
-	t.Cleanup(func() {
-		if sessionID != "" {
-			request(t, c, http.MethodDelete, "/sessions/"+url.PathEscape(sessionID), nil, nil, http.StatusOK, http.StatusAccepted, http.StatusNotFound)
-		}
-		if runnerCreated {
-			path := "/admin/session-runners/" + url.PathEscape(runnerID) + "?manager_id=" + url.QueryEscape(managerID)
-			request(t, c, http.MethodDelete, path, nil, nil, http.StatusNoContent, http.StatusNotFound)
-		}
-		if poolCreated {
-			request(t, c, http.MethodDelete, "/session-pools/"+url.PathEscape(pool), nil, nil, http.StatusNoContent, http.StatusNotFound)
-		}
-	})
-
 	request(t, c, http.MethodPost, "/session-pools", map[string]any{"name": pool}, nil, http.StatusCreated)
-	poolCreated = true
+	t.Cleanup(func() {
+		request(t, c, http.MethodDelete, "/session-pools/"+url.PathEscape(pool), nil, nil, http.StatusNoContent, http.StatusNotFound)
+	})
 	request(t, c, http.MethodPost, "/session-pools/"+url.PathEscape(pool)+"/suppliers/"+url.PathEscape(managerID), map[string]any{
 		"pool": pool, "min_idle": 0, "max_runners": 1, "enabled": true,
 	}, nil, http.StatusCreated)
@@ -66,7 +52,10 @@ func TestMissingRunnerRecovery(t *testing.T) {
 	if registration.RunnerToken == "" {
 		t.Fatal("runner registration did not return a token")
 	}
-	runnerCreated = true
+	t.Cleanup(func() {
+		path := "/admin/session-runners/" + url.PathEscape(runnerID) + "?manager_id=" + url.QueryEscape(managerID)
+		request(t, c, http.MethodDelete, path, nil, nil, http.StatusNoContent, http.StatusNotFound)
+	})
 
 	var started struct {
 		SessionID string `json:"session_id"`
@@ -81,22 +70,42 @@ func TestMissingRunnerRecovery(t *testing.T) {
 	if started.SessionID == "" {
 		t.Fatal("start response did not contain session_id")
 	}
-	sessionID = started.SessionID
+	sessionID := started.SessionID
+	t.Cleanup(func() {
+		deleteAndWaitForNoRunnerOwner(t, c, "/sessions/"+url.PathEscape(sessionID), sessionID, 45*time.Second)
+		waitForSessionDeletion(t, c, tag, sessionID, 30*time.Second)
+	})
 
 	var claim struct {
 		LeaseID    string `json:"lease_id"`
 		Allocation struct {
-			SessionID string `json:"session_id"`
+			AllocationID string `json:"allocation_id"`
+			Generation   int64  `json:"generation"`
+			SessionID    string `json:"session_id"`
 		} `json:"allocation"`
 	}
 	managerRunnerRequest(t, c, registration.RunnerToken, "", runnerID, http.MethodGet, "/internal/session-runners/allocations/next?wait=20s", nil, &claim, http.StatusOK)
-	if claim.LeaseID == "" || claim.Allocation.SessionID != sessionID {
+	if claim.Allocation.Generation <= 0 || claim.Allocation.AllocationID == "" || claim.LeaseID == "" || claim.Allocation.SessionID != sessionID {
 		t.Fatalf("runner did not claim the expected session: got session=%q", claim.Allocation.SessionID)
 	}
-	managerRunnerRequest(t, c, registration.RunnerToken, "", runnerID, http.MethodPost, "/internal/session-runners/allocations/"+url.PathEscape(sessionID)+"/ack", map[string]any{
-		"lease_id": claim.LeaseID,
-	}, nil, http.StatusOK)
-
+	path := "/internal/session-runners/allocations/" + url.PathEscape(sessionID)
+	result := func(action string, id string, gen int64, lease string, code int) {
+		t.Helper()
+		managerRunnerRequest(t, c, registration.RunnerToken, "", runnerID, http.MethodPost, path+"/"+action, map[string]any{
+			"lease_id": lease, "allocation_id": id, "generation": gen}, nil, code)
+	}
+	first := claim
+	for _, action := range []string{"ack", "fail"} {
+		result(action, first.Allocation.AllocationID+"-other", first.Allocation.Generation, first.LeaseID, http.StatusConflict)
+		result(action, first.Allocation.AllocationID, first.Allocation.Generation+1, first.LeaseID, http.StatusConflict)
+	}
+	result("fail", first.Allocation.AllocationID, first.Allocation.Generation, first.LeaseID, http.StatusOK)
+	managerRunnerRequest(t, c, registration.RunnerToken, "", runnerID, http.MethodGet, "/internal/session-runners/allocations/next?wait=20s", nil, &claim, http.StatusOK)
+	if first.Allocation.AllocationID != claim.Allocation.AllocationID || claim.Allocation.SessionID != sessionID || first.Allocation.Generation >= claim.Allocation.Generation || first.LeaseID == claim.LeaseID {
+		t.Fatal("retry did not rotate lease and generation")
+	}
+	result("ack", first.Allocation.AllocationID, first.Allocation.Generation, first.LeaseID, http.StatusConflict)
+	result("ack", claim.Allocation.AllocationID, claim.Allocation.Generation, claim.LeaseID, http.StatusOK)
 	deadline := time.Now().Add(3 * time.Minute)
 	for {
 		if !runnerInventoryContains(t, c, runnerID) {
@@ -107,6 +116,12 @@ func TestMissingRunnerRecovery(t *testing.T) {
 			t.Fatalf("missing runner %s remained visible after allocation recovery", runnerID)
 		}
 		time.Sleep(2 * time.Second)
+	}
+	// Fencing precedes reassignment. Deleting during that gap can race the
+	// replacement claim and leave the new workload attached to the pool.
+	waitForSingleRunningOwner(t, c, sessionID, pool, time.Until(deadline))
+	if runnerInventoryContains(t, c, runnerID) {
+		t.Fatal("fenced runner returned to active inventory after reassignment")
 	}
 }
 

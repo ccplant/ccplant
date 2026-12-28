@@ -18,4 +18,6 @@ The model explores two attempts and two in-flight worker operations per provider
 
 If a trace depends on a modeled atomic action, compare it with the corresponding mutex or Kubernetes conditional write. If the trace follows legal product operations, add a regression against the code. Move the sync commit after checking changes to the tracked functions against the model.
 
-Sync commit: fa65023af9730351b28290438ca89a67d8d21b6d
+The shared CodexGrant model also checks the provider and input payload alongside the request, owner, scope, attempt, Manager, and operation. Antigravity uses separate input submission and worker polling grants. The repository checks provider identity, matches the bound row on every retry, and compares the observed input version before saving. The Manager is selected before persistence and rechecked at dispatch and cleanup.
+
+Sync commit: f401d60829332a6c05cad9d3d0482a7bf9d6aa6a

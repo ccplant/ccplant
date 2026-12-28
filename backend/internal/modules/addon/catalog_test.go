@@ -24,7 +24,9 @@ func TestCatalogListFiltersAndSorts(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/addon-catalog", nil)
 	rec := httptest.NewRecorder()
 	ctx := e.NewContext(req, rec)
-	ctx.Set("internal_user", entities.NewUser("user-1", entities.UserTypeRegular, "user"))
+	user := entities.NewUser("user-1", entities.UserTypeRegular, "user")
+	user.SetPermissions([]entities.Permission{entities.PermissionAddonCatalogList})
+	authenticateAddon(t, ctx, user)
 	require.NoError(t, catalog.List(ctx))
 
 	var response struct {
@@ -48,7 +50,7 @@ func TestCatalogListIncludesAdminEntriesForAdmin(t *testing.T) {
 	e := echo.New()
 	rec := httptest.NewRecorder()
 	ctx := e.NewContext(httptest.NewRequest(http.MethodGet, "/addon-catalog", nil), rec)
-	ctx.Set("internal_user", user)
+	authenticateAddon(t, ctx, user)
 	require.NoError(t, catalog.List(ctx))
 	require.Contains(t, rec.Body.String(), `"name":"admin"`)
 }

@@ -21,6 +21,7 @@ const (
 // Schedule represents a scheduled session configuration
 type Schedule struct {
 	resourceVersion string
+	ConfigVersion   uint64 `json:"config_version,omitempty"`
 
 	// ID is the unique identifier for the schedule
 	ID string `json:"id"`
@@ -32,11 +33,8 @@ type Schedule struct {
 	Scope entities.ResourceScope `json:"scope,omitempty"`
 	// TeamID is the team identifier (e.g., "org/team-slug") when Scope is "team"
 	TeamID string `json:"team_id,omitempty"`
-	// UserTeams is the list of GitHub team slugs the creating user belonged to at
-	// schedule creation time (e.g., ["org/team-a", "org/team-b"]).
-	// Used by the worker to inject team-level settings (Bedrock credentials, etc.)
-	// when executing user-scoped schedules without an HTTP request context.
-	UserTeams []string `json:"user_teams,omitempty"`
+	// UserTeams is populated for this execution only, never restored from storage.
+	UserTeams []string `json:"-"`
 	// Status is the current status of the schedule
 	Status ScheduleStatus `json:"status"`
 	// Labels are resource metadata used for grouping. They never affect authorization.
@@ -82,6 +80,7 @@ type Schedule struct {
 const ExecutionLeaseDuration = 5 * time.Minute
 
 type PendingExecution struct {
+	ConfigVersion uint64 `json:"config_version,omitempty"`
 	// AwaitingStart is consumed durably before dispatch. Legacy claims lack
 	// this field and may already have dispatched.
 	Manual        bool      `json:"manual,omitempty"`

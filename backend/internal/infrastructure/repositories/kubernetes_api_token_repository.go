@@ -6,14 +6,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
-
-	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 )
 
 const (
@@ -45,11 +46,43 @@ const (
 )
 
 const (
-	personalAPIKeyPermissionVersion   = 2
-	workspacePermissionVersion        = 3
-	githubConnectionPermissionVersion = 4
-	sandboxDomainPermissionVersion    = 5
-	explicitAPITokenPermissionVersion = sandboxDomainPermissionVersion
+	personalAPIKeyPermissionVersion      = 2
+	workspacePermissionVersion           = 3
+	githubConnectionPermissionVersion    = 4
+	sandboxDomainPermissionVersion       = 5
+	profileSecretDetachPermissionVersion = 6
+	sessionSecretPermissionVersion       = 7
+	credentialPermissionVersion          = 8
+	settingsSecretPermissionVersion      = 9
+	sandboxPolicyPermissionVersion       = 10
+	storagePermissionVersion             = 11
+	userFilePermissionVersion            = 12
+	slackIdentityPermissionVersion       = 13
+	teamPermissionVersion                = 14
+	sharePermissionVersion               = 15
+	localUserPermissionVersion           = 16
+	googleConnectionPermissionVersion    = 17
+	apiTokenPermissionVersion            = 18
+	oneTimeSecretPermissionVersion       = 19
+	codexPermissionVersion               = 20
+	antigravityPermissionVersion         = 21
+	addonPermissionVersion               = 22
+	memoryPermissionVersion              = 23
+	systemSettingsPermissionVersion      = 25
+	membershipPermissionVersion          = 26
+	runnerPermissionVersion              = 32
+	auditPermissionVersion               = 27
+	settingsPermissionVersion            = 28
+	githubUsePermissionVersion           = 29
+	sessionPoolPermissionVersion         = 30
+	sessionManagerPermissionVersion      = 31
+	sessionOperationVersion              = 34
+	schedulePermissionVersion            = 36
+	webhookPermissionVersion             = 37
+	notificationPermissionVersion        = 38
+	slackBotPermissionVersion            = 39
+	slackPostingPermissionVersion        = 40
+	explicitAPITokenPermissionVersion    = slackPostingPermissionVersion
 )
 
 // apiTokenMetadataJSON is the JSON representation of token metadata stored in
@@ -323,8 +356,44 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 		perms[i] = entities.Permission(p)
 	}
 
+	if meta.PermissionVersion < sessionPoolPermissionVersion {
+		perms = entities.InheritLegacySessionPoolPermissions(perms, false)
+	}
+	if meta.PermissionVersion < apiTokenPermissionVersion {
+		perms = entities.InheritLegacyAPITokenPermissions(perms, false)
+	}
+	if meta.PermissionVersion < localUserPermissionVersion {
+		perms = entities.StripLegacyLocalUserPermissions(perms)
+	}
+	if meta.PermissionVersion < systemSettingsPermissionVersion {
+		perms = entities.InheritLegacySystemSettingsPermissions(perms)
+	}
+	if meta.PermissionVersion < memoryPermissionVersion {
+		perms = entities.StripLegacyMemoryPermissions(perms)
+	}
+	if meta.PermissionVersion < sharePermissionVersion {
+		perms = entities.InheritLegacySharePermissions(perms)
+	}
+	if meta.PermissionVersion < teamPermissionVersion {
+		perms = entities.InheritLegacyTeamPermissions(perms, false)
+	}
+	if meta.PermissionVersion < membershipPermissionVersion {
+		perms = entities.InheritLegacyMembershipPermissions(perms, false)
+	}
+	if meta.PermissionVersion < runnerPermissionVersion {
+		perms = entities.InheritLegacyRunnerPermissions(perms, false)
+	}
+	if meta.PermissionVersion < storagePermissionVersion {
+		perms = entities.InheritLegacyStoragePermissions(perms)
+	}
+	if meta.PermissionVersion < profileSecretDetachPermissionVersion {
+		// Older writers accepted unknown permission strings. Only session:create granted detach.
+		perms = slices.DeleteFunc(perms, func(p entities.Permission) bool { return p == entities.PermissionProfileSecretDetach })
+	}
 	if meta.PermissionVersion == 0 {
 		perms = entities.InheritLegacyProfilePermissions(perms)
+	} else if meta.PermissionVersion < profileSecretDetachPermissionVersion && slices.Contains(perms, entities.PermissionSessionCreate) {
+		perms = append(perms, entities.PermissionProfileSecretDetach)
 	}
 	if meta.PermissionVersion < personalAPIKeyPermissionVersion && meta.Scope != string(entities.APITokenScopeTeam) {
 		perms = entities.InheritLegacyPersonalAPIKeyPermissions(perms)
@@ -332,11 +401,75 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	if meta.PermissionVersion < workspacePermissionVersion {
 		perms = entities.InheritLegacyWorkspacePermissions(perms)
 	}
+	if meta.PermissionVersion < googleConnectionPermissionVersion {
+		perms = entities.InheritLegacyGoogleConnectionPermissions(perms, false)
+	}
 	if meta.PermissionVersion < githubConnectionPermissionVersion {
 		perms = entities.InheritLegacyGitHubConnectionPermissions(perms, false)
 	}
+	if meta.PermissionVersion < sessionSecretPermissionVersion {
+		perms = entities.InheritLegacySessionSecretPermissions(perms, false)
+	}
 	if meta.PermissionVersion < sandboxDomainPermissionVersion {
 		perms = entities.InheritLegacySandboxDomainPermissions(perms, false)
+	}
+	if meta.PermissionVersion < credentialPermissionVersion {
+		perms = entities.InheritLegacyCredentialPermissions(perms, false)
+	}
+	if meta.PermissionVersion < settingsSecretPermissionVersion {
+		perms = entities.InheritLegacySettingsSecretPermissions(perms, false)
+	}
+	if meta.PermissionVersion < githubUsePermissionVersion {
+		perms = entities.InheritLegacyGitHubUse(perms)
+	}
+	if meta.PermissionVersion < settingsPermissionVersion {
+		perms = entities.InheritLegacySettingsPermissions(perms, false)
+	}
+	if meta.PermissionVersion < userFilePermissionVersion {
+		perms = entities.InheritLegacyUserFilePermissions(perms, false)
+	}
+	if meta.PermissionVersion < sandboxPolicyPermissionVersion {
+		perms = entities.InheritLegacySandboxPolicyPermissions(perms, false)
+	}
+	if meta.PermissionVersion < slackIdentityPermissionVersion {
+		perms = entities.InheritLegacySlackIdentityPermissions(perms, false)
+	}
+	if meta.PermissionVersion < oneTimeSecretPermissionVersion {
+		perms = entities.InheritLegacyOneTimeSecretPermissions(perms)
+	}
+	if meta.PermissionVersion < auditPermissionVersion {
+		perms = entities.InheritLegacyAuditPermissions(perms)
+	}
+	if meta.PermissionVersion < sessionOperationVersion {
+		perms = entities.InheritLegacySessionPermissions(perms, false)
+	}
+	if meta.PermissionVersion < sessionManagerPermissionVersion {
+		perms = entities.InheritLegacySessionManagerPermissions(perms, false)
+	}
+	if meta.PermissionVersion < addonPermissionVersion {
+		perms = entities.InheritLegacyAddonPermissions(perms, false)
+	}
+	if meta.PermissionVersion < codexPermissionVersion {
+		perms = entities.InheritLegacyCodexPermissions(perms)
+	}
+	if meta.PermissionVersion < antigravityPermissionVersion {
+		perms = entities.InheritLegacyAntigravityPermissions(perms)
+	}
+	if meta.PermissionVersion < schedulePermissionVersion {
+		perms = entities.InheritLegacySchedulePermissions(perms)
+	}
+	if meta.PermissionVersion < webhookPermissionVersion {
+		perms = entities.InheritLegacyWebhookPermissions(perms)
+	}
+	if meta.PermissionVersion < notificationPermissionVersion {
+		perms = entities.InheritLegacyNotificationPermissions(perms, false)
+	}
+	if meta.PermissionVersion < slackBotPermissionVersion {
+		perms = entities.InheritLegacySlackBotPermissions(perms)
+	}
+	if meta.PermissionVersion < slackPostingPermissionVersion {
+		perms = slices.DeleteFunc(perms, func(p entities.Permission) bool { return p == entities.PermissionSlackPostingConfigure })
+		perms = entities.InheritPostingConfiguration(perms)
 	}
 	var expiresAt *time.Time
 	if meta.ExpiresAt != nil {
@@ -364,11 +497,103 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 		meta.CreatedAt,
 		meta.UpdatedAt,
 	)
+	if meta.PermissionVersion < googleConnectionPermissionVersion {
+		token.MarkLegacyGoogleConnectionPermissions()
+	}
 	if meta.PermissionVersion < githubConnectionPermissionVersion {
 		token.MarkLegacyGitHubConnectionPermissions()
+	}
+	if meta.PermissionVersion < sessionSecretPermissionVersion {
+		token.MarkLegacySessionSecretPermissions()
+	}
+	if meta.PermissionVersion < localUserPermissionVersion {
+		token.MarkLegacyLocalUserPermissions()
+	}
+	if meta.PermissionVersion < sharePermissionVersion {
+		token.MarkLegacySharePermissions()
+	}
+	if meta.PermissionVersion < sessionOperationVersion {
+		token.MarkLegacySessionPermissions()
+	}
+	if meta.PermissionVersion < schedulePermissionVersion {
+		token.MarkLegacySchedulePermissions()
+	}
+	if meta.PermissionVersion < webhookPermissionVersion {
+		token.MarkLegacyWebhookPermissions()
+	}
+	if meta.PermissionVersion < notificationPermissionVersion {
+		token.MarkLegacyNotificationPermissions()
+	}
+	if meta.PermissionVersion < slackBotPermissionVersion {
+		token.MarkLegacySlackBotPermissions()
+	}
+	if meta.PermissionVersion < sessionManagerPermissionVersion {
+		token.MarkLegacySessionManagerPermissions()
+	}
+	if meta.PermissionVersion < addonPermissionVersion {
+		token.MarkLegacyAddonPermissions()
+	}
+	if meta.PermissionVersion < codexPermissionVersion {
+		token.MarkLegacyCodexPermissions()
+	}
+	if meta.PermissionVersion < antigravityPermissionVersion {
+		token.MarkLegacyAntigravityPermissions()
+	}
+	token.SetRevision(secret.ResourceVersion)
+	if meta.PermissionVersion < sessionPoolPermissionVersion {
+		token.MarkLegacySessionPoolPermissions()
+	}
+	if meta.PermissionVersion < apiTokenPermissionVersion {
+		token.MarkLegacyAPITokenPermissions()
+	}
+	if meta.PermissionVersion < teamPermissionVersion {
+		token.MarkLegacyTeamPermissions()
+	}
+	if meta.PermissionVersion < membershipPermissionVersion {
+		token.MarkLegacyMembershipPermissions()
+	}
+	if meta.PermissionVersion < runnerPermissionVersion {
+		token.MarkLegacyRunnerPermissions()
 	}
 	if meta.PermissionVersion < sandboxDomainPermissionVersion {
 		token.MarkLegacySandboxDomainPermissions()
 	}
+	if meta.PermissionVersion < credentialPermissionVersion {
+		token.MarkLegacyCredentialPermissions()
+	}
+	if meta.PermissionVersion < settingsSecretPermissionVersion {
+		token.MarkLegacySettingsSecretPermissions()
+	}
+	if meta.PermissionVersion < settingsPermissionVersion {
+		token.MarkLegacySettingsPermissions()
+	}
+	if meta.PermissionVersion < userFilePermissionVersion {
+		token.MarkLegacyUserFilePermissions()
+	}
+	if meta.PermissionVersion < sandboxPolicyPermissionVersion {
+		token.MarkLegacySandboxPolicyPermissions()
+	}
+	if meta.PermissionVersion < slackIdentityPermissionVersion {
+		token.MarkLegacySlackIdentityPermissions()
+	}
 	return token, nil
+}
+
+func (r *KubernetesAPITokenRepository) DeleteGranted(ctx context.Context, grant auth.APITokenRevocation, t *entities.APIToken) error {
+	if !grant.Matches(ctx, t) {
+		return auth.ErrAPITokenDenied
+	}
+	current, err := r.GetByID(ctx, t.ID())
+	if err != nil {
+		return err
+	}
+	version := current.Revision()
+	if version == "" || !grant.Matches(ctx, current) {
+		return entities.ErrAPITokenConflict
+	}
+	err = r.client.CoreV1().Secrets(r.namespace).Delete(ctx, r.secretName(t.ID()), metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &version}})
+	if errors.IsConflict(err) {
+		return entities.ErrAPITokenConflict
+	}
+	return err
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"github.com/takutakahashi/agentapi-proxy/pkg/logger"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
@@ -647,4 +648,68 @@ func TestClientReturnsTypedAuthenticationError(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"error":"unauthorized"}`), &response); err != nil || response.Error == "" {
 		t.Fatal("error response contract is not JSON-decodable")
 	}
+}
+
+func TestSessionSecretPrivateSettingsGrant(t *testing.T) {
+	h, err := NewHandler(newFakeManager(), testBearerToken)
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	rec := httptest.NewRecorder()
+	ctx := echo.New().NewContext(req, rec)
+	ctx.SetPath(RoutePrefix + "/sessions/:sessionId/provision-settings")
+	ctx.SetParamNames("sessionId")
+	ctx.SetParamValues("one")
+	_, ok := issueSettingsGrant[resolveSettingsOp](h, ctx)
+	require.False(t, ok)
+	req.Header.Set("Authorization", "Bearer "+testBearerToken)
+	_, ok = issueSettingsGrant[currentSettingsOp](h, ctx)
+	require.False(t, ok)
+	grant, ok := issueSettingsGrant[resolveSettingsOp](h, ctx)
+	require.True(t, ok)
+	require.NoError(t, grant.deliver(ctx, &sessionsettings.SessionSettings{Session: sessionsettings.SessionMeta{ID: "two"}}))
+	require.Equal(t, http.StatusConflict, rec.Code)
+	require.Empty(t, rec.Body.String())
+}
+
+type domainManager struct {
+	*fakeManager
+	read func(context.Context, string)
+}
+
+func (m *domainManager) GetSessionSandboxDomains(ctx context.Context, id string) (*portrepos.SandboxDomains, error) {
+	m.read(ctx, id)
+	return &portrepos.SandboxDomains{Allowed: []string{"one.example"}}, nil
+}
+
+func TestSandboxDomainManagerReadBinding(t *testing.T) {
+	session := &fakeSession{id: "s", userID: "alice", scope: entities.ScopeUser, startedAt: time.Now()}
+	manager := &domainManager{fakeManager: &fakeManager{sessions: map[string]entities.Session{"s": session}}}
+	handler, err := NewHandler(manager, testBearerToken)
+	require.NoError(t, err)
+	e := echo.New()
+	handler.RegisterRoutes(e)
+	read := func(token string, want int) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, RoutePrefix+"/sessions/s/sandbox-domains", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		require.Equal(t, want, rec.Code)
+		if want != http.StatusOK {
+			require.NotContains(t, rec.Body.String(), "one.example")
+		}
+	}
+	calls := 0
+	manager.read = func(ctx context.Context, id string) {
+		calls++
+		require.True(t, auth.SandboxDomainRuntimeMatches(ctx, auth.SandboxDomainSessionTarget(session)))
+		require.False(t, auth.SandboxDomainRuntimeReadAuthorized(ctx, "other"))
+		if calls == 2 {
+			session.startedAt = session.startedAt.Add(time.Second)
+		}
+	}
+	read("alice", http.StatusUnauthorized)
+	read(testBearerToken, http.StatusOK)
+	read(testBearerToken, http.StatusConflict)
+	require.Equal(t, 2, calls)
 }

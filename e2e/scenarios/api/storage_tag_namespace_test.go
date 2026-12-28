@@ -42,7 +42,7 @@ func TestStorageTagNamespace(t *testing.T) {
 	}
 
 	repositoryA := envOrDefault("E2E_PARAM_REPOSITORY_A", "ccplant/ccplant")
-	repositoryB := envOrDefault("E2E_PARAM_REPOSITORY_B", "ccplant/ccplant-deploy")
+	repositoryB := envOrDefault("E2E_PARAM_REPOSITORY_B", "ccplant/addons")
 	if repositoryA == repositoryB {
 		t.Fatal("E2E_PARAM_REPOSITORY_A and E2E_PARAM_REPOSITORY_B must differ")
 	}

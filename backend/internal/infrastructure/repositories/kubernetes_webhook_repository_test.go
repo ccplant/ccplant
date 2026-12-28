@@ -1,25 +1,31 @@
 package repositories
 
 import (
-	"context"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	ports "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
 func TestWebhookDeliveryClaimIsExclusiveAndTerminalIsImmutable(t *testing.T) {
-	ctx := context.Background()
+	ctx := sandboxTestRequest(t)
 	repo := NewKubernetesWebhookRepository(fake.NewSimpleClientset(), "default")
-	webhook := entities.NewWebhook("webhook-id", "webhook", "user-id", entities.WebhookTypeGitHub)
+	webhook := entities.NewWebhook("webhook-id", "webhook", "alice", entities.WebhookTypeGitHub)
 	webhook.SetTriggers([]entities.WebhookTrigger{entities.NewWebhookTrigger("trigger", "trigger")})
-	if err := repo.Create(ctx, webhook); err != nil {
+	g, ok := auth.IssueWebhook[auth.WebhookCreate](ctx, webhook.ID(), webhook)
+	if !ok {
+		t.Fatal("create")
+	}
+	if err := repo.Create(g.Bind(ctx), webhook); err != nil {
 		t.Fatal(err)
 	}
 
+	ctx = ports.BindWebhookDispatch(ctx, webhook, "github:push", "delivery-1", nil)
 	var claimed atomic.Int32
 	var wg sync.WaitGroup
 	for i := 0; i < 2; i++ {
@@ -246,5 +252,42 @@ func TestNormalizeEnterpriseURL_Matching(t *testing.T) {
 					tt.webhookConfig, normalizedConfig, tt.githubHeader, normalizedHeader, matched, tt.shouldMatch)
 			}
 		})
+	}
+}
+
+func TestWebhookRevisionInvalidatesDelivery(t *testing.T) {
+	ctx := sandboxTestRequest(t)
+	repo := NewKubernetesWebhookRepository(fake.NewSimpleClientset(), "default")
+	w := entities.NewWebhook("hook", "test", "alice", entities.WebhookTypeCustom)
+	w.SetTriggers([]entities.WebhookTrigger{entities.NewWebhookTrigger("t", "test")})
+	g, _ := auth.IssueWebhook[auth.WebhookCreate](ctx, w.ID(), w)
+	if repo.Create(ctx, w) == nil || repo.Create(g.Bind(ctx), w) != nil {
+		t.Fatal("create authorization")
+	}
+	delivery := ports.BindWebhookDispatch(ctx, w, "custom", "custom:1", []byte("body"))
+	if _, won, err := repo.ClaimDelivery(delivery, w.ID(), "custom:1"); err != nil || !won {
+		t.Fatal("claim")
+	}
+	changed := ports.BindWebhookDispatch(ctx, w, "custom", "custom:1", []byte("different"))
+	if _, _, err := repo.ClaimDelivery(changed, w.ID(), "custom:1"); err == nil {
+		t.Fatal("changed body")
+	}
+	stale, err := repo.Get(ctx, w.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	update, _ := auth.IssueWebhook[auth.WebhookUpdate](ctx, w.ID(), w)
+	w.SetName("changed")
+	if err := repo.Update(update.Bind(ctx), w); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Update(update.Bind(ctx), stale); err == nil {
+		t.Fatal("lost update")
+	}
+	if err := repo.CompleteDelivery(delivery, w.ID(), entities.NewWebhookDeliveryRecord("custom:1", entities.DeliveryStatusProcessed)); err == nil {
+		t.Fatal("obsolete completion")
+	}
+	if _, _, err := repo.ClaimDelivery(ports.BindWebhookDispatch(ctx, w, "custom", "custom:1", []byte("body")), w.ID(), "custom:1"); err == nil {
+		t.Fatal("obsolete replay")
 	}
 }

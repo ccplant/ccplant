@@ -1,12 +1,10 @@
 package auth
 
 import (
-	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
-	"io"
 	"log"
 	"net/http"
 	"os"
@@ -18,11 +16,11 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/ratelimit"
+	"github.com/takutakahashi/agentapi-proxy/internal/serviceauth"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/services"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
-	"github.com/takutakahashi/agentapi-proxy/pkg/hmacutil"
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -107,7 +105,7 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 			}
 
 			// Skip auth for public static files
-			if strings.HasPrefix(path, "/public") {
+			if path == "/public" || strings.HasPrefix(path, "/public/") {
 				return nil
 			}
 
@@ -132,35 +130,10 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 				return nil
 			}
 
-			// Skip auth for HMAC-signed requests from a trusted 親プロキシ
-			// This enables small-cluster mode where 親プロキシ proxies session requests to External Session Manager
-			if cfg.SessionManager.HMACSecret != "" {
-				if skipAuthForHMACRequest(c, cfg.SessionManager.HMACSecret) {
-					telemetry.SetAttributes(c.Request().Context(), telemetry.String("auth.method", "hmac"))
-					// X-Forwarded-User is mandatory — reject requests without it to prevent
-					// privilege escalation via a catch-all identity.
-					forwardedUserID := c.Request().Header.Get("X-Forwarded-User")
-					if forwardedUserID == "" {
-						return echo.NewHTTPError(http.StatusUnauthorized, "X-Forwarded-User header is required for HMAC-authenticated requests")
-					}
-					// X-Forwarded-Team is optional; non-empty means the session is team-scoped.
-					forwardedTeamID := c.Request().Header.Get("X-Forwarded-Team")
-					// Set a synthetic trusted-proxy user context with the original user's identity
-					proxyUser := entities.NewServiceAccountUser(
-						entities.UserID(forwardedUserID),
-						forwardedTeamID,
-						[]entities.Permission{
-							entities.PermissionSessionCreate,
-							entities.PermissionSessionRead,
-							entities.PermissionSessionUpdate,
-							entities.PermissionSessionDelete,
-						},
-					)
-					c.Set("internal_user", proxyUser)
-					authzCtx := buildAuthorizationContext(proxyUser)
-					c.Set("authz_context", authzCtx)
-					attachStoragePrincipal(c, authzCtx)
-					return nil
+			if cfg.SessionManager.HMACSecret != "" && c.Request().Header.Get("X-Hub-Signature-256") != "" {
+				bound, verified := serviceauth.AuthenticateParent(c.Request(), cfg.SessionManager.HMACSecret, c.Param("sessionId"))
+				if verified {
+					return attachParentProxy(c, bound)
 				}
 			}
 
@@ -239,6 +212,11 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 			return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
 		}
 		return func(c echo.Context) error {
+			if c.Request().Header.Get("X-Hub-Signature-256") != "" {
+				scoped, cancel := context.WithCancel(c.Request().Context())
+				defer cancel()
+				c.SetRequest(c.Request().WithContext(scoped))
+			}
 			parent := trace.SpanFromContext(c.Request().Context())
 			var authErr error
 			telemetry.OperationVoid(c.Request().Context(), "auth.AuthMiddleware", func(ctx context.Context) {
@@ -294,6 +272,7 @@ func applySessionTeamCapability(c echo.Context, cfg *config.Config, authzCtx *Au
 	// A valid session capability replaces the API key's ambient team scope.
 	// Running sessions may only use teams explicitly snapshotted from their
 	// profile when the session was launched.
+	authzCtx.sessionTeamCapability = true
 	authzCtx.TeamScope.IsAdmin = false
 	authzCtx.TeamScope.Teams = nil
 	authzCtx.TeamScope.TeamPermissions = make(map[string]TeamPermissions)
@@ -326,7 +305,7 @@ func authenticateTriggerExecution(c echo.Context, secret string, now time.Time) 
 	}
 	user := entities.NewUser(entities.UserID(claims.UserID), entities.UserTypeRegular, claims.UserID)
 	user.MarkNamedAPIToken()
-	user.AddPermission(entities.PermissionWorkspaceUse)
+	user.SetPermissions([]entities.Permission{entities.PermissionSessionStart, entities.PermissionSessionCreate, entities.PermissionSessionRead, entities.PermissionSessionPoolUse, entities.PermissionWorkspaceUse, entities.PermissionCredentialsUse, entities.PermissionSandboxPolicyAssign, entities.PermissionStorageAttach, entities.PermissionUserFileUse})
 	authzCtx := buildAuthorizationContext(user)
 	authzCtx.TeamScope.Teams = append([]string(nil), claims.Teams...)
 	for _, teamID := range claims.Teams {
@@ -348,7 +327,32 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 		TeamIDs: authzCtx.TeamScope.Teams, Admin: authzCtx.TeamScope.IsAdmin,
 	}
 	var permissions []entities.Permission
-	for _, permission := range append(append(entities.ProfilePermissions(), entities.WorkspacePermissions()...), entities.PermissionPersonalAPIKeyRead, entities.PermissionPersonalAPIKeyIssue, entities.PermissionPersonalAPIKeyRevoke) {
+	for _, op := range entities.SessionPermissions() {
+		if authzCtx.User.HasPermission(op) {
+			permissions = append(permissions, op)
+		}
+	}
+	for _, op := range append(append(entities.CodexPermissions(), entities.AntigravityPermissions()...), entities.MemoryPermissions()...) {
+		if authzCtx.User.HasPermission(op) {
+			permissions = append(permissions, op)
+		}
+	}
+	for _, p := range append(entities.SessionPoolPermissions(), entities.LocalUserPermissions()...) {
+		if authzCtx.User.HasPermission(p) {
+			permissions = append(permissions, p)
+		}
+	}
+	for _, permission := range append(append(entities.SlackIdentityPermissions(), entities.UserFilePermissions()...), entities.SharePermissions()...) {
+		if authzCtx.User.HasPermission(permission) {
+			permissions = append(permissions, permission)
+		}
+	}
+	for _, permission := range append(append(entities.OneTimeSecretPermissions(), entities.SandboxPolicyPermissions()...), entities.StoragePermissions()...) {
+		if authzCtx.User.HasPermission(permission) {
+			permissions = append(permissions, permission)
+		}
+	}
+	for _, permission := range append(append(entities.ProfilePermissions(), entities.WorkspacePermissions()...), entities.PermissionPersonalAPIKeyRead, entities.PermissionPersonalAPIKeyIssue, entities.PermissionPersonalAPIKeyRevoke, entities.PermissionSlackPostingConfigure) {
 		if authzCtx.User.HasPermission(permission) {
 			permissions = append(permissions, permission)
 		}
@@ -360,11 +364,80 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 	actor, ok := AuthenticatedPrincipalFromContext(ctx)
 	if ok {
 		user := authzCtx.User
-		if c.Get("trigger_execution_claims") == nil {
+		actor.snapshot.sessionTeamCapability = authzCtx.sessionTeamCapability
+		actor.snapshot.sessionAdmin = user.IsAdmin() || slices.Contains(user.Permissions(), entities.PermissionAdmin)
+		if claims, execution := c.Get("trigger_execution_claims").(executiontoken.ExecutionClaims); execution {
+			actor.snapshot.permissions = append(actor.snapshot.permissions, entities.PermissionCredentialsUse)
+			if claims.TriggeredUserID != "" {
+				actor.snapshot.storage.DelegatedUserIDs = []string{claims.TriggeredUserID}
+			}
+		} else {
+			if info := user.GitHubInfo(); info != nil {
+				actor.snapshot.githubTeams = slices.Clone(info.Teams())
+			}
+			actor.snapshot.tokenService = authzCtx.IsServiceAccount()
+			actor.snapshot.tokenDelegation = user.TokenDelegationCheck()
+			for _, op := range append(append(entities.WebhookPermissions(), entities.SchedulePermissions()...), entities.SlackBotPermissions()...) {
+				if user.HasPermission(op) {
+					actor.snapshot.permissions = append(actor.snapshot.permissions, op)
+				}
+			}
+			for _, op := range append(entities.RunnerPermissions(), entities.NotificationPermissions()...) {
+				if user.HasPermission(op) {
+					actor.snapshot.permissions = append(actor.snapshot.permissions, op)
+				}
+			}
+			if user.IsAdmin() || slices.Contains(user.Permissions(), entities.PermissionAdmin) {
+				actor.snapshot.systemSettingsAdmin = true
+				actor.snapshot.runnerAdmin = true
+				for _, op := range entities.SystemSettingsPermissions() {
+					if user.HasPermission(op) {
+						actor.snapshot.permissions = append(actor.snapshot.permissions, op)
+					}
+				}
+			}
+			for _, p := range append(append(entities.APITokenPermissions(), entities.TeamPermissions()...), entities.MembershipPermissions()...) {
+				if user.HasPermission(p) {
+					actor.snapshot.permissions = append(actor.snapshot.permissions, p)
+				}
+			}
+			actor.snapshot.googleConnectionAdmin = user.CanAdministerGoogleConnections()
+			for _, p := range user.GoogleConnectionPermissions() {
+				if entities.GoogleConnectionLegacyPermission(p) != "" {
+					actor.snapshot.permissions = append(actor.snapshot.permissions, p)
+				}
+			}
+			if user.CanAdministerAudit() && !authzCtx.IsServiceAccount() {
+				actor.snapshot.auditAdmin = true
+				for _, p := range entities.AuditPermissions() {
+					if user.HasPermission(p) {
+						actor.snapshot.permissions = append(actor.snapshot.permissions, p)
+					}
+				}
+			}
+			actor.snapshot.managerAdmin = user.IsAdmin() || slices.Contains(user.Permissions(), entities.PermissionAdmin)
+			for _, permission := range entities.SessionManagerPermissions() {
+				if user.HasPermission(permission) {
+					actor.snapshot.permissions = append(actor.snapshot.permissions, permission)
+				}
+			}
+			for _, permission := range entities.AddonPermissions() {
+				if user.HasPermission(permission) {
+					actor.snapshot.permissions = append(actor.snapshot.permissions, permission)
+				}
+			}
 			actor.snapshot.sandboxPolicyAdmin = user.IsAdmin()
 			actor.snapshot.sandboxPolicyTeamIDs = buildAuthorizationContext(user).TeamScope.Teams
+			for _, permission := range append(append(entities.CredentialPermissions(), entities.SettingsSecretPermissions()...), entities.SettingsPermissions()...) {
+				if user.HasPermission(permission) {
+					actor.snapshot.permissions = append(actor.snapshot.permissions, permission)
+				}
+			}
 			effective := user.SandboxDomainPermissions()
 			for _, permission := range entities.SandboxDomainPermissions() {
+				if permission == entities.PermissionSandboxPolicyDelete || permission == entities.PermissionSandboxPolicyTransfer {
+					continue
+				}
 				if slices.Contains(effective, permission) {
 					actor.snapshot.permissions = append(actor.snapshot.permissions, permission)
 				}
@@ -695,41 +768,29 @@ func extractAPIKeyFromAuthHeader(header string) string {
 	return header
 }
 
-// skipAuthForHMACRequest checks if the request carries a valid HMAC-SHA256 signature.
-// Used to allow trusted 親プロキシ requests to bypass standard authentication on External Session Manager.
-// The signature must cover the canonical message: METHOD\nPATH?QUERY\nTIMESTAMP\nBODY
-func skipAuthForHMACRequest(c echo.Context, hmacSecret string) bool {
-	sig := c.Request().Header.Get("X-Hub-Signature-256")
-	if sig == "" {
-		return false
+func attachParentProxy(c echo.Context, ctx context.Context) error {
+	principal, ok := serviceauth.FromContext(ctx)
+	target, valid := principal.Parent()
+	if !ok || !valid {
+		return echo.ErrForbidden
 	}
-
-	ts := c.Request().Header.Get(hmacutil.TimestampHeader)
-	if ts == "" {
-		return false
+	op := entities.PermissionSessionTerminate
+	if target.Method == http.MethodPost {
+		op = entities.PermissionSessionResume
 	}
-
-	// Validate timestamp to prevent replay attacks
-	if err := hmacutil.ValidateTimestamp(ts); err != nil {
-		return false
+	user := entities.NewParentProxyUser(entities.UserID(target.User), target.Team, op)
+	c.Set("internal_user", user)
+	c.Set("authz_context", buildAuthorizationContext(user))
+	identity := authzscope.Principal{ActorID: target.User, UserID: target.User}
+	if target.Team != "" {
+		identity.UserID = ""
+		identity.TeamIDs = []string{target.Team}
 	}
-
-	// For non-GET/DELETE requests we read the body; for GET/DELETE use empty body
-	var body []byte
-	if c.Request().ContentLength > 0 || (c.Request().Method != http.MethodGet && c.Request().Method != http.MethodDelete) {
-		var err error
-		body, err = io.ReadAll(c.Request().Body)
-		if err != nil {
-			return false
-		}
-		c.Request().Body = io.NopCloser(bytes.NewReader(body))
-	}
-
-	// Build the canonical signing message: METHOD\nPATH?QUERY\nTIMESTAMP\nBODY
-	pathWithQuery := c.Request().URL.RequestURI()
-	msg := hmacutil.BuildMessage(c.Request().Method, pathWithQuery, ts, body)
-
-	return hmacutil.Verify([]byte(hmacSecret), msg, sig)
+	snapshot := &authenticatedIdentity{parent: principal, storage: identity, teamOnly: target.Team != "", permissions: []entities.Permission{op}}
+	scoped := context.WithValue(ctx, authenticatedPrincipalKey{}, AuthenticatedPrincipal{snapshot: snapshot})
+	c.SetRequest(c.Request().WithContext(authzscope.WithPrincipal(scoped, identity)))
+	telemetry.SetAttributes(ctx, telemetry.String("auth.method", "parent_proxy"))
+	return nil
 }
 
 // RequireProfileRead checks the credential's resource permission. The

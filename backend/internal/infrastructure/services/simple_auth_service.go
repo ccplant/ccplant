@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,8 +23,32 @@ import (
 // apiTokenRecord is the in-memory representation of a named API token used
 // for fast authentication lookups and immediate revocation.
 type apiTokenRecord struct {
+	legacyGoogleConnectionPermissions bool
 	legacyGitHubConnectionPermissions bool
+	legacyLocalUserPermissions        bool
+	legacySharePermissions            bool
+	legacySessionPoolPermissions      bool
+	legacyAPITokenPermissions         bool
+	legacyWebhookPermissions          bool
+	legacySlackBotPermissions         bool
+	legacySchedulePermissions         bool
+	legacySessionManagerPermissions   bool
+	legacySessionPermissions          bool
+	legacyAddonPermissions            bool
+	legacyCodexPermissions            bool
+	legacyAntigravityPermissions      bool
+	legacyTeamPermissions             bool
+	legacyMembershipPermissions       bool
+	legacyRunnerPermissions           bool
+	legacyNotificationPermissions     bool
+	legacySessionSecretPermissions    bool
 	legacySandboxDomainPermissions    bool
+	legacySandboxPolicyPermissions    bool
+	legacySlackIdentityPermissions    bool
+	legacyCredentialPermissions       bool
+	legacySettingsSecretPermissions   bool
+	legacySettingsPermissions         bool
+	legacyUserFilePermissions         bool
 	tokenID                           string
 	userID                            entities.UserID
 	scope                             entities.APITokenScope
@@ -48,7 +73,7 @@ type SimpleAuthService struct {
 	apiTokenRepo              repositories.APITokenRepository
 	personalKeyLookup         personalAPIKeyLookup
 	personalKeyOwners         map[string]entities.UserID
-	localUserRepo             repositories.LocalUserRepository
+	localUserRepo             repositories.LocalUserAuthenticator
 	githubProvider            *auth.GitHubAuthProvider
 	githubAuthConfig          *config.GitHubAuthConfig
 	githubCredentialResolver  GitHubConnectionCredentialResolver
@@ -181,7 +206,7 @@ func (s *SimpleAuthService) SetAPITokenRepository(repo repositories.APITokenRepo
 	s.apiTokenRepo = repo
 }
 
-func (s *SimpleAuthService) SetLocalUserRepository(repo repositories.LocalUserRepository) {
+func (s *SimpleAuthService) SetLocalUserRepository(repo repositories.LocalUserAuthenticator) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.localUserRepo = repo
@@ -223,8 +248,32 @@ func (s *SimpleAuthService) ReconcileAPITokens(ctx context.Context) error {
 			teamID:                            t.TeamID(),
 			permissions:                       t.Permissions(),
 			expiresAt:                         t.ExpiresAt(),
+			legacyGoogleConnectionPermissions: t.HasLegacyGoogleConnectionPermissions(),
 			legacyGitHubConnectionPermissions: t.HasLegacyGitHubConnectionPermissions(),
+			legacyLocalUserPermissions:        t.HasLegacyLocalUserPermissions(),
+			legacySharePermissions:            t.HasLegacySharePermissions(),
+			legacySessionPoolPermissions:      t.HasLegacySessionPoolPermissions(),
+			legacyAPITokenPermissions:         t.HasLegacyAPITokenPermissions(),
+			legacyWebhookPermissions:          t.HasLegacyWebhookPermissions(),
+			legacySlackBotPermissions:         t.HasLegacySlackBotPermissions(),
+			legacySchedulePermissions:         t.HasLegacySchedulePermissions(),
+			legacySessionManagerPermissions:   t.HasLegacySessionManagerPermissions(),
+			legacySessionPermissions:          t.HasLegacySessionPermissions(),
+			legacyAddonPermissions:            t.HasLegacyAddonPermissions(),
+			legacyCodexPermissions:            t.HasLegacyCodexPermissions(),
+			legacyAntigravityPermissions:      t.HasLegacyAntigravityPermissions(),
+			legacyTeamPermissions:             t.HasLegacyTeamPermissions(),
+			legacyMembershipPermissions:       t.HasLegacyMembershipPermissions(),
+			legacyRunnerPermissions:           t.HasLegacyRunnerPermissions(),
+			legacyNotificationPermissions:     t.HasLegacyNotificationPermissions(),
+			legacySessionSecretPermissions:    t.HasLegacySessionSecretPermissions(),
 			legacySandboxDomainPermissions:    t.HasLegacySandboxDomainPermissions(),
+			legacySandboxPolicyPermissions:    t.HasLegacySandboxPolicyPermissions(),
+			legacySlackIdentityPermissions:    t.HasLegacySlackIdentityPermissions(),
+			legacyCredentialPermissions:       t.HasLegacyCredentialPermissions(),
+			legacySettingsSecretPermissions:   t.HasLegacySettingsSecretPermissions(),
+			legacySettingsPermissions:         t.HasLegacySettingsPermissions(),
+			legacyUserFilePermissions:         t.HasLegacyUserFilePermissions(),
 		}
 	}
 	s.mu.Lock()
@@ -274,6 +323,7 @@ func (s *SimpleAuthService) SetTeamMembershipResolver(repo repositories.TeamConf
 func (s *SimpleAuthService) resolveTeamMemberships(ctx context.Context, user *entities.User, memberships []entities.GitHubTeamMembership) error {
 	s.mu.RLock()
 	repo := s.teamConfigRepo
+	membershipsSource := s.githubMembershipResolver
 	rules := append([]config.TeamDiscoveryRule(nil), s.teamDiscovery...)
 	s.mu.RUnlock()
 	if repo == nil {
@@ -283,6 +333,28 @@ func (s *SimpleAuthService) resolveTeamMemberships(ctx context.Context, user *en
 	teamIDs, resolved, err := resolver.ResolveForPrincipal(ctx, memberships, string(user.ID()))
 	if err != nil {
 		return err
+	}
+	if direct, ok := membershipsSource.(interface {
+		DirectTeamIDs(context.Context, string) ([]string, error)
+	}); ok {
+		ids, readErr := direct.DirectTeamIDs(ctx, string(user.ID()))
+		if readErr != nil {
+			return readErr
+		}
+		for _, id := range ids {
+			t, findErr := repo.FindByTeamID(ctx, id)
+			if findErr == nil && t != nil && t.TeamID() == id && t.PrincipalID() == id && len(t.OwnerIDs()) > 0 {
+				if !resolved {
+					for _, m := range memberships {
+						teamIDs = append(teamIDs, m.Organization+"/"+m.TeamSlug)
+					}
+				}
+				teamIDs = append(teamIDs, id)
+				resolved = true
+			}
+		}
+		slices.Sort(teamIDs)
+		teamIDs = slices.Compact(teamIDs)
 	}
 	if resolved {
 		user.SetResolvedTeamIDs(teamIDs)
@@ -325,10 +397,56 @@ func (s *SimpleAuthService) ValidateAPIKey(ctx context.Context, apiKey string) (
 
 	// Application sessions can reuse the same API key across team changes.
 	// Resolve ownership from storage on a request-local user.
-	user = user.Clone()
+	return s.resolveApplicationMemberships(ctx, user.Clone())
+}
+
+// ScheduleTeams uses the same expiring provider cache and direct memberships
+// as authentication. A captured list from schedule creation is not authority.
+func (s *SimpleAuthService) ScheduleTeams(ctx context.Context, id string) ([]string, error) {
+	user, err := s.resolveApplicationMemberships(ctx, entities.NewUser(entities.UserID(id), entities.UserTypeRegular, id))
+	if err != nil {
+		return nil, err
+	}
+	if ids, resolved := user.ResolvedTeamIDs(); resolved {
+		return ids, nil
+	}
+	var teams []string
+	if info := user.GitHubInfo(); info != nil {
+		for _, m := range info.Teams() {
+			teams = append(teams, m.Organization+"/"+m.TeamSlug)
+		}
+	}
+	return teams, nil
+}
+func (s *SimpleAuthService) resolveApplicationMemberships(ctx context.Context, user *entities.User) (*entities.User, error) {
 	var memberships []entities.GitHubTeamMembership
-	if githubInfo := user.GitHubInfo(); githubInfo != nil {
-		memberships = githubInfo.Teams()
+	s.mu.RLock()
+	source, provider := s.githubMembershipResolver, s.githubProvider
+	s.mu.RUnlock()
+	if resolver, ok := source.(interface {
+		ApplicationMemberships(context.Context, string) ([]auth.GitHubTeamMembership, bool, error)
+	}); ok {
+		external, builtIn, loadErr := resolver.ApplicationMemberships(ctx, string(user.ID()))
+		if loadErr != nil {
+			external = nil
+			builtIn = false
+		}
+		if builtIn && provider != nil {
+			if teams, found, err := provider.CachedTeamMemberships(ctx, string(user.ID())); err == nil && found {
+				external = append(external, teams...)
+			}
+		}
+		for _, team := range external {
+			memberships = append(memberships, entities.GitHubTeamMembership{ConnectionID: team.ConnectionID, Organization: team.Organization, TeamSlug: team.TeamSlug, TeamName: team.TeamName, Role: team.Role})
+		}
+		if info := user.GitHubInfo(); info != nil {
+			copy := *info
+			user.SetGitHubInfo(&copy, memberships)
+		} else if len(memberships) > 0 {
+			user.SetGitHubInfo(entities.NewGitHubUserInfo(0, string(user.ID()), "", "", "", "", ""), memberships)
+		}
+	} else if info := user.GitHubInfo(); info != nil {
+		memberships = info.Teams()
 	}
 	if err := s.resolveTeamMemberships(ctx, user, memberships); err != nil {
 		return nil, fmt.Errorf("resolve ccplant team memberships: %w", err)
@@ -398,6 +516,10 @@ func (s *SimpleAuthService) validateAPIKey(ctx context.Context, apiKey string) (
 		if err := s.validateStoredPersonalKey(ctx, owner, apiKey); err != nil {
 			return nil, err
 		}
+		// A cached login may carry interactive Memory permissions. Personal keys predate v23.
+		limited := *user
+		limited.SetPermissions(entities.StripLegacyMemoryPermissions(user.Permissions()))
+		return &limited, nil
 	}
 	return user, nil
 }
@@ -434,8 +556,32 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 	rec := &apiTokenRecord{
 		tokenID: token.ID(), userID: token.UserID(), scope: token.Scope(), teamID: token.TeamID(),
 		permissions: token.Permissions(), expiresAt: token.ExpiresAt(),
+		legacyGoogleConnectionPermissions: token.HasLegacyGoogleConnectionPermissions(),
 		legacyGitHubConnectionPermissions: token.HasLegacyGitHubConnectionPermissions(),
+		legacyLocalUserPermissions:        token.HasLegacyLocalUserPermissions(),
+		legacySharePermissions:            token.HasLegacySharePermissions(),
+		legacySessionPoolPermissions:      token.HasLegacySessionPoolPermissions(),
+		legacyAPITokenPermissions:         token.HasLegacyAPITokenPermissions(),
+		legacyWebhookPermissions:          token.HasLegacyWebhookPermissions(),
+		legacySlackBotPermissions:         token.HasLegacySlackBotPermissions(),
+		legacySchedulePermissions:         token.HasLegacySchedulePermissions(),
+		legacySessionManagerPermissions:   token.HasLegacySessionManagerPermissions(),
+		legacySessionPermissions:          token.HasLegacySessionPermissions(),
+		legacyAddonPermissions:            token.HasLegacyAddonPermissions(),
+		legacyCodexPermissions:            token.HasLegacyCodexPermissions(),
+		legacyAntigravityPermissions:      token.HasLegacyAntigravityPermissions(),
+		legacyTeamPermissions:             token.HasLegacyTeamPermissions(),
+		legacyMembershipPermissions:       token.HasLegacyMembershipPermissions(),
+		legacyRunnerPermissions:           token.HasLegacyRunnerPermissions(),
+		legacyNotificationPermissions:     token.HasLegacyNotificationPermissions(),
+		legacySessionSecretPermissions:    token.HasLegacySessionSecretPermissions(),
 		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
+		legacySandboxPolicyPermissions:    token.HasLegacySandboxPolicyPermissions(),
+		legacySlackIdentityPermissions:    token.HasLegacySlackIdentityPermissions(),
+		legacyCredentialPermissions:       token.HasLegacyCredentialPermissions(),
+		legacySettingsSecretPermissions:   token.HasLegacySettingsSecretPermissions(),
+		legacySettingsPermissions:         token.HasLegacySettingsPermissions(),
+		legacyUserFilePermissions:         token.HasLegacyUserFilePermissions(),
 	}
 	user, err := s.authenticateNamedAPIKey(ctx, secret, rec, localUsers)
 	if err != nil {
@@ -448,7 +594,7 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 	return user, nil
 }
 
-func (s *SimpleAuthService) copyAPITokenLocked(secret string) (*apiTokenRecord, repositories.LocalUserRepository, error) {
+func (s *SimpleAuthService) copyAPITokenLocked(secret string) (*apiTokenRecord, repositories.LocalUserAuthenticator, error) {
 	rec, ok := s.apiTokens[secret]
 	if !ok {
 		return nil, nil, errors.New("invalid API key")
@@ -462,7 +608,7 @@ func (s *SimpleAuthService) copyAPITokenLocked(secret string) (*apiTokenRecord, 
 	return &copyRec, s.localUserRepo, nil
 }
 
-func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers repositories.LocalUserRepository, now time.Time) (*entities.User, error) {
+func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers repositories.LocalUserAuthenticator, now time.Time) (*entities.User, error) {
 	if rec.expiresAt != nil && !now.Before(*rec.expiresAt) {
 		return nil, errors.New("API key expired")
 	}
@@ -472,14 +618,88 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 		return user, nil
 	}
 	if localUsers != nil {
-		localUser, err := localUsers.GetByID(ctx, rec.userID)
+		localUser, err := localUsers.LookupForAuthentication(ctx, rec.userID)
 		if err == nil {
 			user := localUser.ToUser(rec.permissions)
+			if rec.legacyGoogleConnectionPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacyGoogleConnectionPermissions(user.Permissions(), true))
+			}
 			if rec.legacyGitHubConnectionPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacyGitHubConnectionPermissions(user.Permissions(), true))
 			}
+			if rec.legacyLocalUserPermissions && user.IsAdmin() {
+				user.SetPermissions(append(user.Permissions(), entities.LegacyLocalUserAdminPermissions()...))
+			}
+			if rec.legacySharePermissions && user.IsAdmin() {
+				user.SetPermissions(append(user.Permissions(), entities.SharePermissions()...))
+			}
+			if rec.legacySessionPermissions && user.IsAdmin() {
+				user.SetPermissions(append(user.Permissions(), entities.SessionPermissions()...))
+			}
+			if rec.legacyWebhookPermissions && user.IsAdmin() {
+				user.AddPermission(entities.PermissionWebhookTeamCreate)
+				user.AddPermission(entities.PermissionWebhookTransfer)
+			}
+			if rec.legacySlackBotPermissions && user.IsAdmin() {
+				user.AddPermission(entities.PermissionSlackBotTransfer)
+			}
+			if rec.legacySchedulePermissions && user.IsAdmin() && !slices.Contains(user.Permissions(), entities.PermissionScheduleTeamCreate) {
+				user.SetPermissions(append(user.Permissions(), entities.PermissionScheduleTeamCreate))
+			}
+			if rec.legacySessionManagerPermissions && user.IsAdmin() {
+				user.SetPermissions(append(user.Permissions(), entities.SessionManagerPermissions()...))
+			}
+			if rec.legacyAddonPermissions && user.IsAdmin() {
+				user.SetPermissions(append(user.Permissions(), entities.AddonPermissions()...))
+			}
+			if rec.legacyCodexPermissions && user.IsAdmin() {
+				user.SetPermissions(append(user.Permissions(), entities.CodexPermissions()...))
+			}
+			if rec.legacyAntigravityPermissions && user.IsAdmin() {
+				user.SetPermissions(append(user.Permissions(), entities.AntigravityPermissions()...))
+			}
+			if rec.legacySessionPoolPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacySessionPoolPermissions(user.Permissions(), true))
+			}
+			if rec.legacyAPITokenPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacyAPITokenPermissions(user.Permissions(), true))
+			}
+			if rec.legacyTeamPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacyTeamPermissions(user.Permissions(), true))
+			}
+			if rec.legacyMembershipPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacyMembershipPermissions(user.Permissions(), true))
+			}
+			if rec.legacyNotificationPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacyNotificationPermissions(user.Permissions(), true))
+			}
+			if rec.legacyRunnerPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacyRunnerPermissions(user.Permissions(), true))
+			}
+			if rec.legacySessionSecretPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacySessionSecretPermissions(user.Permissions(), true))
+				user.SetPermissions(entities.InheritLegacyOneTimeSecretPermissions(user.Permissions()))
+			}
 			if rec.legacySandboxDomainPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacySandboxDomainPermissions(user.Permissions(), true))
+			}
+			if rec.legacySandboxPolicyPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacySandboxPolicyPermissions(user.Permissions(), true))
+			}
+			if rec.legacySlackIdentityPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacySlackIdentityPermissions(user.Permissions(), true))
+			}
+			if rec.legacyCredentialPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacyCredentialPermissions(user.Permissions(), true))
+			}
+			if rec.legacySettingsSecretPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacySettingsSecretPermissions(user.Permissions(), true))
+			}
+			if rec.legacySettingsPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacySettingsPermissions(user.Permissions(), true))
+			}
+			if rec.legacyUserFilePermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacyUserFilePermissions(user.Permissions(), true))
 			}
 			user.MarkNamedAPIToken()
 			if !user.IsActive() {
@@ -515,8 +735,32 @@ func (s *SimpleAuthService) LoadAPIToken(ctx context.Context, token *entities.AP
 		teamID:                            token.TeamID(),
 		permissions:                       token.Permissions(),
 		expiresAt:                         token.ExpiresAt(),
+		legacyGoogleConnectionPermissions: token.HasLegacyGoogleConnectionPermissions(),
 		legacyGitHubConnectionPermissions: token.HasLegacyGitHubConnectionPermissions(),
+		legacyLocalUserPermissions:        token.HasLegacyLocalUserPermissions(),
+		legacySharePermissions:            token.HasLegacySharePermissions(),
+		legacySessionPoolPermissions:      token.HasLegacySessionPoolPermissions(),
+		legacyAPITokenPermissions:         token.HasLegacyAPITokenPermissions(),
+		legacyWebhookPermissions:          token.HasLegacyWebhookPermissions(),
+		legacySlackBotPermissions:         token.HasLegacySlackBotPermissions(),
+		legacySchedulePermissions:         token.HasLegacySchedulePermissions(),
+		legacySessionManagerPermissions:   token.HasLegacySessionManagerPermissions(),
+		legacySessionPermissions:          token.HasLegacySessionPermissions(),
+		legacyAddonPermissions:            token.HasLegacyAddonPermissions(),
+		legacyCodexPermissions:            token.HasLegacyCodexPermissions(),
+		legacyAntigravityPermissions:      token.HasLegacyAntigravityPermissions(),
+		legacyTeamPermissions:             token.HasLegacyTeamPermissions(),
+		legacyMembershipPermissions:       token.HasLegacyMembershipPermissions(),
+		legacyRunnerPermissions:           token.HasLegacyRunnerPermissions(),
+		legacyNotificationPermissions:     token.HasLegacyNotificationPermissions(),
+		legacySessionSecretPermissions:    token.HasLegacySessionSecretPermissions(),
 		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
+		legacySandboxPolicyPermissions:    token.HasLegacySandboxPolicyPermissions(),
+		legacySlackIdentityPermissions:    token.HasLegacySlackIdentityPermissions(),
+		legacyCredentialPermissions:       token.HasLegacyCredentialPermissions(),
+		legacySettingsSecretPermissions:   token.HasLegacySettingsSecretPermissions(),
+		legacySettingsPermissions:         token.HasLegacySettingsPermissions(),
+		legacyUserFilePermissions:         token.HasLegacyUserFilePermissions(),
 	}
 	// The named-token store is now authoritative for this secret. Shadow it
 	// so any identical legacy apiKeys entry (loaded before or after this) is
@@ -557,6 +801,12 @@ func (s *SimpleAuthService) ValidatePermission(ctx context.Context, user *entiti
 		return errors.New("user cannot be nil")
 	}
 
+	if slices.Contains(entities.NotificationPermissions(), permission) || slices.Contains(entities.SessionPoolPermissions(), permission) {
+		if user.HasPermission(permission) {
+			return nil
+		}
+		return errors.New("session pool permission required")
+	}
 	// Check if user has the permission
 	for _, userPerm := range user.Permissions() {
 		if userPerm == permission {
@@ -825,7 +1075,8 @@ func (s *SimpleAuthService) authenticateWithToken(ctx context.Context, token str
 			s.mu.RUnlock()
 
 			if exists {
-				// Update existing user with latest GitHub info, teams, and role
+				// Avoid mutating another request or extending its cached membership.
+				existingUser = existingUser.Clone()
 				existingUser.SetGitHubInfo(githubInfo, teams)
 				if userContext.Role != "" {
 					if err := existingUser.SetRoles([]entities.Role{entities.Role(userContext.Role)}); err != nil {
@@ -936,6 +1187,7 @@ func (s *SimpleAuthService) CreateServiceAccountForTeam(ctx context.Context, tea
 	}
 
 	// Create User entity
+	permissions = append(permissions, entities.DefaultInteractiveResourcePermissions()...)
 	user := entities.NewServiceAccountUser(userID, teamID, permissions)
 
 	// Create ServiceAccount entity

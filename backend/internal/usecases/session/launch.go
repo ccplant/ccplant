@@ -3,16 +3,19 @@ package session
 import (
 	"context"
 	"fmt"
-	"github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
-	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
-	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
-	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
-	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
-	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 	"log"
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
+	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
+	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 )
 
 // LaunchRequest contains all parameters needed to create a session from any external
@@ -338,6 +341,11 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 		Storages:                 append([]entities.ResolvedStorageAttachment(nil), req.Storages...),
 	}
 
+	// Preserve the caller's denial when a worker later claims this request.
+	if _, authenticated := auth.AuthenticatedPrincipalFromContext(ctx); authenticated {
+		_, allowed := auth.AuthorizeUserFileUse(ctx, sessionID, runReq)
+		runReq.OmitUserFiles = !allowed
+	}
 	session, err := uc.sessionManager.CreateSession(ctx, sessionID, runReq, req.WebhookPayload)
 	if err != nil {
 		return LaunchResult{}, err
@@ -360,7 +368,7 @@ func ResolvePersonalTeamProfileCredentialSource(
 	if repo == nil {
 		return "", fmt.Errorf("personal team profile credential preference unavailable")
 	}
-	settings, err := repo.FindByName(ctx, userID)
+	settings, err := repo.FindByName(settingsaccess.Launch(ctx, userID), userID)
 	if err != nil {
 		return "", err
 	}
@@ -448,11 +456,11 @@ func (uc *LaunchUseCase) enabledTeamProfiles(ctx context.Context, req LaunchRequ
 	if uc.settingsRepo == nil || len(req.Teams) == 0 {
 		return nil, nil
 	}
-	exists, err := uc.settingsRepo.Exists(ctx, req.UserID)
+	exists, err := uc.settingsRepo.Exists(settingsaccess.Launch(ctx, req.UserID), req.UserID)
 	if err != nil || !exists {
 		return nil, err
 	}
-	settings, err := uc.settingsRepo.FindByName(ctx, req.UserID)
+	settings, err := uc.settingsRepo.FindByName(settingsaccess.Launch(ctx, req.UserID), req.UserID)
 	if err != nil {
 		return nil, err
 	}

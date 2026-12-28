@@ -1,14 +1,20 @@
 package app
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/auditlog"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/services"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -22,7 +28,7 @@ func TestAuditAPIRequestsRecordsErrorAndTrustedClientIP(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := auditlog.NewStore(kvstore.NewKubernetesStore(fake.NewClientset()), "audit")
 			e := echo.New()
-			e.Pre(auditAPIRequests(store, auditIPExtractor("10.20.0.0/24")))
+			e.Pre(store.APIRequests(auditIPExtractor("10.20.0.0/24")))
 			e.GET("/objects/:id", func(echo.Context) error { return echo.ErrForbidden })
 			req := httptest.NewRequest(http.MethodGet, "/objects/private-id?token=sensitive", nil)
 			req.RemoteAddr = tc.peer
@@ -30,8 +36,8 @@ func TestAuditAPIRequestsRecordsErrorAndTrustedClientIP(t *testing.T) {
 			rec := httptest.NewRecorder()
 			e.ServeHTTP(rec, req)
 			require.Equal(t, http.StatusForbidden, rec.Code)
-			event, err := store.Get(t.Context(), rec.Header().Get("X-Audit-Event-ID"))
-			require.NoError(t, err)
+			var event auditlog.Event
+			readAudit(t, store, "/"+rec.Header().Get("X-Audit-Event-ID"), &event)
 			require.Equal(t, &auditlog.APIRequest{
 				Method: http.MethodGet, Status: http.StatusForbidden, Route: "/objects/:id", IP: tc.wantIP,
 			}, event.API)
@@ -64,14 +70,15 @@ func TestAuditAPIRequestsSkipsOnlyEmptyInternalPolls(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := auditlog.NewStore(kvstore.NewKubernetesStore(fake.NewClientset()), "audit")
 			e := echo.New()
-			e.Pre(auditAPIRequests(store, echo.ExtractIPDirect()))
+			e.Pre(store.APIRequests(echo.ExtractIPDirect()))
 			e.Add(tc.method, tc.route, func(c echo.Context) error { return c.NoContent(tc.status) })
 
 			rec := httptest.NewRecorder()
 			e.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
 			require.Equal(t, tc.status, rec.Code)
-			events, _, err := store.ListPage(t.Context(), "", 25)
-			require.NoError(t, err)
+			var result struct{ Events []auditlog.Event }
+			readAudit(t, store, "", &result)
+			events := result.Events
 			id := rec.Header().Get("X-Audit-Event-ID")
 			if tc.skip {
 				require.Empty(t, id)
@@ -86,4 +93,25 @@ func TestAuditAPIRequestsSkipsOnlyEmptyInternalPolls(t *testing.T) {
 			require.Equal(t, tc.route, events[0].API.Route)
 		})
 	}
+}
+
+type auditAuth struct{ services.AuthService }
+
+func (auditAuth) ValidateAPIKey(context.Context, string) (*entities.User, error) {
+	u := entities.NewUser("fixture", entities.UserTypeRegular, "fixture")
+	u.SetPermissions([]entities.Permission{entities.PermissionAdmin})
+	return u, nil
+}
+func readAudit(t *testing.T, s *auditlog.Store, path string, out any) {
+	t.Helper()
+	e := echo.New()
+	e.Use(auth.AuthMiddleware(&config.Config{}, auditAuth{}))
+	s.Register(e, nil, nil)
+	req := httptest.NewRequest("GET", "/admin/audit-events"+path, nil)
+	req.Header.Set("X-API-Key", "fixture")
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	require.Equal(t, 200, rec.Code)
+	require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), out))
 }

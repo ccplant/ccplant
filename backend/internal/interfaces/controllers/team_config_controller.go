@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"context"
 	"net/http"
 	"sort"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 type TeamConfigController struct {
@@ -46,9 +48,9 @@ func NewTeamConfigController(repo repositories.TeamConfigRepository) *TeamConfig
 }
 
 func (c *TeamConfigController) List(ctx echo.Context) error {
-	authz := auth.GetAuthorizationContext(ctx)
-	if authz == nil {
-		return echo.NewHTTPError(http.StatusForbidden, "team access denied")
+	grant, ok := auth.IssueTeamGrant(ctx.Request().Context(), entities.PermissionTeamList, "")
+	if !ok {
+		return teamDenied()
 	}
 	teams, err := c.repo.List(ctx.Request().Context())
 	if err != nil {
@@ -56,7 +58,7 @@ func (c *TeamConfigController) List(ctx echo.Context) error {
 	}
 	responses := make([]TeamConfigResponse, 0, len(teams))
 	for _, team := range teams {
-		if canAccessTeamConfig(authz, team) {
+		if grant.Allows(ctx.Request().Context(), entities.PermissionTeamList, team) {
 			responses = append(responses, teamConfigResponse(team))
 		}
 	}
@@ -65,10 +67,12 @@ func (c *TeamConfigController) List(ctx echo.Context) error {
 }
 
 func (c *TeamConfigController) Create(ctx echo.Context) error {
-	authz := auth.GetAuthorizationContext(ctx)
-	if authz == nil || authz.User == nil {
-		return echo.NewHTTPError(http.StatusForbidden, "authentication required")
+	grant, ok := auth.IssueTeamGrant(ctx.Request().Context(), entities.PermissionTeamCreate, "")
+	if !ok {
+		return teamDenied()
 	}
+	actor, _ := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context())
+	identity := actor.StorageIdentity()
 	var request createTeamConfigRequest
 	if err := ctx.Bind(&request); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request body")
@@ -87,13 +91,13 @@ func (c *TeamConfigController) Create(ctx echo.Context) error {
 			return echo.NewHTTPError(http.StatusConflict, "team name already exists")
 		}
 		for _, ownerID := range existing.OwnerIDs() {
-			if ownerID == string(authz.User.ID()) {
+			if ownerID == identity.ActorID {
 				owned++
 				break
 			}
 		}
 	}
-	if owned >= 20 && !authz.User.IsAdmin() {
+	if owned >= 20 && !identity.Admin {
 		return echo.NewHTTPError(http.StatusTooManyRequests, "team creation limit reached")
 	}
 	var teamID string
@@ -117,38 +121,25 @@ func (c *TeamConfigController) Create(ctx echo.Context) error {
 	team := entities.NewTeamConfig(teamID, nil, nil)
 	team.SetPrincipalID(teamID)
 	team.SetName(name)
-	team.SetOwnerIDs([]string{string(authz.User.ID())})
-	saveCtx := ctx.Request().Context()
-	if principal, ok := authzscope.FromContext(saveCtx); ok {
-		// The new team cannot be in the request's memberships until it is saved.
-		principal.TeamIDs = append([]string{teamID}, principal.TeamIDs...)
-		saveCtx = authzscope.WithPrincipal(saveCtx, principal)
-	}
-	if err := c.repo.Save(saveCtx, team); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to create team").SetInternal(err)
+	team.SetOwnerIDs([]string{identity.ActorID})
+	if err := c.commit(ctx.Request().Context(), grant, entities.PermissionTeamCreate, team); err != nil {
+		return err
 	}
 	return ctx.JSON(http.StatusCreated, teamConfigResponse(team))
 }
 
 func (c *TeamConfigController) Get(ctx echo.Context) error {
-	teamID := ctx.Param("team")
-	team, err := c.repo.FindByTeamID(ctx.Request().Context(), teamID)
+	_, team, err := c.loadGrantedTeam(ctx.Request().Context(), entities.PermissionTeamRead, ctx.Param("team"))
 	if err != nil {
-		return echo.NewHTTPError(http.StatusNotFound, "team config not found")
-	}
-	if !canAccessTeamConfig(auth.GetAuthorizationContext(ctx), team) {
-		return echo.NewHTTPError(http.StatusForbidden, "team access denied")
+		return err
 	}
 	return ctx.JSON(http.StatusOK, teamConfigResponse(team))
 }
 
 func (c *TeamConfigController) Rename(ctx echo.Context) error {
-	team, err := c.repo.FindByTeamID(ctx.Request().Context(), ctx.Param("team"))
+	grant, team, err := c.loadGrantedTeam(ctx.Request().Context(), entities.PermissionTeamRename, ctx.Param("team"))
 	if err != nil {
-		return echo.NewHTTPError(http.StatusNotFound, "team config not found")
-	}
-	if !canManageTeam(auth.GetAuthorizationContext(ctx), team) {
-		return echo.NewHTTPError(http.StatusForbidden, "team access denied")
+		return err
 	}
 	var request renameTeamRequest
 	if err := ctx.Bind(&request); err != nil {
@@ -159,44 +150,42 @@ func (c *TeamConfigController) Rename(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "name is required")
 	}
 	team.SetName(name)
-	if err := c.repo.Save(ctx.Request().Context(), team); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to rename team").SetInternal(err)
+	if err := c.commit(ctx.Request().Context(), grant, entities.PermissionTeamRename, team); err != nil {
+		return err
 	}
 	return ctx.JSON(http.StatusOK, teamConfigResponse(team))
 }
 
 func (c *TeamConfigController) Delete(ctx echo.Context) error {
-	teamID := ctx.Param("team")
-	team, err := c.repo.FindByTeamID(ctx.Request().Context(), teamID)
+	grant, team, err := c.loadGrantedTeam(ctx.Request().Context(), entities.PermissionTeamDelete, ctx.Param("team"))
 	if err != nil {
-		return echo.NewHTTPError(http.StatusNotFound, "team config not found")
+		return err
 	}
-	if !canManageTeam(auth.GetAuthorizationContext(ctx), team) {
-		return echo.NewHTTPError(http.StatusForbidden, "team access denied")
-	}
-	if err := c.repo.Delete(ctx.Request().Context(), teamID); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to delete team").SetInternal(err)
+	if err := c.commit(ctx.Request().Context(), grant, entities.PermissionTeamDelete, team); err != nil {
+		return err
 	}
 	if c.membershipRepo != nil {
-		_ = c.membershipRepo.Delete(ctx.Request().Context(), team.PrincipalID())
+		mutation, ok := grant.Mutation(ctx.Request().Context(), entities.PermissionTeamDelete, team)
+		if !ok {
+			return teamDenied()
+		}
+		if err := c.membershipRepo.Delete(ctx.Request().Context(), team, mutation); err != nil {
+			return echo.ErrServiceUnavailable
+		}
 	}
 	return ctx.NoContent(http.StatusNoContent)
 }
 
 func (c *TeamConfigController) Update(ctx echo.Context) error {
 	teamID := ctx.Param("team")
+	grant, team, err := c.loadGrantedTeam(ctx.Request().Context(), entities.PermissionTeamBind, teamID)
+	if err != nil {
+		return err
+	}
 	var request updateTeamConfigRequest
 	if err := ctx.Bind(&request); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request body")
 	}
-	team, err := c.repo.FindByTeamID(ctx.Request().Context(), teamID)
-	if err != nil {
-		return echo.NewHTTPError(http.StatusNotFound, "team config not found")
-	}
-	if !canManageTeam(auth.GetAuthorizationContext(ctx), team) {
-		return echo.NewHTTPError(http.StatusForbidden, "team access denied")
-	}
-
 	bindings := make([]entities.ExternalTeamBinding, 0, len(team.ExternalTeams())+len(request.GitHubTeams))
 	for _, binding := range team.ExternalTeams() {
 		if binding.ManagedBy == "discovery" {
@@ -213,7 +202,7 @@ func (c *TeamConfigController) Update(ctx echo.Context) error {
 			return echo.NewHTTPError(http.StatusBadRequest, "github team must use org/slug format")
 		}
 		binding := entities.ExternalTeamBinding{Organization: parts[0], TeamSlug: parts[1], ManagedBy: "api"}
-		if !canBindExternalGitHubTeam(auth.GetAuthorizationContext(ctx), binding) {
+		if !grant.CanBind(ctx.Request().Context(), teamID, binding) {
 			return echo.NewHTTPError(http.StatusForbidden, "GitHub team membership required")
 		}
 		key := bindingKey(binding)
@@ -239,56 +228,57 @@ func (c *TeamConfigController) Update(ctx echo.Context) error {
 	}
 	sort.Slice(bindings, func(i, j int) bool { return bindingKey(bindings[i]) < bindingKey(bindings[j]) })
 	team.SetExternalTeams(bindings)
-	if err := c.repo.Save(ctx.Request().Context(), team); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to save team config").SetInternal(err)
+	if err := c.commit(ctx.Request().Context(), grant, entities.PermissionTeamBind, team); err != nil {
+		return err
 	}
 	return ctx.JSON(http.StatusOK, teamConfigResponse(team))
 }
 
-func canBindExternalGitHubTeam(authz *auth.AuthorizationContext, binding entities.ExternalTeamBinding) bool {
-	if authz == nil || authz.User == nil {
-		return false
+// loadGrantedTeam checks the operation before lookup and the persisted scope
+// before any handler can use the result, even for aliased storage keys.
+func (c *TeamConfigController) loadGrantedTeam(ctx context.Context, op entities.Permission, id string) (auth.TeamGrant, *entities.TeamConfig, error) {
+	g, ok := auth.IssueTeamGrant(ctx, op, id)
+	if !ok {
+		return auth.TeamGrant{}, nil, teamDenied()
 	}
-	if authz.TeamScope.IsAdmin {
-		return true
+	t, err := c.repo.FindByTeamID(ctx, id)
+	if err != nil {
+		return auth.TeamGrant{}, nil, echo.NewHTTPError(http.StatusNotFound, "team config not found")
 	}
-	githubInfo := authz.User.GitHubInfo()
-	if githubInfo == nil {
-		return false
+	if !g.Allows(ctx, op, t) {
+		return auth.TeamGrant{}, nil, teamDenied()
 	}
-	for _, team := range githubInfo.Teams() {
-		if strings.EqualFold(team.Organization, binding.Organization) && strings.EqualFold(team.TeamSlug, binding.TeamSlug) {
-			return true
-		}
-	}
-	return false
+	return g, t, nil
 }
 
-func canManageTeam(authz *auth.AuthorizationContext, team *entities.TeamConfig) bool {
-	if len(team.OwnerIDs()) == 0 {
-		return canAccessTeamConfig(authz, team)
-	}
-	return authz != nil && (authz.TeamScope.IsAdmin ||
-		(authz.User != nil && team.IsOwner(string(authz.User.ID()))))
+func teamDenied() error { return echo.NewHTTPError(http.StatusForbidden, "team access denied") }
+
+type teamCommitter interface {
+	CommitTeam(context.Context, auth.TeamMutation, *entities.TeamConfig) error
 }
 
-func canAccessTeamConfig(authz *auth.AuthorizationContext, team *entities.TeamConfig) bool {
-	if authz == nil {
-		return false
+func (c *TeamConfigController) commit(ctx context.Context, g auth.TeamGrant, op entities.Permission, t *entities.TeamConfig) error {
+	mutation, ok := g.Mutation(ctx, op, t)
+	if !ok {
+		return teamDenied()
 	}
-	principalID := strings.TrimSpace(team.PrincipalID())
-	if authz.TeamScope.IsAdmin || authz.CanAccessTeam(team.TeamID()) || (principalID != "" && authz.CanAccessTeam(principalID)) ||
-		(authz.User != nil && team.IsOwner(string(authz.User.ID()))) {
-		return true
+	repo, ok := c.repo.(teamCommitter)
+	if !ok {
+		return echo.NewHTTPError(http.StatusInternalServerError, "team mutations unavailable")
 	}
-	for _, binding := range team.ExternalTeams() {
-		for _, memberTeam := range authz.TeamScope.Teams {
-			if strings.EqualFold(strings.TrimSpace(memberTeam), binding.GitHubTeam()) {
-				return true
-			}
+	if op == entities.PermissionTeamCreate {
+		actor, _ := auth.AuthenticatedPrincipalFromContext(ctx)
+		p := actor.StorageIdentity()
+		p.TeamIDs = append(p.TeamIDs, t.TeamID())
+		ctx = authzscope.WithPrincipal(ctx, p)
+	}
+	if err := repo.CommitTeam(ctx, mutation, t); err != nil {
+		if apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) || apierrors.IsNotFound(err) {
+			return echo.NewHTTPError(http.StatusConflict, "team changed")
 		}
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to commit team").SetInternal(err)
 	}
-	return false
+	return nil
 }
 
 func bindingKey(binding entities.ExternalTeamBinding) string {

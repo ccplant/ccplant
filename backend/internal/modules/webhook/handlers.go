@@ -13,6 +13,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/ratelimit"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 // Handlers is an adapter that combines webhook controllers and implements app.CustomHandler interface
@@ -52,7 +53,6 @@ func (h *Handlers) WithGitHubApplicationUserResolver(resolver GitHubApplicationU
 func (h *Handlers) WithSettingsRepository(repo repositories.SettingsRepository) *Handlers {
 	h.githubController.sessionService.WithSettingsRepository(repo)
 	h.customController.sessionService.WithSettingsRepository(repo)
-	h.customController.launcher.WithSettingsRepository(repo)
 	return h
 }
 
@@ -104,24 +104,6 @@ func (h *Handlers) TriggerWebhook(ctx echo.Context) error {
 
 func (h *Handlers) triggerWebhook(ctx echo.Context, id string) error {
 
-	// Fetch webhook
-	webhook, err := h.controller.Repo().Get(ctx.Request().Context(), id)
-	if err != nil {
-		if _, ok := err.(entities.ErrWebhookNotFound); ok {
-			return echo.NewHTTPError(http.StatusNotFound, "Webhook not found")
-		}
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to get webhook")
-	}
-
-	// Authorization check
-	if !h.controller.UserCanAccessWebhook(ctx, webhook) {
-		return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to trigger this webhook")
-	}
-
-	if webhook.Status() != entities.WebhookStatusActive {
-		return echo.NewHTTPError(http.StatusConflict, "Webhook is paused")
-	}
-
 	// Parse request body
 	var req TriggerWebhookRequest
 	if err := ctx.Bind(&req); err != nil {
@@ -130,6 +112,40 @@ func (h *Handlers) triggerWebhook(ctx echo.Context, id string) error {
 
 	if req.Payload == nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "payload is required")
+	}
+
+	rctx := ctx.Request().Context()
+	perm := entities.PermissionWebhookExecute
+	if req.DryRun {
+		perm = entities.PermissionWebhookTest
+	}
+	if _, ok := auth.WebhookActor(rctx, perm); !ok {
+		return echo.NewHTTPError(http.StatusForbidden, "Webhook access denied")
+	}
+	webhook, err := h.controller.Repo().Get(ctx.Request().Context(), id)
+	if err != nil {
+		if _, ok := err.(entities.ErrWebhookNotFound); ok {
+			return echo.NewHTTPError(http.StatusNotFound, "Webhook not found")
+		}
+		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to get webhook")
+	}
+
+	if req.DryRun {
+		g, ok := auth.IssueWebhook[auth.WebhookTest](rctx, id, webhook)
+		if !ok {
+			return echo.NewHTTPError(http.StatusForbidden, "Webhook access denied")
+		}
+		rctx = g.Bind(rctx)
+	} else {
+		g, ok := auth.IssueWebhook[auth.WebhookExecute](rctx, id, webhook)
+		if !ok {
+			return echo.NewHTTPError(http.StatusForbidden, "Webhook access denied")
+		}
+		rctx = g.Bind(rctx)
+	}
+	ctx.SetRequest(ctx.Request().WithContext(rctx))
+	if webhook.Status() != entities.WebhookStatusActive {
+		return echo.NewHTTPError(http.StatusConflict, "Webhook is paused")
 	}
 
 	// Delegate to type-specific logic
@@ -153,6 +169,9 @@ func (h *Handlers) triggerGitHubWebhook(ctx echo.Context, webhook *entities.Webh
 	var payload GitHubPayload
 	_ = json.Unmarshal(payloadBytes, &payload)
 	payload.Raw = req.Payload
+	if !allowedGitHub(webhook, req.Event, &payload) {
+		return echo.NewHTTPError(http.StatusForbidden, "Event outside webhook scope")
+	}
 
 	// Match triggers (no signature verification)
 	matchResult := h.githubController.MatchTriggersForTest(webhook.Triggers(), req.Event, &payload)
@@ -171,7 +190,13 @@ func (h *Handlers) triggerGitHubWebhook(ctx echo.Context, webhook *entities.Webh
 		Name: matchResult.Name(),
 	}
 
-	// Build tags
+	// Manual payloads cannot select an arbitrary repository on an unfiltered hook.
+	if !req.DryRun && (webhook.GitHub() == nil || len(webhook.GitHub().AllowedRepositories()) == 0) {
+		cond := matchResult.Conditions().GitHub()
+		if cond == nil || len(cond.Repositories()) == 0 {
+			return echo.ErrForbidden
+		}
+	}
 	tags := h.githubController.BuildGitHubTagsForTest(webhook, matchResult, req.Event, &payload)
 	defaultMessage := h.githubController.BuildDefaultInitialMessageForTest(req.Event, &payload)
 

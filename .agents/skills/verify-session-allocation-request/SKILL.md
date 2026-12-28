@@ -56,7 +56,7 @@ inside a selected manager, cleanup of a crashed allocator, or unbounded sizes.
 ## Keeping the model synchronized
 
 Last synchronized against implementation commit
-`d86854c257ceb63093cd1cce84f57ced9b9d116e`.
+`c5ae7fd371ccf8e3ba990ad71781c2bfa7e9cf25`.
 
 When covered code changes, compare the pending-only claim selector, status
 recheck, Kubernetes resource-version update, completion source/target guards,
@@ -71,3 +71,5 @@ allow `claimNextSessionAllocation` to select `allocating` requests again, run
 `TestSessionAllocationCannotBeClaimedTwice`, and confirm it fails. Restore the
 pending-only selector and rerun the full verification command until TLC and Go
 both pass.
+
+The complementary model in `verification/session_allocation_grants` checks request, assignment and generation changes between authorization and commit. Run its verify.sh when these checks change.

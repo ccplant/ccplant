@@ -8,6 +8,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 )
 
@@ -82,22 +83,23 @@ func (c *ManagedFilesController) Save(cctx echo.Context) error {
 			return cctx.JSON(http.StatusBadRequest, map[string]string{"error": "invalid managed-file path or snapshot size"})
 		}
 	}
-	owner := session.UserID()
-	if validator, ok := c.manager.(interface {
-		ManagedFileSyncOwner(context.Context, string, string) (string, error)
-	}); ok {
-		resolved, err := validator.ManagedFileSyncOwner(cctx.Request().Context(), sessionID, cctx.Request().Header.Get("X-Credential-Sync-ID"))
-		if err != nil {
-			return cctx.NoContent(http.StatusConflict)
-		}
-		owner = resolved
+	bound, owner, ok := auth.CredentialSessionContext(cctx.Request().Context(), c.manager, sessionID, token, cctx.Request().Header.Get("X-Credential-Sync-ID"))
+	if !ok {
+		return cctx.NoContent(http.StatusConflict)
+	}
+	if cctx.Request().Header.Get("X-Credential-Sync-ID") == "" {
+		req.Expected = nil
+	}
+	bound, ok = auth.BindManagedFiles(bound, owner, req.Files, req.Expected)
+	if !ok {
+		return cctx.NoContent(http.StatusForbidden)
 	}
 	if cctx.Request().Header.Get("X-Credential-Sync-ID") != "" {
 		if c.proxy != nil {
 			if req.Expected == nil {
 				return cctx.NoContent(http.StatusConflict)
 			}
-			if err := c.proxy.SaveManagedFiles(cctx.Request().Context(), sessionID, owner, cctx.Request().Header.Get("X-Credential-Sync-ID"), req.Files, req.Expected); errors.Is(err, ErrManagedFileConflict) {
+			if err := c.proxy.SaveManagedFiles(bound, sessionID, owner, cctx.Request().Header.Get("X-Credential-Sync-ID"), req.Files, req.Expected); errors.Is(err, ErrManagedFileConflict) {
 				return cctx.NoContent(http.StatusConflict)
 			} else if err != nil {
 				return cctx.JSON(http.StatusServiceUnavailable, map[string]string{"error": "managed-file persistence unavailable"})
@@ -110,18 +112,18 @@ func (c *ManagedFilesController) Save(cctx echo.Context) error {
 		if !ok || req.Expected == nil {
 			return cctx.NoContent(http.StatusConflict)
 		}
-		if err := conditional.SaveFilesIfUnchanged(cctx.Request().Context(), owner, req.Files, req.Expected); err != nil {
+		if err := conditional.SaveFilesIfUnchanged(bound, owner, req.Files, req.Expected); err != nil {
 			return cctx.NoContent(http.StatusConflict)
 		}
 		return cctx.NoContent(http.StatusNoContent)
 	}
 	if c.proxy != nil {
-		if err := c.proxy.SaveManagedFiles(cctx.Request().Context(), sessionID, owner, "", req.Files, nil); err != nil {
+		if err := c.proxy.SaveManagedFiles(bound, sessionID, owner, "", req.Files, nil); err != nil {
 			return cctx.JSON(http.StatusServiceUnavailable, map[string]string{"error": "managed-file persistence unavailable"})
 		}
 		return cctx.NoContent(http.StatusNoContent)
 	}
-	if err := c.store.SaveFiles(cctx.Request().Context(), owner, req.Files); err != nil {
+	if err := c.store.SaveFiles(bound, owner, req.Files); err != nil {
 		return cctx.JSON(http.StatusServiceUnavailable, map[string]string{"error": "managed-file persistence unavailable"})
 	}
 	return cctx.NoContent(http.StatusNoContent)

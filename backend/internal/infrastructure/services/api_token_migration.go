@@ -177,12 +177,49 @@ func migrateTeamServiceAccounts(
 	return count, nil
 }
 
+func migratedPermissions(perms []entities.Permission, personal bool) []entities.Permission {
+	perms = entities.InheritLegacySessionPoolPermissions(perms, false)
+	perms = entities.InheritLegacyAPITokenPermissions(perms, false)
+	perms = entities.StripLegacyLocalUserPermissions(perms)
+	perms = entities.InheritLegacySystemSettingsPermissions(perms)
+	perms = entities.StripLegacyMemoryPermissions(perms)
+	perms = entities.InheritLegacySharePermissions(perms)
+	perms = entities.InheritLegacyTeamPermissions(perms, false)
+	perms = entities.InheritLegacyMembershipPermissions(perms, false)
+	perms = entities.InheritLegacyRunnerPermissions(perms, false)
+	perms = entities.InheritLegacyStoragePermissions(perms)
+	perms = entities.InheritLegacyProfilePermissions(perms)
+	if personal {
+		perms = entities.InheritLegacyPersonalAPIKeyPermissions(perms)
+	}
+	perms = entities.InheritLegacyWorkspacePermissions(perms)
+	perms = entities.InheritLegacyGoogleConnectionPermissions(perms, false)
+	perms = entities.InheritLegacyGitHubConnectionPermissions(perms, false)
+	perms = entities.InheritLegacySandboxDomainPermissions(perms, false)
+	perms = entities.InheritLegacySessionSecretPermissions(perms, false)
+	perms = entities.InheritLegacyCredentialPermissions(perms, false)
+	perms = entities.InheritLegacySettingsSecretPermissions(perms, false)
+	perms = entities.InheritLegacySettingsPermissions(perms, false)
+	perms = entities.InheritLegacyUserFilePermissions(perms, false)
+	perms = entities.InheritLegacySandboxPolicyPermissions(perms, false)
+	perms = entities.InheritLegacySlackIdentityPermissions(perms, false)
+	perms = entities.InheritLegacyAuditPermissions(perms)
+	perms = entities.InheritLegacySessionPermissions(perms, false)
+	perms = entities.InheritLegacyWebhookPermissions(perms)
+	perms = entities.InheritLegacySlackBotPermissions(perms)
+	perms = entities.InheritPostingConfiguration(perms)
+	perms = entities.InheritLegacySchedulePermissions(perms)
+	perms = entities.InheritLegacyNotificationPermissions(perms, false)
+	perms = entities.InheritLegacySessionManagerPermissions(perms, false)
+	perms = entities.InheritLegacyAddonPermissions(perms, false)
+	return entities.InheritLegacyAntigravityPermissions(entities.InheritLegacyCodexPermissions(entities.InheritLegacyOneTimeSecretPermissions(perms)))
+}
+
 func buildMigrationPersonalToken(id, secret string, userID entities.UserID, createdAt, updatedAt time.Time) *entities.APIToken {
 	return entities.RestoreAPIToken(
 		id, secret, apitoken.DisplayPrefix(secret), "migrated",
 		entities.APITokenScopeUser, userID, "",
-		entities.InheritLegacySandboxDomainPermissions(entities.InheritLegacyGitHubConnectionPermissions(
-			entities.InheritLegacyWorkspacePermissions(entities.InheritLegacyPersonalAPIKeyPermissions(entities.InheritLegacyProfilePermissions(defaultMigrationPermissions))), false), false), nil, userID,
+		migratedPermissions(defaultMigrationPermissions, true), nil, userID,
 		createdAt, updatedAt,
 	)
 }
@@ -191,8 +228,7 @@ func buildMigrationTeamToken(id, secret, teamID string, userID entities.UserID, 
 	return entities.RestoreAPIToken(
 		id, secret, apitoken.DisplayPrefix(secret), "migrated",
 		entities.APITokenScopeTeam, userID, teamID,
-		entities.InheritLegacySandboxDomainPermissions(entities.InheritLegacyGitHubConnectionPermissions(
-			entities.InheritLegacyWorkspacePermissions(entities.InheritLegacyProfilePermissions(perms)), false), false), nil, userID,
+		migratedPermissions(perms, false), nil, userID,
 		createdAt, updatedAt,
 	)
 }

@@ -26,6 +26,7 @@ func TestWorkloadIdentityProfiles(t *testing.T) {
 		t.Fatal("pool, manager_namespace and team_id are required")
 	}
 	c := client(t)
+	apitest.EnsureWIFTeamSettings(t, c, team)
 	teamProfileID, teamWorkspaceID := createWorkloadIdentityResources(t, c, team)
 	start := func(scope, teamID, tag, profile string) map[string]any {
 		tags := map[string]string{"e2e_run": tag}
@@ -228,6 +229,7 @@ func TestScheduledWorkloadIdentity(t *testing.T) {
 		t.Fatal("pool and team_id are required")
 	}
 	c := client(t)
+	apitest.EnsureWIFTeamSettings(t, c, team)
 	var user struct {
 		PrincipalID string `json:"principal_id"`
 	}

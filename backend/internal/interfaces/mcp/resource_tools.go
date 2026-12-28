@@ -14,7 +14,6 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 )
 
 // resourceRequester dispatches MCP resource operations through the existing
@@ -24,14 +23,23 @@ type resourceRequester interface {
 	Do(context.Context, string, string, url.Values, any) (any, error)
 }
 
+type apiError struct {
+	status  int
+	message string
+}
+
+func (e *apiError) Error() string {
+	return fmt.Sprintf("API returned status %d: %s", e.status, e.message)
+}
+
 type echoResourceRequester struct {
 	echo    *echo.Echo
 	headers http.Header
-	user    *entities.User
+	caller  string
 }
 
-func newEchoResourceRequester(e *echo.Echo, headers http.Header, user *entities.User) resourceRequester {
-	return &echoResourceRequester{echo: e, headers: headers.Clone(), user: user}
+func newEchoResourceRequester(e *echo.Echo, headers http.Header) *echoResourceRequester {
+	return &echoResourceRequester{echo: e, headers: headers.Clone()}
 }
 
 func (r *echoResourceRequester) Do(ctx context.Context, method, path string, query url.Values, body any) (any, error) {
@@ -46,13 +54,15 @@ func (r *echoResourceRequester) Do(ctx context.Context, method, path string, que
 	if len(query) > 0 {
 		path += "?" + query.Encode()
 	}
-	req := httptest.NewRequest(method, path, reader).WithContext(ctx)
+	req := httptest.NewRequest(method, path, reader).WithContext(context.WithValue(ctx, callerKey{}, r.caller))
 	req.Header = r.headers.Clone()
+	if req.Header == nil {
+		req.Header = make(http.Header)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Del("Content-Length")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
-	}
-	if r.user != nil {
-		req = req.WithContext(withUser(req.Context(), r.user))
 	}
 	recorder := httptest.NewRecorder()
 	r.echo.ServeHTTP(recorder, req)
@@ -67,7 +77,7 @@ func (r *echoResourceRequester) Do(ctx context.Context, method, path string, que
 		if message == "" {
 			message = http.StatusText(response.StatusCode)
 		}
-		return nil, fmt.Errorf("API returned status %d: %s", response.StatusCode, message)
+		return nil, &apiError{response.StatusCode, message}
 	}
 	if len(bytes.TrimSpace(data)) == 0 {
 		return map[string]any{"success": true}, nil
@@ -121,9 +131,10 @@ type CreateUserInput struct {
 }
 
 type CreateUserTokenInput struct {
-	UserID    string `json:"user_id" jsonschema:"User ID"`
-	Name      string `json:"name" jsonschema:"Token name"`
-	ExpiresIn string `json:"expires_in,omitempty" jsonschema:"Token lifetime such as 720h"`
+	Permissions []string `json:"permissions,omitempty" jsonschema:"Explicit permissions delegated by the issuer"`
+	UserID      string   `json:"user_id" jsonschema:"User ID"`
+	Name        string   `json:"name" jsonschema:"Token name"`
+	ExpiresIn   string   `json:"expires_in,omitempty" jsonschema:"Token lifetime such as 720h"`
 }
 
 type UserTokenInput struct {
@@ -311,6 +322,9 @@ func (s *MCPServer) handleCreateUserToken(ctx context.Context, _ *mcp.CallToolRe
 		return nil, ResourceOutput{}, fmt.Errorf("token name is required")
 	}
 	body := map[string]any{"name": input.Name}
+	if len(input.Permissions) > 0 {
+		body["permissions"] = input.Permissions
+	}
 	if input.ExpiresIn != "" {
 		body["expires_in"] = input.ExpiresIn
 	}

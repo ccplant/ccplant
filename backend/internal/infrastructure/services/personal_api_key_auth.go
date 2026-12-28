@@ -43,7 +43,7 @@ func (s *SimpleAuthService) authenticateStoredPersonalKey(ctx context.Context, s
 		return nil, err
 	}
 	user := entities.NewUser(key.UserID(), entities.UserTypeRegular, string(key.UserID()))
-	user.SetPermissions(defaultMigrationPermissions)
+	user.SetPermissions(entities.StripLegacyMemoryPermissions(append(defaultMigrationPermissions, entities.DefaultInteractiveResourcePermissions()...)))
 	return user, nil
 }
 
@@ -68,7 +68,7 @@ func (s *SimpleAuthService) validatePersonalKeyOwner(ctx context.Context, owner 
 	if localUsers == nil {
 		return nil
 	}
-	user, err := localUsers.GetByID(ctx, owner)
+	user, err := localUsers.LookupForAuthentication(ctx, owner)
 	if errors.Is(err, entities.ErrLocalUserNotFound) {
 		return nil
 	}
@@ -78,7 +78,7 @@ func (s *SimpleAuthService) validatePersonalKeyOwner(ctx context.Context, owner 
 	return nil
 }
 
-func (s *SimpleAuthService) authenticateNamedAPIKey(ctx context.Context, secret string, record *apiTokenRecord, localUsers repositories.LocalUserRepository) (*entities.User, error) {
+func (s *SimpleAuthService) authenticateNamedAPIKey(ctx context.Context, secret string, record *apiTokenRecord, localUsers repositories.LocalUserAuthenticator) (*entities.User, error) {
 	if record.scope == entities.APITokenScopeUser && record.tokenID == apitoken.MigrationTokenID("personal-"+string(record.userID)) {
 		if err := s.validateStoredPersonalKey(ctx, record.userID, secret); err != nil {
 			return nil, err

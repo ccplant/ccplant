@@ -104,6 +104,7 @@ func TestACPIndexSubscriptionStream(t *testing.T) {
 		ctx.Set("authz_context", &auth.AuthorizationContext{PersonalScope: auth.PersonalScopeAuth{
 			UserID: ctx.Request().Header.Get("X-Test-User"), CanRead: true,
 		}})
+		authenticateSessionFixture(ctx)
 		return ctrl.HandleSessionSSE(ctx)
 	})
 	srv := httptest.NewServer(e)

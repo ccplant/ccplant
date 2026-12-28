@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/labstack/echo/v4"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
-	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -53,11 +53,12 @@ func (a *SystemAddon) configuration() config.AddonConfig {
 }
 
 type SystemAddonRepository interface {
-	Create(context.Context, *SystemAddon) error
-	Get(context.Context, string) (*SystemAddon, error)
-	List(context.Context) ([]*SystemAddon, error)
-	Update(context.Context, *SystemAddon) error
-	Delete(context.Context, *SystemAddon) error
+	Create(context.Context, *SystemAddon, mutationGrant[createOp]) error
+	Get(context.Context, readGrant) (*SystemAddon, error)
+	OriginUsed(context.Context, readGrant, string) (bool, error)
+	List(context.Context, readGrant) ([]*SystemAddon, error)
+	Update(context.Context, *SystemAddon, mutationGrant[updateOp]) error
+	Delete(context.Context, *SystemAddon, mutationGrant[deleteOp]) error
 }
 
 type KVSystemAddonRepository struct {
@@ -69,7 +70,10 @@ func NewKVSystemAddonRepository(store kvstore.Store, namespace string) *KVSystem
 	return &KVSystemAddonRepository{store: store, namespace: namespace}
 }
 
-func (r *KVSystemAddonRepository) Create(ctx context.Context, addon *SystemAddon) error {
+func (r *KVSystemAddonRepository) Create(ctx context.Context, addon *SystemAddon, grant mutationGrant[createOp]) error {
+	if !grant.matches(ctx, addon) {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
 	record, err := r.record(addon)
 	if err != nil {
 		return err
@@ -82,7 +86,11 @@ func (r *KVSystemAddonRepository) Create(ctx context.Context, addon *SystemAddon
 	return nil
 }
 
-func (r *KVSystemAddonRepository) Get(ctx context.Context, name string) (*SystemAddon, error) {
+func (r *KVSystemAddonRepository) Get(ctx context.Context, g readGrant) (*SystemAddon, error) {
+	if g.id == "" || !g.allows(ctx, entities.PermissionSystemAddonUpdate, entities.PermissionSystemAddonDelete) {
+		return nil, echo.NewHTTPError(http.StatusForbidden)
+	}
+	name := g.id
 	record, err := r.store.Get(ctx, kvstore.KindConfigMap, r.namespace, systemAddonRecordPrefix+name)
 	if errors.Is(err, kvstore.ErrNotFound) {
 		return nil, nil
@@ -93,7 +101,30 @@ func (r *KVSystemAddonRepository) Get(ctx context.Context, name string) (*System
 	return decodeSystemAddon(record)
 }
 
-func (r *KVSystemAddonRepository) List(ctx context.Context) ([]*SystemAddon, error) {
+func (r *KVSystemAddonRepository) OriginUsed(ctx context.Context, g readGrant, origin string) (bool, error) {
+	if !g.allows(ctx, entities.PermissionTeamAddonCreate) {
+		return false, echo.NewHTTPError(http.StatusForbidden)
+	}
+	records, err := r.store.List(ctx, kvstore.Query{Kind: kvstore.KindConfigMap, Namespace: r.namespace, LabelSelector: systemAddonLabel + "=true", KeyPrefix: systemAddonRecordPrefix})
+	if err != nil {
+		return false, err
+	}
+	for _, record := range records {
+		addon, err := decodeSystemAddon(record)
+		if err != nil {
+			return false, err
+		}
+		if addon.UIOrigin == origin {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (r *KVSystemAddonRepository) List(ctx context.Context, g readGrant) ([]*SystemAddon, error) {
+	if !g.allows(ctx, entities.PermissionSystemAddonList, entities.PermissionAddonCatalogList, entities.PermissionAddonExecute, entities.PermissionSystemAddonCreate, entities.PermissionSystemAddonUpdate) {
+		return nil, echo.NewHTTPError(http.StatusForbidden)
+	}
 	records, err := r.store.List(ctx, kvstore.Query{Kind: kvstore.KindConfigMap, Namespace: r.namespace, LabelSelector: systemAddonLabel + "=true", KeyPrefix: systemAddonRecordPrefix})
 	if err != nil {
 		return nil, err
@@ -110,7 +141,10 @@ func (r *KVSystemAddonRepository) List(ctx context.Context) ([]*SystemAddon, err
 	return result, nil
 }
 
-func (r *KVSystemAddonRepository) Update(ctx context.Context, addon *SystemAddon) error {
+func (r *KVSystemAddonRepository) Update(ctx context.Context, addon *SystemAddon, grant mutationGrant[updateOp]) error {
+	if !grant.matches(ctx, addon) {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
 	record, err := r.record(addon)
 	if err != nil {
 		return err
@@ -124,7 +158,10 @@ func (r *KVSystemAddonRepository) Update(ctx context.Context, addon *SystemAddon
 	return nil
 }
 
-func (r *KVSystemAddonRepository) Delete(ctx context.Context, addon *SystemAddon) error {
+func (r *KVSystemAddonRepository) Delete(ctx context.Context, addon *SystemAddon, grant mutationGrant[deleteOp]) error {
+	if !grant.matches(ctx, addon) {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
 	return r.store.Delete(ctx, kvstore.KindConfigMap, r.namespace, systemAddonRecordPrefix+addon.Name, addon.version)
 }
 
@@ -150,6 +187,9 @@ func decodeSystemAddon(record kvstore.Record) (*SystemAddon, error) {
 	var addon SystemAddon
 	if err := json.Unmarshal([]byte(object.Data[systemAddonDataKey]), &addon); err != nil {
 		return nil, fmt.Errorf("decode system addon %s: %w", record.Key, err)
+	}
+	if addon.Name == "" || record.Key != systemAddonRecordPrefix+addon.Name || record.Labels[systemAddonLabel] != "true" || !record.MatchesOwnerScope("system") {
+		return nil, errors.New("invalid system addon ownership")
 	}
 	addon.version = record.Version
 	return &addon, nil
@@ -185,7 +225,7 @@ func (c *SystemAddonController) WithManifestResolver(resolver ManifestResolver) 
 }
 
 func (c *SystemAddonController) DiscoverManifest(ctx echo.Context) error {
-	return discoverManifest(ctx, c.manifestResolver, nil)
+	return discoverManifest(ctx, c.manifestResolver, entities.PermissionSystemAddonDiscover)
 }
 
 func (c *SystemAddonController) WithTeamRepository(repository TeamAddonRepository) *SystemAddonController {
@@ -198,7 +238,11 @@ func (c *SystemAddonController) WithStaticAddons(addons map[string]config.AddonC
 }
 
 func (c *SystemAddonController) List(ctx echo.Context) error {
-	addons, err := c.repository.List(ctx.Request().Context())
+	g, err := authorize(ctx.Request().Context(), entities.PermissionSystemAddonList, "", "")
+	if err != nil {
+		return err
+	}
+	addons, err := c.repository.List(ctx.Request().Context(), g)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to list system addons").SetInternal(err)
 	}
@@ -207,6 +251,10 @@ func (c *SystemAddonController) List(ctx echo.Context) error {
 
 func (c *SystemAddonController) Create(ctx echo.Context) error {
 	request, err := bindSystemAddonRequest(ctx)
+	if err != nil {
+		return err
+	}
+	g, err := authorize(ctx.Request().Context(), entities.PermissionSystemAddonCreate, strings.TrimSpace(request.Name), "")
 	if err != nil {
 		return err
 	}
@@ -219,18 +267,18 @@ func (c *SystemAddonController) Create(ctx echo.Context) error {
 	if err := validateManifestOrigin(origin); err != nil {
 		return err
 	}
-	manifest, manifestErr := approveManifest(ctx.Request().Context(), c.manifestResolver, origin, strings.TrimSpace(request.ManifestDigest))
+	manifest, approval, manifestErr := g.approve(ctx.Request().Context(), c.manifestResolver, origin, strings.TrimSpace(request.ManifestDigest))
 	if manifestErr != nil {
 		return manifestErr
 	}
-	addon := &SystemAddon{Name: strings.TrimSpace(request.Name), DisplayName: strings.TrimSpace(request.DisplayName), Description: strings.TrimSpace(request.Description), Publisher: strings.TrimSpace(request.Publisher), IconURL: strings.TrimSpace(request.IconURL), UIOrigin: origin, Access: strings.TrimSpace(request.Access), Capabilities: append([]string(nil), manifest.Permissions.Capabilities...), TagPolicy: cloneAddonTagPolicy(manifest.Permissions.TagPolicy), ManifestDigest: manifest.Digest, Enabled: enabled, CreatedBy: requestUserID(ctx), CreatedAt: now, UpdatedAt: now}
+	addon := &SystemAddon{Name: strings.TrimSpace(request.Name), DisplayName: strings.TrimSpace(request.DisplayName), Description: strings.TrimSpace(request.Description), Publisher: strings.TrimSpace(request.Publisher), IconURL: strings.TrimSpace(request.IconURL), UIOrigin: origin, Access: strings.TrimSpace(request.Access), Capabilities: append([]string(nil), manifest.Permissions.Capabilities...), TagPolicy: cloneAddonTagPolicy(manifest.Permissions.TagPolicy), ManifestDigest: manifest.Digest, Enabled: enabled, CreatedBy: g.actor.StorageIdentity().ActorID, CreatedAt: now, UpdatedAt: now}
 	if addon.Access == "" {
 		addon.Access = "authenticated"
 	}
-	if err := c.validateUnique(ctx.Request().Context(), addon, ""); err != nil {
+	if err := c.validateUnique(ctx.Request().Context(), g, addon, ""); err != nil {
 		return err
 	}
-	if err := c.repository.Create(ctx.Request().Context(), addon); err != nil {
+	if err := c.repository.Create(ctx.Request().Context(), addon, bind[createOp](approval, addon, addon.version)); err != nil {
 		if errors.Is(err, kvstore.ErrConflict) {
 			return echo.NewHTTPError(http.StatusConflict, "addon name is already registered")
 		}
@@ -240,7 +288,11 @@ func (c *SystemAddonController) Create(ctx echo.Context) error {
 }
 
 func (c *SystemAddonController) Update(ctx echo.Context) error {
-	addon, err := c.repository.Get(ctx.Request().Context(), ctx.Param("name"))
+	g, err := authorize(ctx.Request().Context(), entities.PermissionSystemAddonUpdate, ctx.Param("name"), "")
+	if err != nil {
+		return err
+	}
+	addon, err := c.repository.Get(ctx.Request().Context(), g)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to load system addon").SetInternal(err)
 	}
@@ -258,7 +310,7 @@ func (c *SystemAddonController) Update(ctx echo.Context) error {
 	if err := validateManifestOrigin(origin); err != nil {
 		return err
 	}
-	manifest, manifestErr := approveManifest(ctx.Request().Context(), c.manifestResolver, origin, strings.TrimSpace(request.ManifestDigest))
+	manifest, approval, manifestErr := g.approve(ctx.Request().Context(), c.manifestResolver, origin, strings.TrimSpace(request.ManifestDigest))
 	if manifestErr != nil {
 		return manifestErr
 	}
@@ -278,10 +330,10 @@ func (c *SystemAddonController) Update(ctx echo.Context) error {
 		addon.Enabled = *request.Enabled
 	}
 	addon.UpdatedAt = c.now().UTC()
-	if err := c.validateUnique(ctx.Request().Context(), addon, addon.Name); err != nil {
+	if err := c.validateUnique(ctx.Request().Context(), g, addon, addon.Name); err != nil {
 		return err
 	}
-	if err := c.repository.Update(ctx.Request().Context(), addon); err != nil {
+	if err := c.repository.Update(ctx.Request().Context(), addon, bind[updateOp](approval, addon, addon.version)); err != nil {
 		if errors.Is(err, kvstore.ErrConflict) {
 			return echo.NewHTTPError(http.StatusConflict, "system addon changed concurrently")
 		}
@@ -291,14 +343,18 @@ func (c *SystemAddonController) Update(ctx echo.Context) error {
 }
 
 func (c *SystemAddonController) Delete(ctx echo.Context) error {
-	addon, err := c.repository.Get(ctx.Request().Context(), ctx.Param("name"))
+	g, err := authorize(ctx.Request().Context(), entities.PermissionSystemAddonDelete, ctx.Param("name"), "")
+	if err != nil {
+		return err
+	}
+	addon, err := c.repository.Get(ctx.Request().Context(), g)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to load system addon").SetInternal(err)
 	}
 	if addon == nil {
 		return echo.NewHTTPError(http.StatusNotFound, "system addon not found")
 	}
-	if err := c.repository.Delete(ctx.Request().Context(), addon); err != nil && !errors.Is(err, kvstore.ErrNotFound) {
+	if err := c.repository.Delete(ctx.Request().Context(), addon, bind[deleteOp](approvalGrant{readGrant: g}, addon, addon.version)); err != nil && !errors.Is(err, kvstore.ErrNotFound) {
 		if errors.Is(err, kvstore.ErrConflict) {
 			return echo.NewHTTPError(http.StatusConflict, "system addon changed concurrently")
 		}
@@ -318,7 +374,7 @@ func bindSystemAddonRequest(ctx echo.Context) (systemAddonRequest, error) {
 	return request, nil
 }
 
-func (c *SystemAddonController) validateUnique(ctx context.Context, addon *SystemAddon, ownName string) error {
+func (c *SystemAddonController) validateUnique(ctx context.Context, g readGrant, addon *SystemAddon, ownName string) error {
 	if len(addon.DisplayName) > 120 || len(addon.Description) > 2000 || len(addon.Publisher) > 120 || len(addon.Capabilities) > 16 {
 		return echo.NewHTTPError(http.StatusBadRequest, "display_name, description, publisher, or capabilities exceeds its limit")
 	}
@@ -333,7 +389,7 @@ func (c *SystemAddonController) validateUnique(ctx context.Context, addon *Syste
 			return echo.NewHTTPError(http.StatusConflict, "ui_origin is already registered")
 		}
 	}
-	registered, err := c.repository.List(ctx)
+	registered, err := c.repository.List(ctx, g)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to validate system addon").SetInternal(err)
 	}
@@ -343,25 +399,13 @@ func (c *SystemAddonController) validateUnique(ctx context.Context, addon *Syste
 		}
 	}
 	if c.teamRepository != nil {
-		teams, listErr := c.teamRepository.List(ctx, nil, true)
-		if listErr != nil {
-			return echo.NewHTTPError(http.StatusInternalServerError, "failed to validate system addon").SetInternal(listErr)
+		used, err := c.teamRepository.OriginUsed(ctx, g, addon.UIOrigin)
+		if err != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, "origin lookup failed").SetInternal(err)
 		}
-		for _, existing := range teams {
-			if existing.UIOrigin == addon.UIOrigin {
-				return echo.NewHTTPError(http.StatusConflict, "ui_origin is already registered")
-			}
+		if used {
+			return echo.NewHTTPError(http.StatusConflict, "ui_origin is already registered")
 		}
 	}
 	return nil
-}
-
-func requestUserID(ctx echo.Context) string {
-	if user := auth.GetUserFromContext(ctx); user != nil {
-		return string(user.ID())
-	}
-	if authz := auth.GetAuthorizationContext(ctx); authz != nil {
-		return authz.PersonalScope.UserID
-	}
-	return ""
 }

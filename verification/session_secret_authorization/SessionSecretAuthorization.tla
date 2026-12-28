@@ -2,7 +2,7 @@
 EXTENDS TLC, Integers
 
 CONSTANTS ScopeA, ScopeB, SecretA, SecretB, ValueA, ValueB, NoValue,
-          SessionScope, EnforceToken, EnforceGeneration, EnforceScope,
+          SessionScope, EnforceAllocation, EnforceToken, EnforceGeneration, EnforceScope,
           EnforceSecret, AgentCanExpand
 
 Secrets == {SecretA, SecretB}
@@ -13,16 +13,20 @@ Generations == {0, 1}
 Values == {ValueA, ValueB, NoValue}
 
 VARIABLES profileSecrets, launchSnapshot, capabilitySecrets,
-          currentGeneration, tokenOK, requestedGeneration,
+          currentGeneration, allocationOK, tokenOK, requestedGeneration,
           requestedScope, requestedSecret, response
 
 vars == <<profileSecrets, launchSnapshot, capabilitySecrets,
-          currentGeneration, tokenOK, requestedGeneration,
+          currentGeneration, allocationOK, tokenOK, requestedGeneration,
           requestedScope, requestedSecret, response>>
 
 ValueFor(secret) == IF secret = SecretA THEN ValueA ELSE ValueB
 
-Gate(token, requestGeneration, generation, scope, secret, allowedReferences) ==
+\* For a pool route the authoritative allocation must still match the
+\* current assignment ID, runner registration, enabled manager, pool,
+\* generation, token hash and live status (SessionGrant.RunnerChecks).
+Gate(allocation, token, requestGeneration, generation, scope, secret, allowedReferences) ==
+  /\ (~EnforceAllocation \/ allocation)
   /\ (~EnforceToken \/ token)
   /\ (~EnforceGeneration \/ requestGeneration = generation)
   /\ (~EnforceScope \/ scope = Owner(secret))
@@ -33,6 +37,7 @@ Init ==
   /\ launchSnapshot = profileSecrets
   /\ capabilitySecrets = launchSnapshot
   /\ currentGeneration = 0
+  /\ allocationOK = FALSE
   /\ tokenOK = FALSE
   /\ requestedGeneration = 0
   /\ requestedScope = ScopeA
@@ -44,7 +49,7 @@ Init ==
 UserChangesProfile ==
   /\ profileSecrets' \in SUBSET ValidReferences
   /\ UNCHANGED <<launchSnapshot, capabilitySecrets, currentGeneration,
-                  tokenOK, requestedGeneration, requestedScope,
+                  allocationOK, tokenOK, requestedGeneration, requestedScope,
                   requestedSecret>>
   /\ response' = NoValue
 
@@ -54,6 +59,7 @@ Restart ==
   /\ launchSnapshot' = profileSecrets
   /\ capabilitySecrets' = profileSecrets
   /\ currentGeneration' = 1 - currentGeneration
+  /\ allocationOK' = FALSE
   /\ tokenOK' = FALSE
   /\ requestedGeneration' = currentGeneration'
   /\ requestedScope' = ScopeA
@@ -62,6 +68,7 @@ Restart ==
   /\ UNCHANGED profileSecrets
 
 Request ==
+  /\ allocationOK' \in BOOLEAN
   /\ tokenOK' \in BOOLEAN
   /\ requestedGeneration' \in Generations
   /\ requestedScope' \in Scopes
@@ -71,7 +78,7 @@ Request ==
        THEN capabilitySecrets \cup {<<requestedScope', requestedSecret'>>}
        ELSE capabilitySecrets
   /\ response' =
-       IF Gate(tokenOK', requestedGeneration', currentGeneration,
+       IF Gate(allocationOK', tokenOK', requestedGeneration', currentGeneration,
                requestedScope', requestedSecret', capabilitySecrets')
        THEN ValueFor(requestedSecret')
        ELSE NoValue
@@ -85,6 +92,7 @@ TypeOK ==
   /\ launchSnapshot \subseteq ValidReferences
   /\ capabilitySecrets \subseteq (Scopes \X Secrets)
   /\ currentGeneration \in Generations
+  /\ allocationOK \in BOOLEAN
   /\ tokenOK \in BOOLEAN
   /\ requestedGeneration \in Generations
   /\ requestedScope \in Scopes
@@ -98,6 +106,7 @@ CapabilityIsLaunchSnapshot == capabilitySecrets = launchSnapshot
 \* all runtime gates, never by the agent's requested ID or current profile.
 AuthorizedDisclosure ==
   response = NoValue \/
+    /\ allocationOK
     /\ tokenOK
     /\ requestedGeneration = currentGeneration
     /\ requestedScope = Owner(requestedSecret)

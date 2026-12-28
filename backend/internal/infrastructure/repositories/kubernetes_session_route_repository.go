@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	"golang.org/x/sync/singleflight"
 	corev1 "k8s.io/api/core/v1"
@@ -38,6 +39,7 @@ type routeJSON struct {
 	HMACSecret                 string                            `json:"hmac_secret"`
 	Transport                  string                            `json:"transport,omitempty"`
 	RuntimeTokenHash           string                            `json:"runtime_token_hash,omitempty"`
+	AllocationID               string                            `json:"allocation_id,omitempty"`
 	Generation                 int64                             `json:"generation,omitempty"`
 	UserID                     string                            `json:"user_id,omitempty"`
 	Scope                      string                            `json:"scope,omitempty"`
@@ -93,13 +95,13 @@ func (r *KubernetesSessionRouteRepository) secretName(sessionID string) string {
 // Save creates or updates a session route secret
 func (r *KubernetesSessionRouteRepository) Save(ctx context.Context, route *portrepos.SessionRoute) error {
 	data, err := json.Marshal(&routeJSON{
-		SessionID:                  route.SessionID,
-		RemoteSessionID:            route.RemoteSessionID,
-		ManagerID:                  route.ManagerID,
-		HMACSecret:                 route.HMACSecret,
-		Transport:                  route.Transport,
-		RuntimeTokenHash:           route.RuntimeTokenHash,
-		Generation:                 route.Generation,
+		SessionID:        route.SessionID,
+		RemoteSessionID:  route.RemoteSessionID,
+		ManagerID:        route.ManagerID,
+		HMACSecret:       route.HMACSecret,
+		Transport:        route.Transport,
+		RuntimeTokenHash: route.RuntimeTokenHash,
+		AllocationID:     route.AllocationID, Generation: route.Generation,
 		UserID:                     route.UserID,
 		Scope:                      route.Scope,
 		TeamID:                     route.TeamID,
@@ -214,9 +216,16 @@ func (r *KubernetesSessionRouteRepository) Get(ctx context.Context, sessionID st
 }
 
 // GetSharedRoute reads the exact route for a session with a verified share grant.
-func (r *KubernetesSessionRouteRepository) GetSharedRoute(ctx context.Context, sessionID string) (*portrepos.SessionRoute, error) {
+func (r *KubernetesSessionRouteRepository) GetSharedRoute(ctx context.Context, sessionID string, grant auth.ShareRuntimeGrant) (*portrepos.SessionRoute, error) {
+	if !grant.AllowsRoute(ctx, sessionID) {
+		return nil, nil
+	}
 	ctx = authzscope.WithSessionRouteRead(ctx, r.namespace, r.secretName(sessionID))
-	return r.GetFresh(ctx, sessionID)
+	route, err := r.GetFresh(ctx, sessionID)
+	if route != nil && (route.SessionID != sessionID || route.WorkloadIdentityProfile != "" || !grant.TargetMatches(route.UserID, route.Scope, route.TeamID)) {
+		return nil, nil
+	}
+	return route, err
 }
 
 // GetFresh reads the authoritative routing state for a forwarding decision.
@@ -245,14 +254,14 @@ func (r *KubernetesSessionRouteRepository) GetFresh(ctx context.Context, session
 	}
 
 	route := &portrepos.SessionRoute{
-		Revision:                   &portrepos.SessionRouteRevision{ResourceVersion: secret.ResourceVersion, Status: rj.Status, StatusUpdatedAt: rj.StatusUpdatedAt},
-		SessionID:                  rj.SessionID,
-		RemoteSessionID:            rj.RemoteSessionID,
-		ManagerID:                  rj.ManagerID,
-		HMACSecret:                 rj.HMACSecret,
-		Transport:                  rj.Transport,
-		RuntimeTokenHash:           rj.RuntimeTokenHash,
-		Generation:                 rj.Generation,
+		Revision:         &portrepos.SessionRouteRevision{ResourceVersion: secret.ResourceVersion, Status: rj.Status, StatusUpdatedAt: rj.StatusUpdatedAt},
+		SessionID:        rj.SessionID,
+		RemoteSessionID:  rj.RemoteSessionID,
+		ManagerID:        rj.ManagerID,
+		HMACSecret:       rj.HMACSecret,
+		Transport:        rj.Transport,
+		RuntimeTokenHash: rj.RuntimeTokenHash,
+		AllocationID:     rj.AllocationID, Generation: rj.Generation,
 		UserID:                     rj.UserID,
 		Scope:                      rj.Scope,
 		TeamID:                     rj.TeamID,
@@ -436,14 +445,14 @@ func decodeSessionRoutes(secrets []corev1.Secret) []*portrepos.SessionRoute {
 			continue
 		}
 		routes = append(routes, &portrepos.SessionRoute{
-			Revision:                   &portrepos.SessionRouteRevision{ResourceVersion: secret.ResourceVersion, Status: rj.Status, StatusUpdatedAt: rj.StatusUpdatedAt},
-			SessionID:                  rj.SessionID,
-			RemoteSessionID:            rj.RemoteSessionID,
-			ManagerID:                  rj.ManagerID,
-			HMACSecret:                 rj.HMACSecret,
-			Transport:                  rj.Transport,
-			RuntimeTokenHash:           rj.RuntimeTokenHash,
-			Generation:                 rj.Generation,
+			Revision:         &portrepos.SessionRouteRevision{ResourceVersion: secret.ResourceVersion, Status: rj.Status, StatusUpdatedAt: rj.StatusUpdatedAt},
+			SessionID:        rj.SessionID,
+			RemoteSessionID:  rj.RemoteSessionID,
+			ManagerID:        rj.ManagerID,
+			HMACSecret:       rj.HMACSecret,
+			Transport:        rj.Transport,
+			RuntimeTokenHash: rj.RuntimeTokenHash,
+			AllocationID:     rj.AllocationID, Generation: rj.Generation,
 			UserID:                     rj.UserID,
 			Scope:                      rj.Scope,
 			TeamID:                     rj.TeamID,
@@ -526,4 +535,47 @@ func (r *KubernetesSessionRouteRepository) removeCachedRoute(sessionID string) {
 		}
 	}
 	r.cacheMu.Unlock()
+}
+
+// DeleteRunnerRoute keeps delayed runner cleanup from deleting a replacement route.
+func (r *KubernetesSessionRouteRepository) DeleteRunnerRoute(ctx context.Context, expected *portrepos.SessionRoute) error {
+	current, err := r.GetFresh(ctx, expected.SessionID)
+	if err != nil || current == nil {
+		return err
+	}
+	if current.SessionID != expected.SessionID || current.UserID != expected.UserID || current.TeamID != expected.TeamID || current.Scope != expected.Scope || current.AllocationID != expected.AllocationID || current.DeletionRequestID != expected.DeletionRequestID || current.ManagerID != expected.ManagerID || current.RemoteSessionID != expected.RemoteSessionID || current.Generation != expected.Generation || current.Revision == nil || expected.Revision == nil || expected.Revision.ResourceVersion != current.Revision.ResourceVersion {
+		return fmt.Errorf("runner route changed")
+	}
+	options := metav1.DeleteOptions{}
+	if version := current.Revision.ResourceVersion; version != "" {
+		options.Preconditions = &metav1.Preconditions{ResourceVersion: &version}
+	}
+	err = r.client.CoreV1().Secrets(r.namespace).Delete(ctx, r.secretName(current.SessionID), options)
+	r.invalidateRoute(current.SessionID)
+	if errors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// NotificationRecipient reads a single personal route. Never pass the
+// privileged context, runtime credentials or settings to the caller.
+func (r *KubernetesSessionRouteRepository) NotificationRecipient(ctx context.Context, id string, grant auth.NotificationRouteGrant) (*portrepos.SessionRoute, error) {
+	if !grant.Matches(ctx, id) || len(SessionRouteSecretPrefix)+len(id) > 253 {
+		return nil, nil
+	}
+	point := authzscope.WithSessionRouteRead(ctx, r.namespace, r.secretName(id))
+	route, err := r.GetFresh(point, id)
+	if err != nil || route == nil {
+		return nil, err
+	}
+	if !grant.Matches(ctx, id) || route.SessionID != id || route.UserID == "" || route.TeamID != "" || (route.Scope != "" && route.Scope != string(entities.ScopeUser)) {
+		return nil, nil
+	}
+	return &portrepos.SessionRoute{
+		SessionID: id, UserID: route.UserID, Scope: route.Scope, InitialMessage: route.InitialMessage,
+		StartedAt: route.StartedAt, AllocationID: route.AllocationID, Generation: route.Generation,
+		ManagerID: route.ManagerID, RemoteSessionID: route.RemoteSessionID, Pool: route.Pool,
+		DeletionRequestID: route.DeletionRequestID,
+	}, nil
 }

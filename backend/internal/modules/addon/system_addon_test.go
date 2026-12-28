@@ -11,6 +11,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
@@ -19,7 +20,7 @@ import (
 
 type fakeSystemAddonRepository struct{ addons map[string]*SystemAddon }
 
-func (r *fakeSystemAddonRepository) Create(_ context.Context, addon *SystemAddon) error {
+func (r *fakeSystemAddonRepository) Create(_ context.Context, addon *SystemAddon, _ mutationGrant[createOp]) error {
 	if _, exists := r.addons[addon.Name]; exists {
 		return kvstore.ErrConflict
 	}
@@ -27,7 +28,8 @@ func (r *fakeSystemAddonRepository) Create(_ context.Context, addon *SystemAddon
 	r.addons[addon.Name] = &copy
 	return nil
 }
-func (r *fakeSystemAddonRepository) Get(_ context.Context, name string) (*SystemAddon, error) {
+func (r *fakeSystemAddonRepository) Get(_ context.Context, g readGrant) (*SystemAddon, error) {
+	name := g.id
 	addon := r.addons[name]
 	if addon == nil {
 		return nil, nil
@@ -35,7 +37,7 @@ func (r *fakeSystemAddonRepository) Get(_ context.Context, name string) (*System
 	copy := *addon
 	return &copy, nil
 }
-func (r *fakeSystemAddonRepository) List(context.Context) ([]*SystemAddon, error) {
+func (r *fakeSystemAddonRepository) List(context.Context, readGrant) ([]*SystemAddon, error) {
 	result := make([]*SystemAddon, 0, len(r.addons))
 	for _, addon := range r.addons {
 		copy := *addon
@@ -43,12 +45,12 @@ func (r *fakeSystemAddonRepository) List(context.Context) ([]*SystemAddon, error
 	}
 	return result, nil
 }
-func (r *fakeSystemAddonRepository) Update(_ context.Context, addon *SystemAddon) error {
+func (r *fakeSystemAddonRepository) Update(_ context.Context, addon *SystemAddon, _ mutationGrant[updateOp]) error {
 	copy := *addon
 	r.addons[addon.Name] = &copy
 	return nil
 }
-func (r *fakeSystemAddonRepository) Delete(_ context.Context, addon *SystemAddon) error {
+func (r *fakeSystemAddonRepository) Delete(_ context.Context, addon *SystemAddon, _ mutationGrant[deleteOp]) error {
 	delete(r.addons, addon.Name)
 	return nil
 }
@@ -61,7 +63,11 @@ func systemAddonContext(t *testing.T, method, path string, body interface{}) (ec
 	request := httptest.NewRequest(method, path, bytes.NewReader(payload))
 	request.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	recorder := httptest.NewRecorder()
-	return e.NewContext(request, recorder), recorder
+	ctx := e.NewContext(request, recorder)
+	user := entities.NewUser("admin", entities.UserTypeRegular, "fixture")
+	require.NoError(t, user.SetRoles([]entities.Role{entities.RoleAdmin}))
+	authenticateAddon(t, ctx, user)
+	return ctx, recorder
 }
 
 func TestSystemAddonControllerCRUDAndCatalog(t *testing.T) {
@@ -120,20 +126,36 @@ func TestSystemAddonControllerRejectsStaticAndTeamCollisions(t *testing.T) {
 func TestKVSystemAddonRepositoryRoundTrip(t *testing.T) {
 	repository := NewKVSystemAddonRepository(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
 	addon := &SystemAddon{Name: "review", DisplayName: "Review", UIOrigin: "https://review.example.net", Access: "authenticated", Enabled: true, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
-	require.NoError(t, repository.Create(context.Background(), addon))
-	loaded, err := repository.Get(context.Background(), "review")
+	ctx, _ := systemAddonContext(t, http.MethodPost, "/admin/system-addons", nil)
+	req := ctx.Request().Context()
+	grant := func(op entities.Permission) readGrant {
+		g, err := authorize(req, op, "review", "")
+		require.NoError(t, err)
+		return g
+	}
+	resolver := testManifestResolver()
+	addon.Capabilities = resolver.capabilities
+	addon.TagPolicy = resolver.tagPolicy
+	addon.ManifestDigest = testManifestDigest()
+	_, create, err := grant(entities.PermissionSystemAddonCreate).approve(req, resolver, addon.UIOrigin, addon.ManifestDigest)
+	require.NoError(t, err)
+	require.NoError(t, repository.Create(req, addon, bind[createOp](create, addon, 0)))
+	update := grant(entities.PermissionSystemAddonUpdate)
+	loaded, err := repository.Get(req, update)
 	require.NoError(t, err)
 	require.Equal(t, addon.Name, loaded.Name)
 	require.NotZero(t, loaded.version)
-
 	loaded.DisplayName = "Updated"
-	require.NoError(t, repository.Update(context.Background(), loaded))
-	listed, err := repository.List(context.Background())
+	_, approved, err := update.approve(req, resolver, addon.UIOrigin, addon.ManifestDigest)
+	require.NoError(t, err)
+	require.NoError(t, repository.Update(req, loaded, bind[updateOp](approved, loaded, loaded.version)))
+	listed, err := repository.List(req, grant(entities.PermissionSystemAddonList))
 	require.NoError(t, err)
 	require.Len(t, listed, 1)
 	require.Equal(t, "Updated", listed[0].DisplayName)
-	require.NoError(t, repository.Delete(context.Background(), listed[0]))
-	missing, err := repository.Get(context.Background(), "review")
+	del := grant(entities.PermissionSystemAddonDelete)
+	require.NoError(t, repository.Delete(req, listed[0], bind[deleteOp](approvalGrant{readGrant: del}, listed[0], listed[0].version)))
+	missing, err := repository.Get(req, del)
 	require.NoError(t, err)
 	require.Nil(t, missing)
 }
@@ -149,4 +171,14 @@ func TestDeploymentAddonSuppressesStaleManagedOrigin(t *testing.T) {
 	require.NoError(t, catalog.List(ctx))
 	require.Contains(t, recorder.Body.String(), `"name":"deployment"`)
 	require.NotContains(t, recorder.Body.String(), `"name":"managed"`)
+}
+
+func (r *fakeSystemAddonRepository) OriginUsed(ctx context.Context, g readGrant, origin string) (bool, error) {
+	items, err := r.List(ctx, g)
+	for _, a := range items {
+		if a.UIOrigin == origin {
+			return true, nil
+		}
+	}
+	return false, err
 }

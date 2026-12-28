@@ -17,6 +17,18 @@ import (
 )
 
 func TestSessionSecretStateMachine(t *testing.T) {
+	runSessionSecret(t, false, false)
+}
+
+func TestSessionSecretPermissions(t *testing.T) {
+	runSessionSecret(t, true, false)
+}
+
+func TestOneTimeSecretAuthorization(t *testing.T) {
+	runSessionSecret(t, true, true)
+}
+
+func runSessionSecret(t *testing.T, checkPermissions, checkRenewal bool) {
 	if !strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true") {
 		t.Skip("set E2E_PARAM_LIVE_SESSION=true to run the resource-consuming consume-secret scenario")
 	}
@@ -42,7 +54,7 @@ func TestSessionSecretStateMachine(t *testing.T) {
 		"scope": "user", "is_default": false,
 		"config": map[string]any{
 			"pool":                     pool,
-			"command_wrapper_template": consumeSecretWrapper(),
+			"command_wrapper_template": consumeSecretWrapperWithDelay(checkRenewal),
 			"params": map[string]any{
 				"agent_type":  agentType,
 				"session_ttl": "10m",
@@ -87,10 +99,52 @@ func TestSessionSecretStateMachine(t *testing.T) {
 	}
 	sessionID = created.SessionID
 
+	writer, reader, renew := c, c, c
+	var other *apitest.Client
+	var writerPath string
+	path := "/sessions/" + url.PathEscape(sessionID) + "/secrets"
+	if checkPermissions {
+		issue := func(team string, perms ...string) (*apitest.Client, string) {
+			t.Helper()
+			body := map[string]any{"name": apitest.UniqueName(), "scope": "personal", "permissions": perms, "expires_at": time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339)}
+			if team != "" {
+				body["scope"] = "team"
+				body["team_id"] = team
+			}
+			var token tokenStateCreateResponse
+			request(t, c, http.MethodPost, "/api-tokens", body, &token, http.StatusCreated)
+			if token.Token.ID == "" || token.PlaintextToken == "" {
+				t.Fatal("missing temporary token")
+			}
+			tokenPath := "/api-tokens/" + url.PathEscape(token.Token.ID)
+			cleanupAuthorizationResource(t, c, tokenPath)
+			return c.WithBearer(token.PlaintextToken), tokenPath
+		}
+		var team struct {
+			ID string `json:"team_id"`
+		}
+		request(t, c, http.MethodPost, "/teams", map[string]string{"name": apitest.UniqueName()}, &team, http.StatusCreated)
+		if team.ID == "" {
+			t.Fatal("missing temporary team")
+		}
+		cleanupAuthorizationResource(t, c, "/teams/"+url.PathEscape(team.ID))
+		other, _ = issue(team.ID, "one_time_secret:list", "one_time_secret:create", "one_time_secret:reauthorize")
+		generic, revoke := issue("", "session:read", "session:create", "session_secret:list", "session_secret:create", "session_secret:reauthorize")
+		request(t, generic, http.MethodGet, path, nil, nil, http.StatusForbidden)
+		request(t, generic, http.MethodPost, path, map[string]string{"value": "denied"}, nil, http.StatusForbidden)
+		request(t, generic, http.MethodPost, path+"/missing/reauthorize", map[string]any{}, nil, http.StatusForbidden)
+		request(t, c, http.MethodDelete, revoke, nil, nil, http.StatusOK, http.StatusNoContent)
+		request(t, generic, http.MethodGet, path, nil, nil, http.StatusUnauthorized)
+		writer, writerPath = issue("", "one_time_secret:create")
+		reader, _ = issue("", "one_time_secret:list")
+		renew, _ = issue("", "one_time_secret:reauthorize")
+		request(t, writer, http.MethodGet, path, nil, nil, http.StatusForbidden)
+		request(t, reader, http.MethodPost, path, map[string]string{"value": "denied"}, nil, http.StatusForbidden)
+	}
 	var registered struct {
 		SecretID string `json:"secret_id"`
 	}
-	request(t, c, http.MethodPost, "/sessions/"+url.PathEscape(sessionID)+"/secrets", map[string]any{
+	request(t, writer, http.MethodPost, path, map[string]any{
 		"value": secretValue, "expires_in_seconds": 300,
 	}, &registered, http.StatusCreated)
 	secretValue = ""
@@ -98,11 +152,31 @@ func TestSessionSecretStateMachine(t *testing.T) {
 		t.Fatal("register secret response must contain secret_id")
 	}
 
-	firstConsumedAt := waitForSecretConsumedAfter(t, c, sessionID, registered.SecretID, "", 4*time.Minute)
-	request(t, c, http.MethodPost, "/sessions/"+url.PathEscape(sessionID)+"/secrets/"+url.PathEscape(registered.SecretID)+"/reauthorize", map[string]any{
+	firstConsumedAt := waitForSecretConsumedAfter(t, reader, sessionID, registered.SecretID, "", 4*time.Minute)
+	reauthorize := path + "/" + url.PathEscape(registered.SecretID) + "/reauthorize"
+	if checkPermissions {
+		// The owner just observed this consumed ID. Scoped storage hides the
+		// session with 404, while a controller-level denial returns 403.
+		denied := []int{http.StatusForbidden, http.StatusNotFound}
+		request(t, other, http.MethodGet, path, nil, nil, denied...)
+		request(t, other, http.MethodPost, path, map[string]string{"value": "denied"}, nil, denied...)
+		request(t, other, http.MethodPost, reauthorize, map[string]any{}, nil, denied...)
+		request(t, writer, http.MethodPost, reauthorize, map[string]any{}, nil, http.StatusForbidden)
+	}
+	if checkRenewal {
+		request(t, renew, http.MethodPost, reauthorize, map[string]any{"expires_in_seconds": 3601}, nil, http.StatusBadRequest)
+		request(t, c, http.MethodDelete, writerPath, nil, nil, http.StatusNoContent)
+		request(t, writer, http.MethodPost, path, map[string]string{"value": "denied"}, nil, http.StatusUnauthorized)
+	}
+	request(t, renew, http.MethodPost, reauthorize, map[string]any{
 		"expires_in_seconds": 300,
 	}, nil, http.StatusOK)
-	waitForSecretConsumedAfter(t, c, sessionID, registered.SecretID, firstConsumedAt, 2*time.Minute)
+	if checkRenewal {
+		// The fixture pauses between reads. A second renewal of a pending
+		// authorization must conflict and cannot extend its lifetime.
+		request(t, renew, http.MethodPost, reauthorize, map[string]any{}, nil, http.StatusConflict)
+	}
+	waitForSecretConsumedAfter(t, reader, sessionID, registered.SecretID, firstConsumedAt, 2*time.Minute)
 }
 
 func consumeSecretValue(t *testing.T) string {
@@ -114,12 +188,16 @@ func consumeSecretValue(t *testing.T) string {
 	return hex.EncodeToString(value[:])
 }
 
-func consumeSecretWrapper() string {
+func consumeSecretWrapperWithDelay(delay bool) string {
+	pause := ""
+	if delay {
+		pause = "sleep 30; "
+	}
 	return "for attempt in $(seq 1 90); do " +
 		"if secret_value=$(ccplant client consume-secret 2>/dev/null); then " +
 		"unset secret_value; break; fi; sleep 2; done; " +
 		"test \"$attempt\" -lt 90 || exit 30; " +
-		"if ccplant client consume-secret >/dev/null 2>&1; then exit 31; fi; " +
+		"if ccplant client consume-secret >/dev/null 2>&1; then exit 31; fi; " + pause +
 		"for attempt in $(seq 1 60); do " +
 		"if secret_value=$(ccplant client consume-secret 2>/dev/null); then " +
 		"unset secret_value; break; fi; sleep 2; done; " +

@@ -36,16 +36,22 @@ type slackBotRelayFrame struct {
 	Params struct {
 		Update struct {
 			Kind    string `json:"sessionUpdate"`
-			Content struct{ Type, Text string }
+			Content json.RawMessage
 		}
 	}
 }
 
 func (f slackBotRelayFrame) agentText() string {
-	if f.Method == "session/update" && f.Params.Update.Kind == "agent_message_chunk" && f.Params.Update.Content.Type == "text" {
-		return f.Params.Update.Content.Text
+	// ACP tool calls use an array for content. Decode only assistant text blocks.
+	update := f.Params.Update
+	if f.Method != "session/update" || update.Kind != "agent_message_chunk" {
+		return ""
 	}
-	return ""
+	var content struct{ Type, Text string }
+	if json.Unmarshal(update.Content, &content) != nil || content.Type != "text" {
+		return ""
+	}
+	return content.Text
 }
 
 // TestSlackBotOfflineDelivery verifies the production Slack event path without
@@ -81,8 +87,9 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay, verifySharedCredent
 	c := client(t)
 	name := apitest.UniqueName()
 	channelName := "slackbot-" + name
-	replyMarker := name + "-relay-reply"
-	firstReplyMarker := name + "-first-reply"
+	// Independent nonces prevent a replayed first answer satisfying the second turn.
+	replyMarker := strings.TrimPrefix(apitest.UniqueName(), "e2e-")
+	firstReplyMarker := strings.TrimPrefix(name, "e2e-")
 	rootTS := fmt.Sprintf("%d.000001", time.Now().Unix())
 	searchPath := "/search?scope=user&tag.e2e_run=" + url.QueryEscape(name)
 	var botPath string
@@ -147,6 +154,8 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay, verifySharedCredent
 		// Keep the bot paused so no Socket Mode worker can contact Slack. Each
 		// synthetic request opts into active event evaluation locally.
 		"name": name, "scope": "user", "status": "paused",
+		// This personal fixture must not depend on unrelated team settings.
+		"teams":                 []string{},
 		"allowed_event_types":   []string{"app_mention", "message"},
 		"allowed_channel_names": []string{channelName},
 		// Tokens satisfy normal SlackBot configuration but are never sent to Slack.
@@ -160,6 +169,11 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay, verifySharedCredent
 			// agent_type intentionally exists only in the profile. This catches a
 			// SlackBot fallback overriding the authoritative profile resolution.
 		},
+	}
+	if verifyReplay {
+		// Worker SSE requires an active bot. No App token means this fixture
+		// cannot establish a Slack Socket Mode connection during the replay.
+		delete(botConfig, "app_token")
 	}
 	if verifySharedCredential {
 		var user struct {
@@ -223,17 +237,28 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay, verifySharedCredent
 		return
 	}
 	waitForSessionStatus(t, c, name, sessionID, 4*time.Minute, "active", "running", "stable")
-	waitForSingleRunningOwner(t, c, sessionID, pool, 90*time.Second)
+	// A personal sender may not enumerate runners. Restrict the optional
+	// administrator credential to this inventory check only.
+	inventory := c
+	if bearer := strings.TrimSpace(os.Getenv("E2E_RUNNER_ADMIN_BEARER")); bearer != "" {
+		inventory = c.WithBearer(bearer)
+	}
+	waitForSingleRunningOwner(t, inventory, sessionID, pool, 90*time.Second)
+	waitForSlackBotRouteReply(t, c, sessionID, firstReplyMarker, 3*time.Minute)
 	if verifyReplay {
 		if first.RelayCursor == nil || *first.RelayCursor != "-1" {
 			t.Fatal("new SlackBot session did not request replay from the beginning")
 		}
-		waitForSlackBotRouteReply(t, c, sessionID, firstReplyMarker, 3*time.Minute)
 		query := url.Values{
 			"slackbot_id": {created.ID}, "channel": {"C-E2E"}, "thread_ts": {rootTS},
 			"workspace_id": {"T-E2E"}, "member_id": {"U-E2E"},
 		}
+		events := "/internal/slack-worker/sessions/" + url.PathEscape(sessionID) + "/events?" + query.Encode()
+		requestSlackWorker(t, c, workerToken, http.MethodGet, events, nil, nil, http.StatusForbidden)
+		request(t, c, http.MethodPut, botPath, map[string]string{"status": "active"}, nil, http.StatusOK)
 		waitForSlackBotReplayedReply(t, c, sessionID, query, workerToken, *first.RelayCursor, firstReplyMarker)
+		request(t, c, http.MethodPut, botPath, map[string]string{"status": "paused"}, nil, http.StatusOK)
+		requestSlackWorker(t, c, workerToken, http.MethodGet, events, nil, nil, http.StatusForbidden)
 	}
 
 	secondTS := fmt.Sprintf("%d.000002", time.Now().Unix())
@@ -241,18 +266,11 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay, verifySharedCredent
 	if second.DryRun || second.Decision != "create_or_reuse" {
 		t.Fatalf("reused offline delivery was not admitted: %+v", second)
 	}
-	if verifyReplay && second.Session == nil {
-		// When ingress finds the thread assignment, it sends directly to that
-		// session. The simulator records the send without invoking /start.
-		if !slices.Contains(second.SideEffects, "send_message_to_session") {
-			t.Fatalf("offline delivery did not route to the assigned thread: %+v", second)
-		}
-	} else {
-		if second.Session == nil || second.Session.ID != sessionID || !second.Session.Reused {
-			t.Fatalf("offline delivery did not reuse session %q: %+v", sessionID, second.Session)
-		}
-		waitForSlackBotRouteReply(t, c, sessionID, replyMarker, 3*time.Minute)
+	// With the bot paused again, a recorded side effect alone is not a reply.
+	if second.Session == nil || second.Session.ID != sessionID || !second.Session.Reused {
+		t.Fatal("offline delivery did not reuse the original session")
 	}
+	waitForSlackBotRouteReply(t, c, sessionID, replyMarker, 3*time.Minute)
 	if verifyReplay && (second.RelayCursor == nil || *second.RelayCursor != "") {
 		t.Fatal("reused SlackBot session should subscribe without replaying its history")
 	}
@@ -373,4 +391,21 @@ func cleanupSlackBotDeliverySessions(t *testing.T, c *apitest.Client, searchPath
 		}
 		time.Sleep(2 * time.Second)
 	}
+}
+
+func Example_mixedSlackRelayHistory() {
+	var frames []slackBotRelayFrame
+	err := json.Unmarshal([]byte(`[
+		{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","content":[]}}},
+		{"method":"session/update","params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"prompt"}}}},
+		{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"reply"}}}}
+	]`), &frames)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	for _, frame := range frames {
+		fmt.Print(frame.agentText())
+	}
+	// Output: reply
 }

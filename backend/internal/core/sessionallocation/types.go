@@ -18,6 +18,8 @@ const (
 
 // AllocationRequest is the cluster-visible request consumed by allocator workers.
 type AllocationRequest struct {
+	AllocationID       string                           `json:"allocation_id"`
+	Generation         int64                            `json:"generation"`
 	SessionID          string                           `json:"session_id"`
 	ManagerID          string                           `json:"manager_id,omitempty"`
 	Request            *entities.RunServerRequest       `json:"request"`
@@ -47,6 +49,9 @@ type RuntimeProfileSnapshot struct {
 }
 
 type AllocationResult struct {
+	ManagerID          string `json:"manager_id,omitempty"`
+	AllocationID       string `json:"allocation_id"`
+	Generation         int64  `json:"generation"`
 	Status             Status `json:"status"`
 	Message            string `json:"message,omitempty"`
 	AllocatedSessionID string `json:"allocated_session_id,omitempty"`
@@ -72,4 +77,10 @@ func RequirementsFromRunServerRequest(req *entities.RunServerRequest) Requiremen
 		Sandbox:   true, // Always enabled
 		DinD:      req.Docker != nil && req.Docker.Enabled,
 	}
+}
+
+// MatchesClaim covers a single assignment, including recreation of the same
+// session. ManagerID is supplied by the authenticated manager adapter.
+func (r AllocationResult) MatchesClaim(a *AllocationRequest) bool {
+	return a != nil && a.Status == StatusAllocating && a.AllocationID != "" && a.AllocationID == r.AllocationID && a.Generation > 0 && a.Generation == r.Generation && a.ManagerID == r.ManagerID
 }

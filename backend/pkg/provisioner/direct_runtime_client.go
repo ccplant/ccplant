@@ -28,6 +28,7 @@ import (
 )
 
 type directRuntimeWorker struct {
+	server         *Server
 	heartbeat      heartbeat.Observer
 	cfg            *sessionsettings.ParentRuntimeConfig
 	client         *http.Client
@@ -65,11 +66,12 @@ func (t *directRuntimeTransport) RoundTrip(req *http.Request) (*http.Response, e
 	return t.upstream.RoundTrip(req)
 }
 
-func runDirectRuntimeClient(ctx context.Context, transport http.RoundTripper, cfg *sessionsettings.ParentRuntimeConfig, instanceID string, provisionerPort int) {
+func runDirectRuntimeClient(ctx context.Context, transport http.RoundTripper, cfg *sessionsettings.ParentRuntimeConfig, instanceID string, provisionerPort int, server *Server) {
 	if cfg == nil || !cfg.Enabled || cfg.Endpoint == "" || cfg.SessionID == "" || cfg.Token == "" || cfg.Generation <= 0 {
 		return
 	}
 	w := newDirectRuntimeWorker(transport, cfg, instanceID, provisionerPort)
+	w.server = server
 	go w.reportStatus(ctx)
 	w.run(ctx)
 }
@@ -135,6 +137,9 @@ func (w *directRuntimeWorker) localStatus(ctx context.Context) string {
 	// instead of repeatedly pushing values it must reject with HTTP 503.
 	if provisionerStatus == string(StatusPending) || provisionerStatus == string(StatusProvisioning) {
 		return "starting"
+	}
+	if provisionerStatus == "paused" || provisionerStatus == string(statusStopping) {
+		return ""
 	}
 	if provisionerStatus != string(StatusReady) {
 		return provisionerStatus
@@ -377,6 +382,11 @@ func (w *directRuntimeWorker) execute(ctx context.Context, command core.Command)
 }
 
 func (w *directRuntimeWorker) executeRequest(commandCtx context.Context, command core.Command) {
+	if command.Path == core.RuntimeLifecyclePath {
+		code := w.lifecycle(commandCtx, command)
+		_ = w.postFrames(commandCtx, []core.ResponseFrame{{ID: uuid.NewString(), RequestID: command.ID, CommandStreamID: command.StreamID, Status: code, Done: true, CreatedAt: time.Now().UTC()}})
+		return
+	}
 	if command.Method == http.MethodPost && (command.Path == "/internal/session-prompt" || command.Path == "/internal/session-interrupt-prompt") {
 		// Direct runtime sessions expose an ACP bridge. Force the ACP prompt path
 		// here instead of guessing an HTTP endpoint from the configured agent name.
@@ -408,7 +418,7 @@ func (w *directRuntimeWorker) executeRequest(commandCtx context.Context, command
 			"snapshot_id": query.Get("snapshot_id"),
 			"park_herdr":  query.Get("park_herdr") == "true",
 		})
-		err := executeControlCommand(commandCtx, w.client, w.checkpointAgentType(commandCtx), controlCommand{Type: "checkpoint_session_state", Payload: payload})
+		err := executeControlCommand(commandCtx, w.client, w.checkpointAgentType(commandCtx), controlCommand{Type: "checkpoint_session_state", Payload: payload, runtime: w.cfg})
 		if status := sessionSetupCheckpointStatus(err); status != 0 {
 			_ = w.postFrames(commandCtx, []core.ResponseFrame{{ID: uuid.NewString(), RequestID: command.ID, CommandStreamID: command.StreamID, Sequence: 0, Status: status, Done: true, CreatedAt: time.Now().UTC()}})
 			return
@@ -424,7 +434,16 @@ func (w *directRuntimeWorker) executeRequest(commandCtx context.Context, command
 	if command.Path == "/herdr/rpc" || command.Path == "/herdr/events" {
 		targetBase = w.provisionerURL
 	}
-	target := targetBase + command.Path
+	path := command.Path
+	sandbox := path == core.SandboxDomainsPath
+	if sandbox {
+		if w.cfg == nil || w.cfg.SessionID == "" || command.SessionID != w.cfg.SessionID || command.ManagerID != command.SessionID || command.RemoteSessionID == "" || command.SandboxGeneration <= 0 || command.SandboxGeneration != w.cfg.Generation || command.Method != http.MethodGet || command.RawQuery != "" || len(command.Body) != 0 || os.Getenv("PROVISIONER_TOKEN") == "" {
+			w.postExecutionError(commandCtx, command, errors.New("sandbox domain authorization rejected"))
+			return
+		}
+		targetBase, path = w.provisionerURL, "/sandbox-domains"
+	}
+	target := targetBase + path
 	if command.RawQuery != "" {
 		target += "?" + command.RawQuery
 	}
@@ -433,10 +452,16 @@ func (w *directRuntimeWorker) executeRequest(commandCtx context.Context, command
 		w.postExecutionError(commandCtx, command, err)
 		return
 	}
-	req.Header = http.Header(command.Headers).Clone()
+	client := w.client
+	if sandbox {
+		req.Header.Set("Authorization", "Bearer "+os.Getenv("PROVISIONER_TOKEN"))
+		client = &http.Client{Transport: w.client.Transport, Timeout: w.client.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	} else {
+		req.Header = http.Header(command.Headers).Clone()
+	}
 	telemetry.InjectHTTP(commandCtx, req)
 	upstreamStartedAt := time.Now()
-	resp, err := w.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		w.postExecutionError(commandCtx, command, err)
 		return

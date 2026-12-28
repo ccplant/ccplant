@@ -59,23 +59,37 @@ const (
 
 // User represents a user domain entity
 type User struct {
-	namedAPIToken   bool
-	id              UserID
-	userType        UserType
-	username        string
-	email           *string
-	displayName     *string
-	avatarURL       *string
-	status          UserStatus
-	roles           []Role
-	permissions     []Permission
-	envFile         string
-	createdAt       time.Time
-	lastUsedAt      *time.Time
-	githubInfo      *GitHubUserInfo
-	teamID          string // For service accounts only
-	resolvedTeamIDs []string
-	teamsResolved   bool
+	githubDefaults       []Permission
+	namedAPIToken        bool
+	profileDefaults      []Permission
+	storageDefaults      []Permission
+	settingsDefaults     []Permission
+	userFileDefaults     []Permission
+	shareDefaults        []Permission
+	oneTimeDefaults      []Permission
+	runnerDefaults       []Permission
+	notificationDefaults []Permission
+	membershipDefaults   []Permission
+	sessionDefaults      []Permission
+	poolDefaults         []Permission
+	codexDefaults        []Permission
+	antigravityDefaults  []Permission
+	id                   UserID
+	userType             UserType
+	username             string
+	email                *string
+	displayName          *string
+	avatarURL            *string
+	status               UserStatus
+	roles                []Role
+	permissions          []Permission
+	envFile              string
+	createdAt            time.Time
+	lastUsedAt           *time.Time
+	githubInfo           *GitHubUserInfo
+	teamID               string // For service accounts only
+	resolvedTeamIDs      []string
+	teamsResolved        bool
 }
 
 // Clone returns a request-local copy. Authentication services may cache User
@@ -204,49 +218,99 @@ type GitHubTeamMembership struct {
 // NewUser creates a new user
 func NewUser(id UserID, userType UserType, username string) *User {
 	now := time.Now()
-	return &User{
+	user := &User{
 		id:          id,
 		userType:    userType,
 		username:    username,
 		status:      UserStatusActive,
 		roles:       []Role{RoleUser},
-		permissions: []Permission{PermissionSessionCreate, PermissionSessionRead},
+		permissions: append([]Permission{PermissionSessionCreate, PermissionSessionRead}, DefaultInteractiveResourcePermissions()...),
 		createdAt:   now,
 		lastUsedAt:  &now,
 	}
+	user.refreshGitHubDefaults()
+	user.refreshProfileDefaults()
+	user.refreshStorageDefaults()
+	user.refreshShareDefaults()
+	user.refreshOneTimeDefaults()
+	user.refreshMembershipDefaults()
+	user.refreshRunnerDefaults()
+	user.refreshPoolDefaults()
+	user.refreshSessionDefaults()
+	user.refreshCodexDefaults()
+	user.refreshAntigravityDefaults()
+	user.refreshSettingsDefaults()
+	user.refreshUserFileDefaults()
+	return user
 }
 
 // NewGitHubUser creates a new GitHub user
 func NewGitHubUser(id UserID, username, email string, githubInfo *GitHubUserInfo) *User {
 	now := time.Now()
-	return &User{
+	user := &User{
 		id:          id,
 		userType:    UserTypeGitHub,
 		username:    username,
 		email:       &email,
 		status:      UserStatusActive,
 		roles:       []Role{RoleUser},
-		permissions: []Permission{PermissionSessionCreate, PermissionSessionRead},
+		permissions: append([]Permission{PermissionSessionCreate, PermissionSessionRead}, DefaultInteractiveResourcePermissions()...),
 		createdAt:   now,
 		lastUsedAt:  &now,
 		githubInfo:  githubInfo,
 	}
+	user.refreshGitHubDefaults()
+	user.refreshProfileDefaults()
+	user.refreshStorageDefaults()
+	user.refreshShareDefaults()
+	user.refreshOneTimeDefaults()
+	user.refreshMembershipDefaults()
+	user.refreshRunnerDefaults()
+	user.refreshPoolDefaults()
+	user.refreshSessionDefaults()
+	user.refreshCodexDefaults()
+	user.refreshAntigravityDefaults()
+	user.refreshSettingsDefaults()
+	user.refreshUserFileDefaults()
+	return user
+}
+
+// NewParentProxyUser intentionally skips every interactive role expansion.
+func NewParentProxyUser(id UserID, team string, op Permission) *User {
+	if id == "" || op != PermissionSessionResume && op != PermissionSessionTerminate {
+		return nil
+	}
+	return &User{id: id, userType: UserTypeServiceAccount, username: string(id), status: UserStatusActive, roles: []Role{RoleUser}, teamID: team, namedAPIToken: true, permissions: []Permission{op}}
 }
 
 // NewServiceAccountUser creates a new service account user
 func NewServiceAccountUser(id UserID, teamID string, permissions []Permission) *User {
 	now := time.Now()
-	return &User{
+	user := &User{
 		id:          id,
 		userType:    UserTypeServiceAccount,
 		username:    string(id),
 		status:      UserStatusActive,
 		roles:       []Role{RoleUser},
-		permissions: permissions,
+		permissions: slices.Clone(permissions),
 		createdAt:   now,
 		lastUsedAt:  &now,
 		teamID:      teamID,
 	}
+	user.refreshGitHubDefaults()
+	user.refreshProfileDefaults()
+	user.refreshStorageDefaults()
+	user.refreshShareDefaults()
+	user.refreshOneTimeDefaults()
+	user.refreshMembershipDefaults()
+	user.refreshRunnerDefaults()
+	user.refreshPoolDefaults()
+	user.refreshSessionDefaults()
+	user.refreshCodexDefaults()
+	user.refreshAntigravityDefaults()
+	user.refreshSettingsDefaults()
+	user.refreshUserFileDefaults()
+	return user
 }
 
 // ID returns the user ID
@@ -355,6 +419,7 @@ func (u *User) SetRoles(roles []Role) error {
 	}
 	u.roles = make([]Role, len(roles))
 	copy(u.roles, roles)
+	u.refreshGitHubDefaults()
 	return nil
 }
 
@@ -362,6 +427,19 @@ func (u *User) SetRoles(roles []Role) error {
 func (u *User) SetPermissions(permissions []Permission) {
 	u.permissions = make([]Permission, len(permissions))
 	copy(u.permissions, permissions)
+	u.refreshGitHubDefaults()
+	u.refreshProfileDefaults()
+	u.refreshStorageDefaults()
+	u.refreshShareDefaults()
+	u.refreshOneTimeDefaults()
+	u.refreshMembershipDefaults()
+	u.refreshRunnerDefaults()
+	u.refreshPoolDefaults()
+	u.refreshSessionDefaults()
+	u.refreshCodexDefaults()
+	u.refreshAntigravityDefaults()
+	u.refreshSettingsDefaults()
+	u.refreshUserFileDefaults()
 }
 
 // AddPermission adds a permission to the user
@@ -373,6 +451,19 @@ func (u *User) AddPermission(permission Permission) {
 		}
 	}
 	u.permissions = append(u.permissions, permission)
+	u.refreshGitHubDefaults()
+	u.refreshProfileDefaults()
+	u.refreshStorageDefaults()
+	u.refreshShareDefaults()
+	u.refreshOneTimeDefaults()
+	u.refreshMembershipDefaults()
+	u.refreshRunnerDefaults()
+	u.refreshPoolDefaults()
+	u.refreshSessionDefaults()
+	u.refreshCodexDefaults()
+	u.refreshAntigravityDefaults()
+	u.refreshSettingsDefaults()
+	u.refreshUserFileDefaults()
 }
 
 // RemovePermission removes a permission from the user
@@ -380,6 +471,19 @@ func (u *User) RemovePermission(permission Permission) {
 	for i, p := range u.permissions {
 		if p == permission {
 			u.permissions = append(u.permissions[:i], u.permissions[i+1:]...)
+			u.refreshGitHubDefaults()
+			u.refreshProfileDefaults()
+			u.refreshStorageDefaults()
+			u.refreshShareDefaults()
+			u.refreshOneTimeDefaults()
+			u.refreshMembershipDefaults()
+			u.refreshRunnerDefaults()
+			u.refreshPoolDefaults()
+			u.refreshSessionDefaults()
+			u.refreshCodexDefaults()
+			u.refreshAntigravityDefaults()
+			u.refreshSettingsDefaults()
+			u.refreshUserFileDefaults()
 			return
 		}
 	}
@@ -422,8 +526,105 @@ func (u *User) Activate() error {
 
 // HasPermission checks if the user has a specific permission
 func (u *User) HasPermission(permission Permission) bool {
+	if slices.Contains(SlackBotPermissions(), permission) || slices.Contains(WebhookPermissions(), permission) || slices.Contains(SchedulePermissions(), permission) {
+		return !u.namedAPIToken || slices.Contains(u.permissions, permission)
+	}
+	if slices.Contains(NotificationPermissions(), permission) {
+		return slices.Contains(u.permissions, permission) || !u.namedAPIToken && slices.Contains(u.notificationDefaults, permission)
+	}
+	if slices.Contains(RunnerPermissions(), permission) {
+		if permission != PermissionRunnerLogs && (u.UserType() == UserTypeServiceAccount || !u.IsAdmin() && !slices.Contains(u.permissions, PermissionAdmin)) {
+			return false
+		}
+		return slices.Contains(u.permissions, permission) || !u.namedAPIToken && (u.IsAdmin() || slices.Contains(u.runnerDefaults, permission))
+	}
+	if slices.Contains(SystemSettingsPermissions(), permission) {
+		admin := u.IsAdmin() || slices.Contains(u.permissions, PermissionAdmin)
+		return admin && (!u.namedAPIToken || slices.Contains(u.permissions, permission))
+	}
+	if slices.Contains(MemoryPermissions(), permission) {
+		return slices.Contains(u.permissions, permission)
+	}
+	if IsSessionOperation(permission) {
+		return slices.Contains(u.permissions, permission) || (!u.namedAPIToken && (u.IsAdmin() || slices.Contains(u.sessionDefaults, permission)))
+	}
+	if slices.Contains(SessionPoolPermissions(), permission) {
+		return slices.Contains(u.permissions, permission) || (!u.namedAPIToken && (u.IsAdmin() || slices.Contains(u.poolDefaults, permission)))
+	}
+	if slices.Contains(APITokenPermissions(), permission) {
+		return slices.Contains(u.permissions, permission) || (!u.namedAPIToken && slices.Contains(InheritLegacyAPITokenPermissions(u.permissions, u.IsAdmin()), permission))
+	}
+	if slices.Contains(LocalUserPermissions(), permission) {
+		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission)
+	}
+	if slices.Contains(SharePermissions(), permission) {
+		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.shareDefaults, permission)
+	}
+	if slices.Contains(AuditPermissions(), permission) {
+		return u.CanAdministerAudit() && (!u.namedAPIToken || slices.Contains(u.permissions, permission))
+	}
+	if slices.Contains(SessionManagerPermissions(), permission) {
+		if permission == PermissionSessionManagerAvailable && !u.namedAPIToken {
+			return u.HasPermission(PermissionSettingsList)
+		}
+		if permission == PermissionSessionManagerAdminLogs && !u.IsAdmin() && !slices.Contains(u.permissions, PermissionAdmin) {
+			return false
+		}
+		return slices.Contains(u.permissions, permission) || (!u.namedAPIToken && slices.Contains(InheritLegacySessionManagerPermissions(u.permissions, u.IsAdmin()), permission))
+	}
+	if slices.Contains(AddonPermissions(), permission) {
+		if slices.Contains(SystemAddonPermissions(), permission) && !u.IsAdmin() && !slices.Contains(u.permissions, PermissionAdmin) {
+			return false
+		}
+		return slices.Contains(u.permissions, permission) || (!u.namedAPIToken && slices.Contains(InheritLegacyAddonPermissions(u.permissions, u.IsAdmin()), permission))
+	}
+	if slices.Contains(CodexPermissions(), permission) {
+		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.codexDefaults, permission)
+	}
+	if slices.Contains(AntigravityPermissions(), permission) {
+		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.antigravityDefaults, permission)
+	}
+	if slices.Contains(MembershipPermissions(), permission) {
+		return slices.Contains(u.permissions, permission) || (!u.namedAPIToken && (u.IsAdmin() || slices.Contains(u.membershipDefaults, permission)))
+	}
+	if slices.Contains(TeamPermissions(), permission) {
+		return slices.Contains(u.permissions, permission) || (!u.namedAPIToken && slices.Contains(InheritLegacyTeamPermissions(u.permissions, u.IsAdmin()), permission))
+	}
+	if slices.Contains(SettingsPermissions(), permission) {
+		return slices.Contains(u.permissions, permission) || (!u.namedAPIToken && (u.IsAdmin() || slices.Contains(u.settingsDefaults, permission)))
+	}
+	if slices.Contains(UserFilePermissions(), permission) {
+		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.userFileDefaults, permission)
+	}
+	if slices.Contains(StoragePermissions(), permission) {
+		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.storageDefaults, permission)
+	}
+	if slices.Contains(SlackIdentityPermissions(), permission) || slices.Contains(SandboxPolicyPermissions(), permission) {
+		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission)
+	}
+	if slices.Contains(SettingsSecretPermissions(), permission) {
+		if u.namedAPIToken {
+			return slices.Contains(u.permissions, permission)
+		}
+		return slices.Contains(InheritLegacySettingsSecretPermissions(u.permissions, u.IsAdmin()), permission)
+	}
+	if slices.Contains(CredentialPermissions(), permission) {
+		return slices.Contains(u.CredentialPermissions(), permission)
+	}
+	if slices.Contains(OneTimeSecretPermissions(), permission) {
+		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.oneTimeDefaults, permission)
+	}
+	if slices.Contains(SessionSecretPermissions(), permission) {
+		return slices.Contains(u.permissions, permission) || (!u.namedAPIToken && slices.Contains(InheritLegacySessionSecretPermissions(u.permissions, u.IsAdmin()), permission))
+	}
 	if slices.Contains(SandboxDomainPermissions(), permission) {
 		return slices.Contains(u.SandboxDomainPermissions(), permission)
+	}
+	if legacy := GoogleConnectionLegacyPermission(permission); legacy != "" {
+		if legacy == PermissionAdmin && !u.CanAdministerGoogleConnections() {
+			return false
+		}
+		return slices.Contains(u.GoogleConnectionPermissions(), permission)
 	}
 	if legacy := GitHubConnectionLegacyPermission(permission); legacy != "" {
 		if legacy == PermissionAdmin && !u.CanAdministerGitHubConnections() {
@@ -431,13 +632,11 @@ func (u *User) HasPermission(permission Permission) bool {
 		}
 		return slices.Contains(u.GitHubConnectionPermissions(), permission)
 	}
-	if legacy := legacyWorkspacePermission(permission); legacy != "" {
-		return u.IsAdmin() || slices.Contains(u.permissions, permission) ||
-			(!u.namedAPIToken && slices.Contains(u.permissions, legacy))
+	if slices.Contains(WorkspacePermissions(), permission) {
+		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission)
 	}
-	if legacy := legacyProfilePermission(permission); legacy != "" || permission == PermissionProfileTransfer {
-		return u.IsAdmin() || slices.Contains(u.permissions, permission) ||
-			(!u.namedAPIToken && legacy != "" && slices.Contains(u.permissions, legacy))
+	if permission == PermissionSlackPostingConfigure || slices.Contains(ProfilePermissions(), permission) {
+		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.profileDefaults, permission)
 	}
 	if permission == PermissionPersonalAPIKeyRevoke {
 		return u.UserType() != UserTypeServiceAccount && (u.IsAdmin() || slices.Contains(u.permissions, permission))

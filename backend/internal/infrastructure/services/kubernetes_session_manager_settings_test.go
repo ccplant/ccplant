@@ -14,16 +14,18 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/kubernetes/fake"
-
+	"github.com/takutakahashi/agentapi-proxy/internal/core/sessionallocation"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"github.com/takutakahashi/agentapi-proxy/pkg/logger"
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 type fakeSettingsRepository struct {
@@ -31,6 +33,7 @@ type fakeSettingsRepository struct {
 }
 
 type fakeUserFileRepository struct {
+	portrepos.UserFileRepository
 	files map[string][]*entities.UserFile
 }
 
@@ -127,33 +130,11 @@ func TestBuildSessionSettings_ProjectsSelectedProfileSecrets(t *testing.T) {
 	require.Contains(t, got.UnsyncedFilePaths, "/home/agentapi/.projected-secret")
 }
 
-func (r *fakeUserFileRepository) Save(_ context.Context, userID string, file *entities.UserFile) error {
-	r.files[userID] = append(r.files[userID], file)
-	return nil
-}
-
-func (r *fakeUserFileRepository) FindByID(_ context.Context, userID, fileID string) (*entities.UserFile, error) {
-	for _, file := range r.files[userID] {
-		if file.ID() == fileID {
-			return file, nil
-		}
+func (r *fakeUserFileRepository) ForSession(ctx context.Context, session, owner string, grant auth.UserFileUseGrant) ([]*entities.UserFile, error) {
+	if !grant.Matches(ctx, session, owner) {
+		return nil, portrepos.ErrUserFileDenied
 	}
-	return nil, fmt.Errorf("user file not found: %s", fileID)
-}
-
-func (r *fakeUserFileRepository) List(_ context.Context, userID string) ([]*entities.UserFile, error) {
-	return r.files[userID], nil
-}
-
-func (r *fakeUserFileRepository) Delete(_ context.Context, userID, fileID string) error {
-	files := r.files[userID]
-	for i, file := range files {
-		if file.ID() == fileID {
-			r.files[userID] = append(files[:i], files[i+1:]...)
-			return nil
-		}
-	}
-	return fmt.Errorf("user file not found: %s", fileID)
+	return r.files[owner], nil
 }
 
 func TestBuildSessionSettings_UserFilesComeFromInjectedRepository(t *testing.T) {
@@ -183,7 +164,10 @@ func TestBuildSessionSettings_UserFilesComeFromInjectedRepository(t *testing.T) 
 	session := NewKubernetesSession("test-session", req,
 		"test-deploy", "test-service", "test-pvc", "test-ns", 9000, nil, nil)
 
-	settings := manager.buildSessionSettings(context.Background(), session, req, nil)
+	if got := manager.buildSessionSettings(context.Background(), session, req, nil); len(got.Files) != 0 {
+		t.Fatal("unauthenticated request received user files")
+	}
+	settings := manager.buildSessionSettings(credentialAllocationFixture(req), session, req, nil)
 	if len(settings.Files) != 1 {
 		t.Fatalf("managed files count = %d, want 1", len(settings.Files))
 	}
@@ -203,7 +187,7 @@ func TestBuildSessionSettings_TeamScopeUsesSessionUserCredentialsWhenSelected(t 
 			}}),
 		},
 		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "agentapi-agent-files-org-team-a", Namespace: "test-ns"},
+			ObjectMeta: metav1.ObjectMeta{Name: "agentapi-agent-files-org-team-a", Namespace: "test-ns", Annotations: map[string]string{"agentapi.proxy/credentials-name": "org/team-a"}},
 			Data: sessionsettings.FilesToSecretData([]sessionsettings.ManagedFile{{
 				Path:    sessionsettings.ManagedFileTypes[sessionsettings.FileTypeCodexAuth],
 				Content: `{"tokens":{"access_token":"team-token"}}`,
@@ -222,7 +206,7 @@ func TestBuildSessionSettings_TeamScopeUsesSessionUserCredentialsWhenSelected(t 
 	session := NewKubernetesSession("test-session", &entities.RunServerRequest{UserID: "test-user"},
 		"test-deploy", "test-service", "test-pvc", "test-ns", 9000, nil, nil)
 
-	settings := manager.buildSessionSettings(context.Background(), session, &entities.RunServerRequest{
+	settings := manager.buildSessionSettings(credentialAllocationFixture(&entities.RunServerRequest{UserID: "test-user"}), session, &entities.RunServerRequest{
 		UserID:           "test-user",
 		Scope:            entities.ScopeTeam,
 		TeamID:           "org/team-a",
@@ -247,7 +231,7 @@ func TestBuildSessionSettings_PersonalTeamProfileKeepsTeamSettingsAndUsesPersona
 			}}),
 		},
 		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "agentapi-agent-files-org-team-a", Namespace: "test-ns"},
+			ObjectMeta: metav1.ObjectMeta{Name: "agentapi-agent-files-org-team-a", Namespace: "test-ns", Annotations: map[string]string{"agentapi.proxy/credentials-name": "org/team-a"}},
 			Data: sessionsettings.FilesToSecretData([]sessionsettings.ManagedFile{{
 				Path: sessionsettings.ManagedFileTypes[sessionsettings.FileTypeCodexAuth], Content: `{"owner":"team"}`,
 			}}),
@@ -275,7 +259,7 @@ func TestBuildSessionSettings_PersonalTeamProfileKeepsTeamSettingsAndUsesPersona
 		UserID: "test-user", Scope: entities.ScopeUser, SettingsTeamID: "org/team-a", CredentialSource: "session_user",
 	}
 	session := NewKubernetesSession("test-session", req, "test-deploy", "test-service", "test-pvc", "test-ns", 9000, nil, nil)
-	settings := manager.buildSessionSettings(context.Background(), session, req, nil)
+	settings := manager.buildSessionSettings(credentialAllocationFixture(req), session, req, nil)
 	require.Len(t, settings.Files, 1)
 	require.JSONEq(t, `{"owner":"personal"}`, settings.Files[0].Content)
 	require.Equal(t, "team", settings.Env["TEAM_ONLY"])
@@ -345,7 +329,7 @@ func TestBuildSessionSettings_GitHubSenderCredentialsFallBackToTeam(t *testing.T
 			objects := []runtime.Object{
 				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "test-ns"}},
 				&corev1.Secret{
-					ObjectMeta: metav1.ObjectMeta{Name: "agentapi-agent-files-org-team-a", Namespace: "test-ns"},
+					ObjectMeta: metav1.ObjectMeta{Name: "agentapi-agent-files-org-team-a", Namespace: "test-ns", Annotations: map[string]string{"agentapi.proxy/credentials-name": "org/team-a"}},
 					Data: sessionsettings.FilesToSecretData([]sessionsettings.ManagedFile{{
 						Path: sessionsettings.ManagedFileTypes[sessionsettings.FileTypeCodexAuth], Content: `{"tokens":{"access_token":"team-token"}}`,
 					}}),
@@ -374,7 +358,7 @@ func TestBuildSessionSettings_GitHubSenderCredentialsFallBackToTeam(t *testing.T
 				Scope: entities.ScopeTeam, TeamID: "org/team-a", CredentialSource: "github_sender",
 			}
 			session := NewKubernetesSession("test-session", req, "test-deploy", "test-service", "test-pvc", "test-ns", 9000, nil, nil)
-			settings := manager.buildSessionSettings(context.Background(), session, req, nil)
+			settings := manager.buildSessionSettings(credentialAllocationFixture(req), session, req, nil)
 			if len(settings.Files) != 1 {
 				t.Fatalf("managed files count = %d, want 1", len(settings.Files))
 			}
@@ -417,7 +401,7 @@ func TestBuildSessionSettings_GitHubSenderAuthAndEnvironmentOverrideTeam(t *test
 	}
 	session := NewKubernetesSession("test-session", req,
 		"test-deploy", "test-service", "test-pvc", "test-ns", 9000, nil, nil)
-	settings := manager.buildSessionSettings(context.Background(), session, req, nil)
+	settings := manager.buildSessionSettings(credentialAllocationFixture(req), session, req, nil)
 
 	for key, want := range map[string]string{
 		"SHARED": "sender", "TEAM_ONLY": "team-value", "SENDER_ONLY": "sender-value",
@@ -1093,7 +1077,7 @@ func TestBuildSessionSettings_CredentialsRepoMergesKVAndLegacySecret(t *testing.
 
 	session := NewKubernetesSession("test-session", &entities.RunServerRequest{UserID: "test-user"},
 		"test-deploy", "test-service", "test-pvc", "test-ns", 9000, nil, nil)
-	settings := manager.buildSessionSettings(context.Background(), session, &entities.RunServerRequest{
+	settings := manager.buildSessionSettings(credentialAllocationFixture(&entities.RunServerRequest{UserID: "test-user"}), session, &entities.RunServerRequest{
 		UserID: "test-user",
 	}, nil)
 
@@ -1135,7 +1119,7 @@ func TestResolveAutoAgentType_CredentialsRepoCodexAuth(t *testing.T) {
 		},
 	})
 
-	got := manager.resolveAutoAgentType(context.Background(), &entities.RunServerRequest{
+	got := manager.resolveAutoAgentType(credentialAllocationFixture(&entities.RunServerRequest{UserID: "test-user"}), &entities.RunServerRequest{
 		UserID:    "test-user",
 		AgentType: "auto",
 	})
@@ -1243,4 +1227,8 @@ func TestBuildSessionSettings_ProfileSelectsTeamSettings(t *testing.T) {
 	if settings.Env["CLAUDE_CODE_OAUTH_TOKEN"] != "team-oauth" || settings.Env["SHARED"] != "team" || settings.Env["PERSONAL_ONLY"] != "" {
 		t.Fatal("personal settings overrode selected team")
 	}
+}
+
+func credentialAllocationFixture(req *entities.RunServerRequest) context.Context {
+	return auth.WithCredentialAllocation(context.Background(), &sessionallocation.AllocationRequest{Status: sessionallocation.StatusAllocating, SessionID: "test-session", Request: req})
 }

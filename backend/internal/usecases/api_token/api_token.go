@@ -7,12 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
+
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/apitoken"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 // maxIDRetries is the number of times Create retries with a freshly generated
@@ -33,8 +34,6 @@ type AuthService interface {
 
 // CreateAPITokenInput is the request to create a new token.
 type CreateAPITokenInput struct {
-	// Caller is the authenticated user creating the token.
-	Caller *entities.User
 	// Name is the human-readable token name (optional but recommended).
 	Name string
 	// Scope is "user" or "team".
@@ -67,42 +66,22 @@ func NewCreateAPITokenUseCase(repo repositories.APITokenRepository, authService 
 
 // Execute creates the token.
 func (uc *CreateAPITokenUseCase) Execute(ctx context.Context, in *CreateAPITokenInput) (*CreateAPITokenOutput, error) {
-	if in == nil || in.Caller == nil {
-		return nil, errors.New("caller is required")
+	if in == nil {
+		return nil, auth.ErrAPITokenDenied
 	}
-
-	scope, err := resolveScope(in.Caller, in.Scope, in.TeamID)
+	g, owner, err := collection(ctx, entities.PermissionAPITokenIssue, in.Scope, in.TeamID)
 	if err != nil {
-		return nil, err
-	}
-	teamID := ""
-	if scope == string(entities.APITokenScopeTeam) {
-		teamID = in.TeamID
-	}
-
-	// Authorization.
-	if err := uc.authorizeCreate(in.Caller, scope, teamID); err != nil {
-		return nil, err
-	}
-
-	// Permissions must be a subset of the caller's permissions.
-	if err := validatePermissionsSubset(in.Caller, in.Permissions); err != nil {
 		return nil, err
 	}
 	if len(in.Permissions) == 0 {
 		return nil, errors.New("permissions cannot be empty")
 	}
-
-	// Identity the token authenticates as.
-	var userID entities.UserID
-	if scope == string(entities.APITokenScopeTeam) {
-		userID = serviceAccountUserID(teamID)
-	} else {
-		userID = in.Caller.ID()
+	actor, _ := auth.AuthenticatedPrincipalFromContext(ctx)
+	createdBy := entities.UserID(actor.StorageIdentity().ActorID)
+	scope, userID := entities.APITokenScopeUser, owner
+	if in.TeamID != "" {
+		scope, userID = entities.APITokenScopeTeam, auth.ServiceAccountTokenUserID(in.TeamID)
 	}
-
-	createdBy := in.Caller.ID()
-
 	// Generate ID + secret with collision-safe retry.
 	var token *entities.APIToken
 	for attempt := 0; attempt < maxIDRetries; attempt++ {
@@ -116,11 +95,12 @@ func (uc *CreateAPITokenUseCase) Execute(ctx context.Context, in *CreateAPIToken
 		}
 		token = entities.NewAPIToken(
 			id, secret, apitoken.DisplayPrefix(secret), in.Name,
-			entities.APITokenScope(scope), userID, teamID,
+			scope, userID, in.TeamID,
 			in.Permissions, in.ExpiresAt, createdBy,
 		)
-		if err := uc.repo.Create(ctx, token); err != nil {
+		if err := CreateGranted(ctx, uc.repo, g, entities.PermissionAPITokenIssue, token); err != nil {
 			if errors.Is(err, entities.ErrAPITokenAlreadyExists) {
+				token = nil
 				continue // extremely unlikely; retry with a new ID
 			}
 			return nil, fmt.Errorf("failed to persist api token: %w", err)
@@ -144,31 +124,41 @@ func (uc *CreateAPITokenUseCase) Execute(ctx context.Context, in *CreateAPIToken
 }
 
 // authorizeCreate enforces scope-based creation authorization.
-func (uc *CreateAPITokenUseCase) authorizeCreate(caller *entities.User, scope, teamID string) error {
-	if scope == string(entities.APITokenScopeUser) {
-		// Any authenticated (non-service-account) user may create personal
-		// tokens. Service accounts are team-scoped and cannot own personal
-		// tokens.
-		if caller.UserType() == entities.UserTypeServiceAccount {
-			return errors.New("service accounts cannot create personal api tokens")
+// CreateGranted is the shared issuance boundary for self-service and admin requests.
+func CreateGranted(ctx context.Context, repo repositories.APITokenRepository, g auth.APITokenGrant, op entities.Permission, t *entities.APIToken) error {
+	if (op != entities.PermissionAPITokenIssue && op != entities.PermissionLocalUserTokenCreate) || !g.Allows(ctx, op, t) {
+		return auth.ErrAPITokenDenied
+	}
+	return repo.Create(ctx, t)
+}
+
+func collection(ctx context.Context, op entities.Permission, scope, team string) (auth.APITokenGrant, entities.UserID, error) {
+	actor, ok := auth.AuthenticatedPrincipalFromContext(ctx)
+	if !ok {
+		return auth.APITokenGrant{}, "", auth.ErrAPITokenDenied
+	}
+	var owner entities.UserID
+	switch entities.APITokenScope(scope) {
+	case "", entities.APITokenScopeUser:
+		if team != "" {
+			return auth.APITokenGrant{}, "", errors.New("invalid scope for team_id")
 		}
-		return nil
+		owner = entities.UserID(actor.StorageIdentity().ActorID)
+	case entities.APITokenScopeTeam:
+		if team == "" {
+			return auth.APITokenGrant{}, "", errors.New("team_id is required for team-scoped tokens")
+		}
+	default:
+		return auth.APITokenGrant{}, "", errors.New("invalid scope")
 	}
-	// Team scope: caller must be a member of the team (admins qualify).
-	if teamID == "" {
-		return errors.New("team_id is required for team-scoped tokens")
-	}
-	if !canAccessTeam(caller, teamID) {
-		return errors.New("caller is not a member of the team")
-	}
-	return nil
+	g, err := auth.GrantAPIToken(ctx, op, owner, team, "")
+	return g, owner, err
 }
 
 // --- List ---
 
 // ListAPITokenInput is the request to list tokens.
 type ListAPITokenInput struct {
-	Caller *entities.User
 	Scope  string // "" | "user" | "team"
 	TeamID string
 }
@@ -192,58 +182,33 @@ func NewListAPITokenUseCase(repo repositories.APITokenRepository) *ListAPITokenU
 
 // Execute lists the tokens.
 func (uc *ListAPITokenUseCase) Execute(ctx context.Context, in *ListAPITokenInput) (*ListAPITokenOutput, error) {
-	if in == nil || in.Caller == nil {
-		return nil, errors.New("caller is required")
+	if in == nil {
+		return nil, auth.ErrAPITokenDenied
 	}
-
-	scope, err := resolveScope(in.Caller, in.Scope, in.TeamID)
+	g, owner, err := collection(ctx, entities.PermissionAPITokenList, in.Scope, in.TeamID)
 	if err != nil {
 		return nil, err
 	}
-
-	switch scope {
-	case string(entities.APITokenScopeUser):
-		tokens, err := uc.repo.ListByOwner(ctx, in.Caller.ID())
-		if err != nil {
-			return nil, fmt.Errorf("failed to list personal tokens: %w", err)
-		}
-		return &ListAPITokenOutput{Tokens: tokens}, nil
-	case string(entities.APITokenScopeTeam):
-		if in.TeamID == "" {
-			return nil, errors.New("team_id is required for team-scoped tokens")
-		}
-		if !canAccessTeam(in.Caller, in.TeamID) {
-			return nil, errors.New("caller is not a member of the team")
-		}
-		tokens, err := uc.repo.ListByTeam(ctx, in.TeamID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to list team tokens: %w", err)
-		}
-		return &ListAPITokenOutput{Tokens: tokens}, nil
-	default:
-		// No scope filter: return own personal tokens plus tokens for every
-		// team the caller belongs to.
-		personal, err := uc.repo.ListByOwner(ctx, in.Caller.ID())
-		if err != nil {
-			return nil, fmt.Errorf("failed to list personal tokens: %w", err)
-		}
-		out := append([]*entities.APIToken{}, personal...)
-		for _, teamID := range callerTeamIDs(in.Caller) {
-			teamTokens, err := uc.repo.ListByTeam(ctx, teamID)
-			if err != nil {
-				return nil, fmt.Errorf("failed to list team tokens for %s: %w", teamID, err)
-			}
-			out = append(out, teamTokens...)
-		}
-		return &ListAPITokenOutput{Tokens: out}, nil
+	var tokens []*entities.APIToken
+	if owner != "" {
+		tokens, err = uc.repo.ListByOwner(ctx, owner)
+	} else {
+		tokens, err = uc.repo.ListByTeam(ctx, in.TeamID)
 	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to list api tokens: %w", err)
+	}
+	tokens, err = g.Filter(ctx, entities.PermissionAPITokenList, tokens)
+	if err != nil {
+		return nil, err
+	}
+	return &ListAPITokenOutput{Tokens: tokens}, nil
 }
 
 // --- Get ---
 
 // GetAPITokenInput is the request to get a single token's metadata.
 type GetAPITokenInput struct {
-	Caller  *entities.User
 	TokenID string
 }
 
@@ -267,11 +232,12 @@ func NewGetAPITokenUseCase(repo repositories.APITokenRepository) *GetAPITokenUse
 // the HTTP layer can return a uniform 404 without leaking cross-scope
 // existence.
 func (uc *GetAPITokenUseCase) Execute(ctx context.Context, in *GetAPITokenInput) (*GetAPITokenOutput, error) {
-	if in == nil || in.Caller == nil {
-		return nil, errors.New("caller is required")
+	if in == nil {
+		return nil, auth.ErrAPITokenDenied
 	}
-	if in.TokenID == "" {
-		return nil, errors.New("token_id is required")
+	grant, err := auth.GrantAPIToken(ctx, entities.PermissionAPITokenRead, "", "", in.TokenID)
+	if err != nil {
+		return nil, err
 	}
 	token, err := uc.repo.GetByID(ctx, in.TokenID)
 	if err != nil {
@@ -280,7 +246,7 @@ func (uc *GetAPITokenUseCase) Execute(ctx context.Context, in *GetAPITokenInput)
 		}
 		return nil, fmt.Errorf("failed to get api token: %w", err)
 	}
-	if !canAccessToken(in.Caller, token) {
+	if !grant.Allows(ctx, entities.PermissionAPITokenRead, token) {
 		// Do not leak existence across scopes.
 		return nil, entities.ErrAPITokenNotFound
 	}
@@ -291,7 +257,6 @@ func (uc *GetAPITokenUseCase) Execute(ctx context.Context, in *GetAPITokenInput)
 
 // DeleteAPITokenInput is the request to delete a token.
 type DeleteAPITokenInput struct {
-	Caller  *entities.User
 	TokenID string
 }
 
@@ -311,11 +276,12 @@ func NewDeleteAPITokenUseCase(repo repositories.APITokenRepository, authService 
 
 // Execute deletes the token.
 func (uc *DeleteAPITokenUseCase) Execute(ctx context.Context, in *DeleteAPITokenInput) error {
-	if in == nil || in.Caller == nil {
-		return errors.New("caller is required")
+	if in == nil {
+		return auth.ErrAPITokenDenied
 	}
-	if in.TokenID == "" {
-		return errors.New("token_id is required")
+	grant, err := auth.GrantAPIToken(ctx, entities.PermissionAPITokenRevoke, "", "", in.TokenID)
+	if err != nil {
+		return err
 	}
 	token, err := uc.repo.GetByID(ctx, in.TokenID)
 	if err != nil {
@@ -327,13 +293,14 @@ func (uc *DeleteAPITokenUseCase) Execute(ctx context.Context, in *DeleteAPIToken
 		return fmt.Errorf("failed to get api token: %w", err)
 	}
 
-	if !canDeleteToken(in.Caller, token) {
+	revocation, ok := grant.Revoke(ctx, token)
+	if !ok {
 		// Not authorized to delete. Return nil (idempotent, no leak) without
 		// actually deleting or revoking.
 		return nil
 	}
 
-	if err := uc.repo.Delete(ctx, in.TokenID); err != nil {
+	if err := DeleteGranted(ctx, uc.repo, revocation, token); err != nil {
 		return fmt.Errorf("failed to delete api token: %w", err)
 	}
 	// Immediate revocation: remove the secret from the in-memory auth map so
@@ -344,101 +311,13 @@ func (uc *DeleteAPITokenUseCase) Execute(ctx context.Context, in *DeleteAPIToken
 	return nil
 }
 
-// --- helpers ---
-
-// resolveScope normalizes the requested scope for the caller. Service
-// accounts are forced to team scope (their own team); for everyone else the
-// requested scope is validated.
-func resolveScope(caller *entities.User, scope, teamID string) (string, error) {
-	if caller.UserType() == entities.UserTypeServiceAccount {
-		if caller.TeamID() == "" {
-			return "", errors.New("service account has no team")
-		}
-		return string(entities.APITokenScopeTeam), nil
+// DeleteGranted refuses adapters without conditional deletion.
+func DeleteGranted(ctx context.Context, repo repositories.APITokenRepository, r auth.APITokenRevocation, t *entities.APIToken) error {
+	adapter, ok := repo.(interface {
+		DeleteGranted(context.Context, auth.APITokenRevocation, *entities.APIToken) error
+	})
+	if !ok || !r.Matches(ctx, t) {
+		return auth.ErrAPITokenDenied
 	}
-	switch entities.APITokenScope(scope) {
-	case "", entities.APITokenScopeUser:
-		return string(entities.APITokenScopeUser), nil
-	case entities.APITokenScopeTeam:
-		return string(entities.APITokenScopeTeam), nil
-	default:
-		return "", fmt.Errorf("invalid scope %q: must be 'user' or 'team'", scope)
-	}
-}
-
-// validatePermissionsSubset ensures every requested permission is granted by
-// the caller, so a token can never be broader than its creator.
-func validatePermissionsSubset(caller *entities.User, requested []entities.Permission) error {
-	for _, p := range requested {
-		if !caller.HasPermission(p) {
-			return fmt.Errorf("requested permission %q is not granted to the caller", p)
-		}
-	}
-	return nil
-}
-
-// canAccessTeam reports whether the caller may access a team's resources:
-// admins qualify, as do team members (GitHub teams) and team service accounts.
-func canAccessTeam(caller *entities.User, teamID string) bool {
-	if teamID == "" {
-		return false
-	}
-	return caller.CanAccessTeam(teamID)
-}
-
-// canAccessToken reports whether the caller may read a token's metadata.
-func canAccessToken(caller *entities.User, token *entities.APIToken) bool {
-	switch token.Scope() {
-	case entities.APITokenScopeUser:
-		// Strictly owner-only; admin has no special bypass for personal tokens.
-		return caller.OwnsResource(token.UserID())
-	case entities.APITokenScopeTeam:
-		return canAccessTeam(caller, token.TeamID())
-	default:
-		return false
-	}
-}
-
-// canDeleteToken reports whether the caller may delete a token.
-//   - Personal tokens: only the owner.
-//   - Team tokens: the creator or an admin.
-func canDeleteToken(caller *entities.User, token *entities.APIToken) bool {
-	switch token.Scope() {
-	case entities.APITokenScopeUser:
-		return caller.OwnsResource(token.UserID())
-	case entities.APITokenScopeTeam:
-		if caller.IsAdmin() {
-			return true
-		}
-		return caller.OwnsResource(token.CreatedBy())
-	default:
-		return false
-	}
-}
-
-// serviceAccountUserID returns the canonical service-account user id for a
-// team, matching the format used by SimpleAuthService.CreateServiceAccountForTeam.
-func serviceAccountUserID(teamID string) entities.UserID {
-	return entities.UserID(fmt.Sprintf("sa-%s", strings.ReplaceAll(teamID, "/", "-")))
-}
-
-// callerTeamIDs returns the team ids the caller belongs to. For service
-// accounts it is the single team; for GitHub users it is derived from their
-// team memberships.
-func callerTeamIDs(caller *entities.User) []string {
-	if caller.UserType() == entities.UserTypeServiceAccount {
-		if caller.TeamID() != "" {
-			return []string{caller.TeamID()}
-		}
-		return nil
-	}
-	if gh := caller.GitHubInfo(); gh != nil {
-		teams := gh.Teams()
-		out := make([]string, 0, len(teams))
-		for _, t := range teams {
-			out = append(out, t.Organization+"/"+t.TeamSlug)
-		}
-		return out
-	}
-	return nil
+	return adapter.DeleteGranted(ctx, r, t)
 }

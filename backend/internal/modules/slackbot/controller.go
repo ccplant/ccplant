@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -11,7 +12,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/slackidentity"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
@@ -19,6 +23,9 @@ import (
 // SlackBotController handles SlackBot management API requests
 type SlackBotController struct {
 	repo               repositories.SlackBotRepository
+	refs               automationReferences
+	routes             repositories.FilteredSessionRouteRepository
+	connection         Connection
 	sessionManager     repositories.SessionManager
 	sessionProfileRepo repositories.SessionProfileRepository
 	settingsRepo       repositories.SettingsRepository
@@ -26,9 +33,15 @@ type SlackBotController struct {
 
 // NewSlackBotController creates a new SlackBotController
 func NewSlackBotController(repo repositories.SlackBotRepository, dependencies ...interface{}) *SlackBotController {
-	controller := &SlackBotController{repo: repo}
+	controller := &SlackBotController{repo: repo, refs: (*schedule.KubernetesManager)(nil)}
 	for _, dependency := range dependencies {
 		switch typed := dependency.(type) {
+		case repositories.FilteredSessionRouteRepository:
+			controller.routes = typed
+		case *schedule.KubernetesManager:
+			controller.refs = typed
+		case Connection:
+			controller.connection = typed
 		case repositories.SessionManager:
 			controller.sessionManager = typed
 		case repositories.SessionProfileRepository:
@@ -89,7 +102,7 @@ type UpdateSlackBotRequest struct {
 	Name   string                  `json:"name,omitempty"`
 	Status entities.SlackBotStatus `json:"status,omitempty"`
 	// Teams selects the owner's team settings for a personal bot. Omission
-	// refreshes the list from the authenticated owner's memberships.
+	// preserves the existing selection.
 	Teams []string `json:"teams,omitempty"`
 	// BotTokenSecretName is a pointer to allow clearing the value by passing an empty string "".
 	// nil means "not provided / do not change"; "" means "clear (revert to global default)".
@@ -145,6 +158,7 @@ type SlackBotSessionParams struct {
 
 // SlackBotResponse is the API response for a SlackBot
 type SlackBotResponse struct {
+	Revision                string                  `json:"revision,omitempty"`
 	ID                      string                  `json:"id"`
 	Name                    string                  `json:"name"`
 	UserID                  string                  `json:"user_id"`
@@ -246,8 +260,12 @@ func (c *SlackBotController) CreateSlackBot(ctx echo.Context) error {
 	if req.TeamID != "" {
 		bot.SetTeamID(req.TeamID)
 	}
-	if !c.userCanAccess(ctx, bot) {
+	grant, allowed := auth.IssueSlackBot[auth.SlackBotCreate](ctx.Request().Context(), id, bot)
+	if !allowed {
 		return echo.NewHTTPError(http.StatusForbidden, "access denied")
+	}
+	if IsWorkerSecret(req.BotTokenSecretName) {
+		return echo.NewHTTPError(http.StatusForbidden, "reserved worker credential")
 	}
 	if req.BotTokenSecretName != "" {
 		bot.SetBotTokenSecretName(req.BotTokenSecretName)
@@ -289,7 +307,7 @@ func (c *SlackBotController) CreateSlackBot(ctx echo.Context) error {
 	if req.AppToken != "" {
 		bot.SetAppToken(req.AppToken)
 	}
-	if req.Secret != nil {
+	if req.Secret != nil && !sameReference(bot, req.Secret) {
 		if err := c.validateSecretRef(ctx, bot, req.Secret); err != nil {
 			return err
 		}
@@ -306,11 +324,14 @@ func (c *SlackBotController) CreateSlackBot(ctx echo.Context) error {
 		return err
 	}
 
-	if err := c.repo.Create(ctx.Request().Context(), bot); err != nil {
+	if !c.editsAllowed(ctx.Request().Context(), nil, bot) || !grant.Matches(ctx.Request().Context(), bot) {
+		return echo.ErrForbidden
+	}
+	if err := c.repo.Create(grant.Bind(ctx.Request().Context()), bot); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to create slackbot")
 	}
 
-	return ctx.JSON(http.StatusCreated, c.toResponse(bot))
+	return ctx.JSON(http.StatusCreated, c.toResponse(ctx, bot))
 }
 
 func mergeSlackBotSecretMap(existing, provided map[string]string) map[string]string {
@@ -326,8 +347,11 @@ func mergeSlackBotSecretMap(existing, provided map[string]string) map[string]str
 
 // ListSlackBots handles GET /slackbots
 func (c *SlackBotController) ListSlackBots(ctx echo.Context) error {
-	userID := getSlackBotUserID(ctx)
-
+	actor, ok := auth.SlackBotActor(ctx.Request().Context(), entities.PermissionSlackBotList)
+	if !ok {
+		return echo.ErrForbidden
+	}
+	userID := actor.StorageIdentity().ActorID
 	// Collect team IDs the user belongs to for team-scoped bot visibility
 	var teamIDs []string
 	if authzCtx := auth.GetAuthorizationContext(ctx); authzCtx != nil {
@@ -360,8 +384,8 @@ func (c *SlackBotController) ListSlackBots(ctx echo.Context) error {
 
 	responses := make([]*SlackBotResponse, 0, len(bots))
 	for _, bot := range bots {
-		if c.userCanAccess(ctx, bot) {
-			responses = append(responses, c.toResponse(bot))
+		if grant, ok := auth.IssueSlackBot[auth.SlackBotList](ctx.Request().Context(), bot.ID(), bot); ok && grant.Matches(ctx.Request().Context(), bot) {
+			responses = append(responses, c.toResponse(ctx, bot))
 		}
 	}
 	return ctx.JSON(http.StatusOK, responses)
@@ -374,19 +398,12 @@ func (c *SlackBotController) GetSlackBot(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "id is required")
 	}
 
-	bot, err := c.repo.Get(ctx.Request().Context(), id)
+	bot, _, err := auth.LoadSlackBot[auth.SlackBotRead](ctx.Request().Context(), id, c.repo.Get)
 	if err != nil {
-		if _, ok := err.(entities.ErrSlackBotNotFound); ok {
-			return echo.NewHTTPError(http.StatusNotFound, "slackbot not found")
-		}
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to get slackbot")
+		return botLoadError(err)
 	}
 
-	if !c.userCanAccess(ctx, bot) {
-		return echo.NewHTTPError(http.StatusForbidden, "access denied")
-	}
-
-	return ctx.JSON(http.StatusOK, c.toResponse(bot))
+	return ctx.JSON(http.StatusOK, c.toResponse(ctx, bot))
 }
 
 // SimulateSlackBot evaluates a synthetic event without contacting Slack. Session
@@ -396,15 +413,9 @@ func (c *SlackBotController) SimulateSlackBot(ctx echo.Context) error {
 	if id == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "id is required")
 	}
-	bot, err := c.repo.Get(ctx.Request().Context(), id)
+	bot, grant, err := auth.LoadSlackBot[auth.SlackBotSimulate](ctx.Request().Context(), id, c.repo.Get)
 	if err != nil {
-		if _, ok := err.(entities.ErrSlackBotNotFound); ok {
-			return echo.NewHTTPError(http.StatusNotFound, "slackbot not found")
-		}
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to get slackbot")
-	}
-	if !c.userCanAccess(ctx, bot) {
-		return echo.NewHTTPError(http.StatusForbidden, "access denied")
+		return botLoadError(err)
 	}
 	var req SlackBotSimulationRequest
 	if err := ctx.Bind(&req); err != nil {
@@ -413,7 +424,43 @@ func (c *SlackBotController) SimulateSlackBot(ctx echo.Context) error {
 	if req.Event.Type == "" || req.Event.Channel == "" || req.Event.User == "" || req.Event.Ts == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "event.type, event.channel, event.user, and event.ts are required")
 	}
-	return ctx.JSON(http.StatusOK, SimulateSlackBotEvent(ctx.Request().Context(), c.repo, c.sessionManager, c.sessionProfileRepo, c.settingsRepo, bot, req))
+	requestCtx := ctx.Request().Context()
+	check := func(b *entities.SlackBot) bool { return grant.Matches(requestCtx, b) }
+	if !req.isDryRun() {
+		exec, allowed := auth.IssueSlackBot[auth.SlackBotExecute](requestCtx, id, bot)
+		_, identity := auth.IssueSlackBot[auth.SlackBotIdentities](requestCtx, id, bot)
+		home := identity && req.DefaultConnection && bot.Scope() == entities.ScopeUser && isSlackDirectMessage(&req.Event)
+		if !allowed || bot.Status() != entities.SlackBotStatusActive && !req.AssumeActive && !home || req.DefaultConnection && slackBotCredentialGroupKey(bot) != slackBotDefaultID {
+			return echo.ErrForbidden
+		}
+		check = func(b *entities.SlackBot) bool {
+			return grant.Matches(requestCtx, b) && exec.Matches(requestCtx, b) && (b.Status() == entities.SlackBotStatusActive || req.AssumeActive || home)
+		}
+	}
+	if !req.isDryRun() && len(bot.AllowedUserIDs()) != 0 && !slices.Contains(bot.AllowedUserIDs(), req.Event.User) {
+		return echo.ErrForbidden
+	}
+	if i := req.BlockInteraction; i != nil && (i.UserID != req.Event.User || i.ChannelID != req.Event.Channel || i.TeamID != req.TeamID) {
+		return echo.ErrForbidden
+	}
+	_, identity := auth.IssueSlackBot[auth.SlackBotIdentities](requestCtx, id, bot)
+	repo := &simulationRepo{routes: c.routes, home: identity && req.DefaultConnection && slackBotCredentialGroupKey(bot) == slackBotDefaultID, scope: bot.Scope(), team: bot.TeamID(), owner: bot.UserID(), SlackBotRepository: c.repo, id: id, valid: check}
+	if bot.Scope() == entities.ScopeUser && len(bot.Teams()) > 0 {
+		manager, _ := c.refs.(*schedule.KubernetesManager)
+		teams, ok := manager.SlackBotTeams(requestCtx, bot)
+		if !ok {
+			return echo.ErrForbidden
+		}
+		repo.selected = teams
+	}
+	result := SimulateSlackBotEvent(requestCtx, repo, c.sessionManager, c.sessionProfileRepo, c.settingsRepo, bot, req)
+	if _, err := repo.Get(requestCtx, id); err != nil {
+		return echo.ErrForbidden
+	}
+	if result.Plan != nil {
+		result.Plan.Environment = nil
+	}
+	return ctx.JSON(http.StatusOK, result)
 }
 
 // UpdateSlackBot handles PUT /slackbots/:id
@@ -423,18 +470,14 @@ func (c *SlackBotController) UpdateSlackBot(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "id is required")
 	}
 
-	bot, err := c.repo.Get(ctx.Request().Context(), id)
+	bot, grant, err := auth.LoadSlackBot[auth.SlackBotUpdate](ctx.Request().Context(), id, c.repo.Get)
 	if err != nil {
-		if _, ok := err.(entities.ErrSlackBotNotFound); ok {
-			return echo.NewHTTPError(http.StatusNotFound, "slackbot not found")
-		}
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to get slackbot")
+		return botLoadError(err)
 	}
 
-	if !c.userCanAccess(ctx, bot) {
-		return echo.NewHTTPError(http.StatusForbidden, "access denied")
-	}
-
+	old := *bot
+	candidate := *bot
+	bot = &candidate
 	var req UpdateSlackBotRequest
 	if err := ctx.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request body")
@@ -446,7 +489,10 @@ func (c *SlackBotController) UpdateSlackBot(ctx echo.Context) error {
 		return err
 	}
 
-	teams, err := slackBotTeams(ctx, bot.Scope(), req.Teams)
+	teams := bot.Teams()
+	if req.Teams != nil {
+		teams, err = slackBotTeams(ctx, bot.Scope(), req.Teams)
+	}
 	if err != nil {
 		return err
 	}
@@ -456,6 +502,9 @@ func (c *SlackBotController) UpdateSlackBot(ctx echo.Context) error {
 	}
 	if req.Status != "" {
 		bot.SetStatus(req.Status)
+	}
+	if req.BotTokenSecretName != nil && IsWorkerSecret(*req.BotTokenSecretName) {
+		return echo.NewHTTPError(http.StatusForbidden, "reserved worker credential")
 	}
 	if req.BotTokenSecretName != nil {
 		bot.SetBotTokenSecretName(*req.BotTokenSecretName)
@@ -476,6 +525,9 @@ func (c *SlackBotController) UpdateSlackBot(ctx echo.Context) error {
 		bot.SetMaxSessions(req.MaxSessions)
 	}
 	if req.SessionConfig != nil {
+		if old.SessionConfig() != nil {
+			req.SessionConfig.Environment = mergeSlackBotSecretMap(old.SessionConfig().Environment(), req.SessionConfig.Environment)
+		}
 		bot.SetSessionConfig(toEntitySessionConfig(req.SessionConfig))
 	}
 	if req.NotifyOnSessionCreated != nil {
@@ -496,7 +548,7 @@ func (c *SlackBotController) UpdateSlackBot(ctx echo.Context) error {
 	if req.AppToken != "" {
 		bot.SetAppToken(req.AppToken)
 	}
-	if req.Secret != nil {
+	if req.Secret != nil && !sameReference(bot, req.Secret) {
 		if err := c.validateSecretRef(ctx, bot, req.Secret); err != nil {
 			return err
 		}
@@ -512,11 +564,14 @@ func (c *SlackBotController) UpdateSlackBot(ctx echo.Context) error {
 		return err
 	}
 
-	if err := c.repo.Update(ctx.Request().Context(), bot); err != nil {
+	if !c.editsAllowed(ctx.Request().Context(), &old, bot) || !grant.Matches(ctx.Request().Context(), bot) {
+		return echo.ErrForbidden
+	}
+	if err := c.repo.Update(grant.Bind(ctx.Request().Context()), bot); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to update slackbot")
 	}
 
-	return ctx.JSON(http.StatusOK, c.toResponse(bot))
+	return ctx.JSON(http.StatusOK, c.toResponse(ctx, bot))
 }
 
 // DeleteSlackBot handles DELETE /slackbots/:id
@@ -526,29 +581,39 @@ func (c *SlackBotController) DeleteSlackBot(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "id is required")
 	}
 
-	bot, err := c.repo.Get(ctx.Request().Context(), id)
+	_, grant, err := auth.LoadSlackBot[auth.SlackBotDelete](ctx.Request().Context(), id, c.repo.Get)
 	if err != nil {
-		if _, ok := err.(entities.ErrSlackBotNotFound); ok {
-			return echo.NewHTTPError(http.StatusNotFound, "slackbot not found")
-		}
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to get slackbot")
+		return botLoadError(err)
 	}
 
-	if !c.userCanAccess(ctx, bot) {
-		return echo.NewHTTPError(http.StatusForbidden, "access denied")
-	}
-
-	if err := c.repo.Delete(ctx.Request().Context(), id); err != nil {
+	if err := c.repo.Delete(grant.Bind(ctx.Request().Context()), id); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to delete slackbot")
 	}
 
 	return ctx.NoContent(http.StatusNoContent)
 }
 
-// --- Helpers ---
+func botLoadError(err error) error {
+	if err == auth.ErrSlackBotDenied {
+		return echo.NewHTTPError(http.StatusForbidden, "access denied")
+	}
+	if _, ok := err.(entities.ErrSlackBotNotFound); ok {
+		return echo.NewHTTPError(http.StatusNotFound, "slackbot not found")
+	}
+	return echo.NewHTTPError(http.StatusInternalServerError, "failed to get slackbot")
+}
 
-func (c *SlackBotController) toResponse(bot *entities.SlackBot) *SlackBotResponse {
-	return ToResponse(bot)
+func (c *SlackBotController) toResponse(ctx echo.Context, bot *entities.SlackBot) *SlackBotResponse {
+	out := ToResponse(bot)
+	if _, ok := auth.IssueSlackBot[auth.SlackBotIdentities](ctx.Request().Context(), bot.ID(), bot); !ok {
+		out.AllowedUserIDs = nil
+	}
+	if _, ok := auth.IssueSlackBot[auth.SlackBotConnection](ctx.Request().Context(), bot.ID(), bot); !ok {
+		out.BotTokenSecretName = ""
+		out.BotTokenSecretKey = ""
+		out.Secret = nil
+	}
+	return out
 }
 
 func (c *SlackBotController) validatePersonalFeatures(ctx context.Context, bot *entities.SlackBot) error {
@@ -558,12 +623,12 @@ func (c *SlackBotController) validatePersonalFeatures(ctx context.Context, bot *
 	if c.settingsRepo == nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "Slack identity verification is unavailable")
 	}
-	settings, err := c.settingsRepo.FindByName(ctx, bot.UserID())
+	settings, err := c.settingsRepo.FindByName(settingsaccess.Slack(ctx, bot.UserID()), bot.UserID())
 	if err != nil || settings.SlackIdentity() == nil {
 		return echo.NewHTTPError(http.StatusConflict, "complete the Slack DM challenge before enabling personal bot features")
 	}
 	identity := settings.SlackIdentity()
-	if identity.Assurance != "dm_verified" || identity.ConnectionID != "managed" || !bot.IsUserIDAllowed(identity.MemberID) {
+	if !slackidentity.ManagedMatches(ctx, c.settingsRepo, settings, identity.WorkspaceID, identity.MemberID) || !bot.IsUserIDAllowed(identity.MemberID) {
 		return echo.NewHTTPError(http.StatusConflict, "the verified Slack identity is not authorized for this bot")
 	}
 	return nil
@@ -657,7 +722,7 @@ func normalizeConfiguredChannelPattern(value string) string {
 
 // ToResponse converts a SlackBot entity to its non-secret transport form.
 func ToResponse(bot *entities.SlackBot) *SlackBotResponse {
-	resp := &SlackBotResponse{
+	resp := &SlackBotResponse{Revision: bot.Revision(),
 		ID:                      bot.ID(),
 		Name:                    bot.Name(),
 		UserID:                  bot.UserID(),
@@ -697,8 +762,12 @@ func (c *SlackBotController) validateSecretRef(ctx echo.Context, bot *entities.S
 	if bot.Scope() == entities.ScopeTeam {
 		settingsName = bot.TeamID()
 	}
-	settings, err := c.settingsRepo.FindByName(ctx.Request().Context(), settingsName)
-	if err != nil {
+	grant, ok := auth.AuthorizeSettingsSecret(ctx.Request().Context(), settingsName, ref.SecretID, entities.PermissionSettingsSecretUse)
+	if !ok {
+		return echo.NewHTTPError(http.StatusForbidden, "settings secret use denied")
+	}
+	settings, err := c.settingsRepo.FindByName(settingsaccess.Slack(ctx.Request().Context(), settingsName), settingsName)
+	if err != nil || settings == nil || !grant.Matches(ctx.Request().Context(), settings.Name(), ref.SecretID, entities.PermissionSettingsSecretUse) {
 		return echo.NewHTTPError(http.StatusBadRequest, "referenced secret was not found")
 	}
 	botKey, appKey := ref.BotTokenKey, ref.AppTokenKey
@@ -707,6 +776,9 @@ func (c *SlackBotController) validateSecretRef(ctx echo.Context, bot *entities.S
 	}
 	if appKey == "" {
 		appKey = "app-token"
+	}
+	if botKey == appKey {
+		return echo.ErrBadRequest
 	}
 	for _, secret := range settings.SecretSettings() {
 		if secret.ID != ref.SecretID {
@@ -724,14 +796,6 @@ func (c *SlackBotController) validateSecretRef(ctx echo.Context, bot *entities.S
 		return nil
 	}
 	return echo.NewHTTPError(http.StatusBadRequest, "referenced secret was not found")
-}
-
-func (c *SlackBotController) userCanAccess(ctx echo.Context, bot *entities.SlackBot) bool {
-	if az := auth.GetAuthorizationContext(ctx); az != nil {
-		return az.CanAccessResource(bot.UserID(), string(bot.Scope()), bot.TeamID())
-	}
-	user := auth.GetUserFromContext(ctx)
-	return user != nil && user.CanAccessResource(entities.UserID(bot.UserID()), string(bot.Scope()), bot.TeamID())
 }
 
 func toEntitySessionConfig(cfg *SlackBotSessionConfig) *entities.WebhookSessionConfig {

@@ -126,6 +126,336 @@
         }
       }
     },
+    "/internal/slack-worker/sessions/{sessionId}/deliveries/agent": {
+      "post": {"operationId": "slackWorkerDeliveryEnqueueAgent", "tags": ["Worker Control"], "summary": "Enqueue an assigned agent delivery", "description": "Restricted to the authenticated Slack worker. User and general worker credentials are rejected.", "responses": {"202": {"description": "Enqueue an assigned agent delivery", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryObservation"}}}}, "401": {"description": "Slack worker credential required"}, "409": {"description": "Assignment, configuration, payload or lease changed"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryEnqueue"}}}}, "parameters": [{"name": "sessionId", "required": true, "schema": {"type": "string"}, "in": "path"}]}
+    },
+    "/internal/slack-worker/sessions/{sessionId}/deliveries/slack": {
+      "post": {"operationId": "slackWorkerDeliveryEnqueueSlack", "tags": ["Worker Control"], "summary": "Enqueue an assigned slack delivery", "description": "Restricted to the authenticated Slack worker. User and general worker credentials are rejected.", "responses": {"202": {"description": "Enqueue an assigned slack delivery", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryObservation"}}}}, "401": {"description": "Slack worker credential required"}, "409": {"description": "Assignment, configuration, payload or lease changed"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryEnqueue"}}}}, "parameters": [{"name": "sessionId", "required": true, "schema": {"type": "string"}, "in": "path"}]}
+    },
+    "/internal/slack-worker/deliveries/claim": {
+      "post": {"operationId": "slackWorkerDeliveryClaim", "tags": ["Worker Control"], "summary": "Claim metadata and a short-lived lease proof without the payload", "description": "Restricted to the authenticated Slack worker. User and general worker credentials are rejected.", "responses": {"200": {"description": "Claim metadata and a short-lived lease proof without the payload", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryClaimResult"}}}}, "401": {"description": "Slack worker credential required"}, "409": {"description": "Assignment, configuration, payload or lease changed"}, "204": {"description": "No eligible item"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryClaim"}}}}}
+    },
+    "/internal/slack-worker/deliveries": {
+      "get": {"operationId": "slackWorkerDeliveryTrace", "tags": ["Worker Control"], "summary": "Observe authorized journal events for a trace", "description": "Restricted to the authenticated Slack worker. User and general worker credentials are rejected.", "responses": {"200": {"description": "Observe authorized journal events for a trace", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryTimeline"}}}}, "401": {"description": "Slack worker credential required"}, "409": {"description": "Assignment, configuration, payload or lease changed"}}, "parameters": [{"name": "trace_id", "required": true, "schema": {"type": "string"}, "in": "query"}]}
+    },
+    "/internal/slack-worker/deliveries/{deliveryId}": {
+      "get": {"operationId": "slackWorkerDeliveryRead", "tags": ["Worker Control"], "summary": "Read the current delivery status", "description": "Restricted to the authenticated Slack worker. User and general worker credentials are rejected.", "responses": {"200": {"description": "Read the current delivery status", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryObservation"}}}}, "401": {"description": "Slack worker credential required"}, "409": {"description": "Assignment, configuration, payload or lease changed"}, "404": {"description": "Unknown or revoked delivery"}}, "parameters": [{"name": "deliveryId", "required": true, "schema": {"type": "string"}, "in": "path"}]}
+    },
+    "/internal/slack-worker/deliveries/{deliveryId}/dispatch": {
+      "post": {"operationId": "slackWorkerDeliveryDispatch", "tags": ["Worker Control"], "summary": "Consume one lease to obtain its bound payload", "description": "Restricted to the authenticated Slack worker. User and general worker credentials are rejected.", "responses": {"200": {"description": "Consume one lease to obtain its bound payload", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryDispatch"}}}}, "401": {"description": "Slack worker credential required"}, "409": {"description": "Assignment, configuration, payload or lease changed"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryLease"}}}}, "parameters": [{"name": "deliveryId", "required": true, "schema": {"type": "string"}, "in": "path"}]}
+    },
+    "/internal/slack-worker/deliveries/{deliveryId}/retry": {
+      "post": {"operationId": "slackWorkerDeliveryRetry", "tags": ["Worker Control"], "summary": "Retry the current delivery attempt", "description": "Restricted to the authenticated Slack worker. User and general worker credentials are rejected.", "responses": {"204": {"description": "Retry the current delivery attempt"}, "401": {"description": "Slack worker credential required"}, "409": {"description": "Assignment, configuration, payload or lease changed"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryLease"}}}}, "parameters": [{"name": "deliveryId", "required": true, "schema": {"type": "string"}, "in": "path"}]}
+    },
+    "/internal/slack-worker/deliveries/{deliveryId}/complete": {
+      "post": {"operationId": "slackWorkerDeliveryComplete", "tags": ["Worker Control"], "summary": "Complete the current delivery attempt", "description": "Restricted to the authenticated Slack worker. User and general worker credentials are rejected.", "responses": {"204": {"description": "Complete the current delivery attempt"}, "401": {"description": "Slack worker credential required"}, "409": {"description": "Assignment, configuration, payload or lease changed"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryLease"}}}}, "parameters": [{"name": "deliveryId", "required": true, "schema": {"type": "string"}, "in": "path"}]}
+    },
+    "/internal/slack-worker/deliveries/{deliveryId}/fail": {
+      "post": {"operationId": "slackWorkerDeliveryFail", "tags": ["Worker Control"], "summary": "Fail the current delivery attempt", "description": "Restricted to the authenticated Slack worker. User and general worker credentials are rejected.", "responses": {"204": {"description": "Fail the current delivery attempt"}, "401": {"description": "Slack worker credential required"}, "409": {"description": "Assignment, configuration, payload or lease changed"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryLease"}}}}, "parameters": [{"name": "deliveryId", "required": true, "schema": {"type": "string"}, "in": "path"}]}
+    },
+    "/memories": {
+      "post": {
+        "operationId": "saveMemory",
+        "summary": "memory:save",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Memory",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Quoted revision for If-Match"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Memory"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      },
+      "get": {
+        "operationId": "searchMemory",
+        "summary": "memory:search",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "user",
+                "team"
+              ],
+              "default": "user"
+            }
+          },
+          {
+            "name": "team_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped search",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "memories": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/MemorySummary"
+                      }
+                    },
+                    "total": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/memories/{memoryId}": {
+      "parameters": [
+        {
+          "name": "memoryId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "scope",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "enum": [
+              "user",
+              "team"
+            ],
+            "default": "user"
+          }
+        },
+        {
+          "name": "team_id",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "readMemory",
+        "summary": "memory:read",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Memory",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Quoted revision for If-Match"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Memory"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      },
+      "put": {
+        "operationId": "updateMemory",
+        "summary": "memory:update",
+        "parameters": [
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Stale revision"
+          },
+          "428": {
+            "description": "Quoted If-Match required"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteMemory",
+        "summary": "memory:delete",
+        "parameters": [
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Stale revision"
+          },
+          "428": {
+            "description": "Quoted If-Match required"
+          }
+        }
+      }
+    },
+    "/admin/audit-events/retention": {
+      "get": {
+        "tags": [
+          "Audit"
+        ],
+        "summary": "Read tenant audit retention (administrator only)",
+        "responses": {
+          "200": {
+            "description": "Retention policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditRetention"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Audit"
+        ],
+        "summary": "Update tenant audit retention (administrator only)",
+        "responses": {
+          "200": {
+            "description": "Retention policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditRetention"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Stale version"
+          },
+          "400": {
+            "description": "Invalid retention"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuditRetention"
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/audit-events": {
       "get": {
         "tags": [
@@ -371,6 +701,7 @@
       "get": {
         "summary": "List accessible ccplant teams",
         "operationId": "listTeams",
+        "description": "Requires team:list and access to the target scope.",
         "tags": [
           "Settings"
         ],
@@ -400,7 +731,7 @@
       },
       "post": {
         "summary": "Create a ccplant team",
-        "description": "Creates a team with a generated team-<ULID> identity. Any authenticated user may create a team, and names need not be unique.",
+        "description": "Creates a team with a generated team-<ULID> identity. Requires team:create and a unique name. The caller becomes the owner.",
         "operationId": "createTeam",
         "tags": [
           "Settings"
@@ -455,6 +786,7 @@
       "patch": {
         "summary": "Rename a ccplant team",
         "operationId": "renameTeam",
+        "description": "Requires team:rename and access to the target scope.",
         "tags": [
           "Settings"
         ],
@@ -499,6 +831,7 @@
       "delete": {
         "summary": "Delete a ccplant team",
         "operationId": "deleteTeam",
+        "description": "Requires team:delete and access to the target scope.",
         "tags": [
           "Settings"
         ],
@@ -529,6 +862,7 @@
       "get": {
         "summary": "Get a ccplant team configuration",
         "operationId": "getTeamConfig",
+        "description": "Requires team:read and access to the target scope.",
         "tags": [
           "Settings"
         ],
@@ -551,6 +885,7 @@
       "put": {
         "summary": "Update GitHub Team mappings",
         "operationId": "updateTeamConfig",
+        "description": "Requires team:bind and access to the target scope.",
         "tags": [
           "Settings"
         ],
@@ -599,6 +934,61 @@
           "schema": { "type": "string" }
         }
       ],
+      "post": {
+        "operationId": "grantTeamMembership",
+        "summary": "Grant direct membership in a ccplant team",
+        "tags": [
+          "Settings"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "principal_id",
+                  "expected_generation"
+                ],
+                "properties": {
+                  "principal_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "expected_generation": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "member"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Membership changed"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "403": {
+            "description": "Operation or scope denied"
+          },
+          "404": {
+            "description": "Team not found"
+          },
+          "409": {
+            "description": "Stale generation or sync in progress"
+          }
+        }
+      },
       "get": {
         "summary": "Get persisted team membership",
         "operationId": "getTeamMembers",
@@ -614,6 +1004,119 @@
           },
           "403": { "description": "Team access denied" },
           "404": { "description": "Team not found" }
+        }
+      }
+    },
+    "/teams/{team}/members/{principal}": {
+      "parameters": [
+        {
+          "name": "team",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "principal",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "patch": {
+        "operationId": "setTeamMembershipRole",
+        "summary": "Change the role of a direct member",
+        "tags": [
+          "Settings"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "role",
+                  "expected_generation"
+                ],
+                "properties": {
+                  "principal_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "member",
+                      "admin"
+                    ]
+                  },
+                  "expected_generation": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Membership changed"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "403": {
+            "description": "Operation or scope denied"
+          },
+          "404": {
+            "description": "Team not found"
+          },
+          "409": {
+            "description": "Stale generation or sync in progress"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "revokeTeamMembership",
+        "summary": "Remove direct membership without modifying GitHub",
+        "tags": [
+          "Settings"
+        ],
+        "parameters": [
+          {
+            "name": "expected_generation",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Membership changed"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "403": {
+            "description": "Operation or scope denied"
+          },
+          "404": {
+            "description": "Team not found"
+          },
+          "409": {
+            "description": "Stale generation or sync in progress"
+          }
         }
       }
     },
@@ -1758,6 +2261,7 @@
     "/sessions/{sessionId}/secrets": {
       "get": {
         "summary": "List session secret metadata without exposing values",
+        "x-required-permission": "session_secret:list",
         "operationId": "listSessionSecrets",
         "tags": ["Sessions"],
         "parameters": [
@@ -1797,6 +2301,7 @@
       },
       "post": {
         "summary": "Register a short-lived secret for one-time retrieval by an existing session",
+        "x-required-permission": "session_secret:create",
         "operationId": "createSessionSecret",
         "tags": [
           "Sessions"
@@ -1880,6 +2385,7 @@
       "post": {
         "summary": "Permit one more retrieval of a consumed session secret",
         "description": "Reauthorizes a consumed secret without requiring the human caller to submit or receive its value again.",
+        "x-required-permission": "session_secret:reauthorize",
         "operationId": "reauthorizeSessionSecret",
         "tags": ["Sessions"],
         "parameters": [
@@ -1999,6 +2505,36 @@
           "410": {
             "description": "Secret expired"
           }
+        }
+      }
+    },
+    "/internal/session-control/{sessionId}/settings-secrets": {
+      "get": {
+        "summary": "List metadata for settings secrets selected at launch",
+        "operationId": "listAuthorizedSessionSettingsSecrets",
+        "tags": ["Sessions"],
+        "security": [{"bearerAuth": []}],
+        "parameters": [
+          {"name": "sessionId", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "generation", "in": "query", "description": "Required for direct runtimes", "schema": {"type": "integer", "format": "int64"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "Selected secret IDs, names and key names only",
+            "headers": {"Cache-Control": {"schema": {"type": "string", "example": "no-store"}}},
+            "content": {"application/json": {"schema": {
+              "type": "object", "required": ["secrets"],
+              "properties": {"secrets": {"type": "array", "items": {
+                "type": "object", "required": ["id", "name", "keys"],
+                "properties": {
+                  "id": {"type": "string"}, "name": {"type": "string"},
+                  "keys": {"type": "array", "items": {"type": "string"}}
+                }
+              }}}
+            }}}
+          },
+          "401": {"description": "Invalid session credential or inactive generation"},
+          "404": {"description": "No settings secret capability"}
         }
       }
     },
@@ -5410,7 +5946,7 @@
     "/admin/system-settings": {
       "get": {
         "summary": "Get the current or a historical admin settings snapshot",
-        "description": "Returns the complete versioned system settings document. Secret values are omitted and represented in secret_configured. Requires admin permission.",
+        "description": "Returns the complete versioned system settings document. Secret values are omitted and represented in secret_configured. Requires admin and system_settings:read.",
         "operationId": "getAdminSystemSettings",
         "tags": [
           "Admin Settings"
@@ -5444,7 +5980,7 @@
       },
       "put": {
         "summary": "Create a new admin settings version",
-        "description": "Stores one immutable, complete settings.json snapshot and atomically advances the current head. base_version provides optimistic concurrency control. Omitted secret fields retain their current values.",
+        "description": "Requires admin and system_settings:update. Stores one immutable, complete settings.json snapshot and atomically advances the current head. base_version provides optimistic concurrency control. Omitted secret fields retain their current values.",
         "operationId": "updateAdminSystemSettings",
         "tags": [
           "Admin Settings"
@@ -5485,7 +6021,7 @@
     "/admin/system-settings/versions": {
       "get": {
         "summary": "List admin settings versions",
-        "description": "Lists immutable settings snapshots newest first. Requires admin permission.",
+        "description": "Lists immutable settings snapshots newest first. Requires admin and system_settings:list_versions.",
         "operationId": "listAdminSystemSettingsVersions",
         "tags": [
           "Admin Settings"
@@ -5515,10 +6051,31 @@
         }
       }
     },
+    "/settings/managers": {
+      "get": {
+        "summary": "List selectable managers from personal and member settings",
+        "description": "Requires settings:list. System settings are excluded.",
+        "operationId": "listAvailableSettingsManagers",
+        "tags": [
+          "Settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "Selectable managers without authentication secrets"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
+    },
     "/settings/{name}": {
       "get": {
         "summary": "Get settings",
-        "description": "Returns settings for a user or team. Users can access their own settings or settings of teams they belong to.",
+        "description": "Requires settings:read. The target must be personal settings of the caller or a team membership. Administrators may also access org/slug teams and the reserved system name base.",
         "operationId": "getSettings",
         "tags": [
           "Settings"
@@ -5528,7 +6085,7 @@
             "name": "name",
             "in": "path",
             "required": true,
-            "description": "Settings name (user ID or team name like 'org-team')",
+            "description": "Personal ID, team ID, URL-encoded org/slug or base",
             "schema": {
               "type": "string"
             }
@@ -5575,6 +6132,14 @@
                   "updated_at": "2025-01-02T00:00:00Z"
                 }
               }
+            },
+            "headers": {
+              "ETag": {
+                "description": "Opaque settings revision",
+                "schema": {
+                  "type": "string"
+                }
+              }
             }
           },
           "401": {
@@ -5590,7 +6155,7 @@
       },
       "put": {
         "summary": "Update settings",
-        "description": "Creates or updates settings for a user or team. Users can modify their own settings or team settings if they have admin/maintainer role.",
+        "description": "Requires settings:write. The target must be personal settings of the caller or a team membership. Administrators may also access org/slug teams and the reserved system name base.",
         "operationId": "updateSettings",
         "tags": [
           "Settings"
@@ -5600,7 +6165,15 @@
             "name": "name",
             "in": "path",
             "required": true,
-            "description": "Settings name (user ID or team name like 'org-team')",
+            "description": "Personal ID, team ID, URL-encoded org/slug or base",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "ETag from GET. If provided, must match the current settings revision.",
             "schema": {
               "type": "string"
             }
@@ -5721,12 +6294,18 @@
           },
           "403": {
             "description": "Forbidden - cannot modify these settings"
+          },
+          "409": {
+            "description": "Concurrent modification or dependent records"
+          },
+          "412": {
+            "description": "Stale ETag"
           }
         }
       },
       "delete": {
         "summary": "Delete settings",
-        "description": "Deletes settings for a user or team. Also deletes associated credentials and MCP servers secrets.",
+        "description": "Requires settings:delete. The target must be personal settings of the caller or a team membership. Administrators may also access org/slug teams and the reserved system name base.",
         "operationId": "deleteSettings",
         "tags": [
           "Settings"
@@ -5736,7 +6315,15 @@
             "name": "name",
             "in": "path",
             "required": true,
-            "description": "Settings name (user ID or team name like 'org-team')",
+            "description": "Personal ID, team ID, URL-encoded org/slug or base",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "ETag from GET. If provided, must match the current settings revision.",
             "schema": {
               "type": "string"
             }
@@ -5767,6 +6354,12 @@
           },
           "404": {
             "description": "Settings not found"
+          },
+          "409": {
+            "description": "Concurrent modification or dependent records"
+          },
+          "412": {
+            "description": "Stale ETag"
           }
         }
       }
@@ -5862,6 +6455,12 @@
         ],
         "parameters": [
           {
+            "name": "expected_version",
+            "in": "query",
+            "description": "Require this credential version for the mutation.",
+            "schema": { "type": "string" }
+          },
+          {
             "name": "name",
             "in": "path",
             "required": true,
@@ -5901,6 +6500,7 @@
           }
         },
         "responses": {
+          "409": { "description": "Credentials changed" },
           "200": {
             "description": "Credentials uploaded successfully",
             "content": {
@@ -5931,6 +6531,12 @@
         ],
         "parameters": [
           {
+            "name": "expected_version",
+            "in": "query",
+            "description": "Require this credential version for the mutation.",
+            "schema": { "type": "string" }
+          },
+          {
             "name": "name",
             "in": "path",
             "required": true,
@@ -5941,6 +6547,7 @@
           }
         ],
         "responses": {
+          "409": { "description": "Credentials changed" },
           "200": {
             "description": "Credentials deleted successfully",
             "content": {
@@ -5997,7 +6604,7 @@
     "/notification/subscribe": {
       "post": {
         "summary": "Subscribe to push notifications",
-        "description": "Registers a Web Push subscription for receiving notifications.",
+        "description": "Requires notification:subscribe. Registers a Web Push subscription for receiving notifications.",
         "operationId": "subscribeNotification",
         "tags": [
           "Notifications"
@@ -6021,12 +6628,15 @@
           },
           "401": {
             "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Insufficient permission or invalid scope"
           }
         }
       },
       "get": {
         "summary": "Get push subscriptions",
-        "description": "Returns the current user's push notification subscriptions.",
+        "description": "Requires notification:list_subscriptions. Returns the current user's push notification subscriptions.",
         "operationId": "getSubscriptions",
         "tags": [
           "Notifications"
@@ -6037,14 +6647,10 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "subscriptions": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/PushSubscription"
-                      }
-                    }
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "description": "Own subscription metadata, without push keys"
                   }
                 }
               }
@@ -6052,12 +6658,15 @@
           },
           "401": {
             "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Insufficient permission or invalid scope"
           }
         }
       },
       "delete": {
         "summary": "Unsubscribe from push notifications",
-        "description": "Removes a Web Push subscription.",
+        "description": "Requires notification:unsubscribe. Removes a Web Push subscription.",
         "operationId": "unsubscribeNotification",
         "tags": [
           "Notifications"
@@ -6072,6 +6681,10 @@
                   "endpoint": {
                     "type": "string",
                     "description": "The push subscription endpoint to unsubscribe"
+                  },
+                  "subscription_id": {
+                    "type": "string",
+                    "description": "If supplied, delete only this registration. A replaced registration returns 404."
                   }
                 },
                 "required": [
@@ -6087,6 +6700,86 @@
           },
           "401": {
             "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Insufficient permission or invalid scope"
+          }
+        }
+      }
+    },
+    "/notifications/history/{id}/read": {
+      "post": {
+        "summary": "Mark a delivered notification as read",
+        "description": "Requires notification:mark_read for the current user.",
+        "operationId": "markNotificationRead",
+        "tags": [
+          "Notifications"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Read"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "404": {
+            "description": "No matching delivered notification"
+          }
+        }
+      }
+    },
+    "/notifications/webhook": {
+      "post": {
+        "summary": "Process an owned session event",
+        "description": "Requires notification:webhook. Team sessions do not fan out to personal devices.",
+        "operationId": "notificationWebhook",
+        "tags": [
+          "Notifications"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "session_id",
+                  "event_type"
+                ],
+                "properties": {
+                  "session_id": {
+                    "type": "string"
+                  },
+                  "event_type": {
+                    "type": "string"
+                  },
+                  "data": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Processed"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "404": {
+            "description": "Session unavailable"
           }
         }
       }
@@ -6094,7 +6787,7 @@
     "/notifications/history": {
       "get": {
         "summary": "Get notification history",
-        "description": "Returns the history of notifications for the current user.",
+        "description": "Requires notification:history. Returns the history of notifications for the current user.",
         "operationId": "getNotificationHistory",
         "tags": [
           "Notifications"
@@ -6120,6 +6813,9 @@
           },
           "401": {
             "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Insufficient permission or invalid scope"
           }
         }
       }
@@ -6127,7 +6823,7 @@
     "/notifications/send": {
       "post": {
         "summary": "Send a push notification",
-        "description": "Sends a push notification to subscribers of a session or to a specific user. Either session_id or user_id must be provided.",
+        "description": "Requires notification:send. Sends a push notification to the personal session owner or the caller. Direct delivery to another user requires admin status. Either session_id or user_id must be provided.",
         "operationId": "sendNotification",
         "tags": [
           "Notifications"
@@ -6175,6 +6871,9 @@
           },
           "500": {
             "description": "Failed to send notification"
+          },
+          "403": {
+            "description": "Insufficient permission or invalid scope"
           }
         }
       }
@@ -6917,7 +7616,7 @@
     "/api-tokens": {
       "get": {
         "summary": "List API tokens",
-        "description": "Lists named API tokens accessible to the authenticated user. Personal (user-scoped) tokens are strictly owner-only. Team-scoped tokens are visible to team members. The plaintext secret is never returned; each item only exposes a short token_prefix.",
+        "description": "Requires api_token:list. Lists named API tokens accessible to the authenticated user. Personal (user-scoped) tokens are strictly owner-only. Team-scoped tokens are visible to team members. The plaintext secret is never returned; each item only exposes a short token_prefix.",
         "operationId": "listAPITokens",
         "tags": [
           "API Tokens"
@@ -6935,7 +7634,7 @@
             "name": "scope",
             "in": "query",
             "required": false,
-            "description": "Filter by scope: 'personal' or 'team'. Omit to return both the caller's personal tokens and tokens for teams the caller belongs to.",
+            "description": "Filter by scope: 'personal' or 'team'. Defaults to personal. Service accounts must specify team scope and their own team ID.",
             "schema": {
               "type": "string",
               "enum": [
@@ -6975,7 +7674,7 @@
       },
       "post": {
         "summary": "Create an API token",
-        "description": "Creates a new named, revocable API token. Personal tokens authenticate as the owner; team tokens authenticate as a team-scoped service account. The plaintext secret is returned exactly once in the response. The response carries Cache-Control: no-store. Requested permissions cannot be broader than the caller's permissions; when omitted they default to the caller's own session permissions (never granting a permission the caller lacks). Team tokens require team membership (admins qualify). Name is required (1..64 characters after trimming). Scope uses the public vocabulary 'personal' (default) or 'team'.",
+        "description": "Requires api_token:issue. Creates a new named, revocable API token. Personal tokens authenticate as the owner; team tokens authenticate as a team-scoped service account. The plaintext secret is returned exactly once in the response. The response carries Cache-Control: no-store. Requested permissions cannot be broader than the caller's permissions; when omitted they default to the caller's own session permissions (never granting a permission the caller lacks). Team tokens require team membership (admins qualify). Name is required (1..64 characters after trimming). Scope uses the public vocabulary 'personal' (default) or 'team'.",
         "operationId": "createAPIToken",
         "tags": [
           "API Tokens"
@@ -7033,7 +7732,7 @@
     "/api-tokens/{tokenId}": {
       "get": {
         "summary": "Get an API token",
-        "description": "Returns metadata for a single API token. The plaintext secret is never returned. A 404 is returned both when the token does not exist and when the caller is not authorized to view it, so existence across scopes is not leaked.",
+        "description": "Requires api_token:read. Returns metadata for a single API token. The plaintext secret is never returned. A 404 is returned both when the token does not exist and when the caller is not authorized to view it, so existence across scopes is not leaked.",
         "operationId": "getAPIToken",
         "tags": [
           "API Tokens"
@@ -7078,7 +7777,7 @@
       },
       "delete": {
         "summary": "Delete an API token",
-        "description": "Deletes (revokes) an API token. Personal tokens can only be deleted by the owner. Team tokens can be deleted by the creator or an admin. The operation is idempotent: a 204 is returned for nonexistent or not-authorized token IDs without leaking whether the token exists in another scope. Revocation takes effect immediately on the replica handling the delete (in-memory auth map); across other replicas it is eventually consistent via periodic reconciliation with the token store. Global immediate cross-replica revocation is not guaranteed.",
+        "description": "Requires api_token:revoke. Deletes (revokes) an API token. Personal tokens can only be deleted by the owner. Team tokens can be deleted by the creator within the team or an admin. The operation is idempotent: a 204 is returned for nonexistent or not-authorized token IDs without leaking whether the token exists in another scope. Revocation takes effect immediately on the replica handling the delete (in-memory auth map); across other replicas it is eventually consistent via periodic reconciliation with the token store. Global immediate cross-replica revocation is not guaranteed.",
         "operationId": "deleteAPIToken",
         "tags": [
           "API Tokens"
@@ -7956,7 +8655,7 @@
     "/session-runners/{id}/logs": {
       "get": {
         "summary": "Read session runner logs",
-        "description": "Requires manage access to the runner's pool.",
+        "description": "Requires session_runner:logs and manage access to the runner's pool.",
         "operationId": "getSessionRunnerLogs",
         "tags": [
           "Session Pools"
@@ -7998,7 +8697,7 @@
     "/admin/session-runners": {
       "get": {
         "summary": "List all session runners",
-        "description": "Returns the administrator inventory of pooled and direct runners, including live status, pool origin, and linked session.",
+        "description": "Requires admin and session_runner:list. Returns the administrator inventory of pooled and direct runners, including live status, pool origin, and linked session.",
         "operationId": "listAdminSessionRunners",
         "tags": [
           "Session Pools"
@@ -8016,7 +8715,7 @@
     "/admin/session-runners/{id}/logs": {
       "get": {
         "summary": "Read any session runner logs",
-        "description": "Reads logs for a pooled or direct runner. Requires admin permission.",
+        "description": "Reads logs for a pooled or direct runner. Requires admin and session_runner:admin_logs.",
         "operationId": "getAdminSessionRunnerLogs",
         "tags": [
           "Session Pools"
@@ -8069,7 +8768,7 @@
     "/admin/session-runners/{id}": {
       "delete": {
         "summary": "Delete a session runner and its resources",
-        "description": "Deletes the runner workload through its session manager, including Service, Deployment or Pod, PVC, session-labelled Secrets, allocation, and route metadata. Requires admin permission.",
+        "description": "Deletes the runner workload through its session manager, including Service, Deployment or Pod, PVC, session-labelled Secrets, allocation, and route metadata. Requires admin and session_runner:delete.",
         "operationId": "deleteAdminSessionRunner",
         "tags": [
           "Session Pools"
@@ -8516,6 +9215,47 @@
             "description": "Username already exists"
           }
         }
+      },
+      "get": {
+        "summary": "List local users",
+        "operationId": "listAdminUsers",
+        "tags": [
+          "Users"
+        ],
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "User principal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AdminUser"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
       }
     },
     "/admin/users/{principalId}": {
@@ -8563,6 +9303,203 @@
           },
           "404": {
             "description": "User not found"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete a local user",
+        "operationId": "deleteAdminUser",
+        "tags": [
+          "Users"
+        ],
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "principalId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "User not found"
+          },
+          "204": {
+            "description": "Deleted"
+          }
+        }
+      },
+      "put": {
+        "summary": "Edit a local user profile",
+        "operationId": "updateAdminUser",
+        "tags": [
+          "Users"
+        ],
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "principalId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "User principal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUser"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "User not found"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "409": {
+            "description": "State or version conflict"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "expected_version"
+                ],
+                "properties": {
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "email": {
+                    "type": "string"
+                  },
+                  "expected_version": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/users/{principalId}/status": {
+      "put": {
+        "summary": "Change local user status",
+        "operationId": "transitionAdminUser",
+        "tags": [
+          "Users"
+        ],
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "principalId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "User principal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUser"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "User not found"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "409": {
+            "description": "State or version conflict"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "from",
+                  "to"
+                ],
+                "properties": {
+                  "from": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "type": "string"
+                  },
+                  "expected_version": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -8634,6 +9571,7 @@
       "post": {
         "summary": "Create an API token for a user principal",
         "operationId": "createAdminUserToken",
+        "description": "Requires administrator role and local_user:token_create.",
         "tags": [
           "Users"
         ],
@@ -8685,6 +9623,7 @@
       "get": {
         "summary": "List API tokens for a user principal",
         "operationId": "listAdminUserTokens",
+        "description": "Requires administrator role and local_user:token_list.",
         "tags": [
           "Users"
         ],
@@ -8728,6 +9667,7 @@
       "delete": {
         "summary": "Revoke an API token for a user principal",
         "operationId": "revokeAdminUserToken",
+        "description": "Requires administrator role and local_user:token_delete.",
         "tags": [
           "Users"
         ],
@@ -8771,6 +9711,168 @@
   },
   "components": {
     "schemas": {
+    "DeliveryEnqueue": {
+      "type": "object",
+      "required": ["message", "idempotency_key", "slackbot_id", "channel", "thread_ts", "workspace_id", "member_id"],
+      "properties": {"message": {"type": "string"}, "idempotency_key": {"type": "string"}, "slackbot_id": {"type": "string"}, "channel": {"type": "string"}, "thread_ts": {"type": "string"}, "workspace_id": {"type": "string"}, "member_id": {"type": "string"}, "cursor": {"type": "string", "description": "Required for Slack deliveries"}, "trace_id": {"type": "string"}, "stop_first": {"type": "boolean"}, "reply_member_id": {"type": "string"}}
+    },
+    "DeliveryClaim": {
+      "type": "object",
+      "required": ["owner"],
+      "properties": {"owner": {"type": "string"}, "destinations": {"type": "array", "items": {"type": "string", "enum": ["agent", "slack"]}}}
+    },
+    "DeliveryLease": {
+      "type": "object",
+      "required": ["owner", "generation", "lease_proof"],
+      "properties": {"owner": {"type": "string"}, "generation": {"type": "integer", "format": "int64"}, "lease_proof": {"type": "string", "writeOnly": true}, "error": {"type": "string"}, "delay_ms": {"type": "integer", "format": "int64"}}
+    },
+    "DeliveryClaimResult": {
+      "type": "object",
+      "required": ["id", "session_id", "destination", "lease_owner", "lease_generation", "lease_proof", "lease_expires_at", "attempts", "binding"],
+      "properties": {"id": {"type": "string"}, "session_id": {"type": "string"}, "destination": {"type": "string"}, "lease_owner": {"type": "string"}, "lease_generation": {"type": "integer", "format": "int64"}, "lease_proof": {"type": "string"}, "lease_expires_at": {"type": "string"}, "attempts": {"type": "integer", "format": "int64"}, "binding": {"type": "object", "required": ["bot_id"], "properties": {"bot_id": {"type": "string"}}}}
+    },
+    "DeliveryObservation": {
+      "type": "object",
+      "required": ["id", "trace_id", "session_id", "destination", "status", "attempts"],
+      "properties": {"id": {"type": "string"}, "trace_id": {"type": "string"}, "session_id": {"type": "string"}, "destination": {"type": "string"}, "status": {"type": "string"}, "attempts": {"type": "integer", "format": "int64"}, "last_error": {"type": "string"}, "lease_generation": {"type": "integer", "format": "int64"}}
+    },
+    "DeliveryDispatch": {
+      "type": "object",
+      "required": ["id", "session_id", "destination", "lease_generation", "payload"],
+      "properties": {"id": {"type": "string"}, "session_id": {"type": "string"}, "destination": {"type": "string"}, "lease_generation": {"type": "integer", "format": "int64"}, "payload": {"type": "object"}}
+    },
+    "DeliveryTimeline": {
+      "type": "object",
+      "required": ["trace_id", "deliveries", "events", "event_projection_complete", "journal_event_count", "projected_event_count"],
+      "properties": {"trace_id": {"type": "string"}, "deliveries": {"type": "array", "items": {"$ref": "#/components/schemas/DeliveryObservation"}}, "events": {"type": "array", "items": {"type": "object", "required": ["delivery_id", "trace_id", "sequence", "type", "status"], "properties": {"delivery_id": {"type": "string"}, "trace_id": {"type": "string"}, "sequence": {"type": "integer", "format": "int64"}, "type": {"type": "string"}, "status": {"type": "string"}}}}, "event_projection_complete": {"type": "boolean"}, "journal_event_count": {"type": "integer", "format": "int64"}, "projected_event_count": {"type": "integer", "format": "int64"}}
+    },
+      "MemorySummary": {
+        "type": "object",
+        "required": ["id", "title", "revision"],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "revision": { "type": "string" }
+        }
+      },
+      "MemoryCreate": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "content": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "user",
+              "team"
+            ],
+            "default": "user"
+          },
+          "team_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ]
+      },
+      "MemoryUpdate": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "content": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "minProperties": 1
+      },
+      "Memory": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "content": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "user",
+              "team"
+            ],
+            "default": "user"
+          },
+          "team_id": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AuditRetention": {
+        "type": "object",
+        "required": [
+          "days",
+          "version"
+        ],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3650,
+            "description": "Zero keeps events indefinitely"
+          },
+          "version": {
+            "type": "string",
+            "description": "Current storage revision"
+          }
+        }
+      },
       "AuditEventSummary": {
         "type": "object",
         "required": [
@@ -8827,7 +9929,6 @@
             "required": [
               "method",
               "route",
-              "ip",
               "status"
             ],
             "properties": {
@@ -8844,6 +9945,18 @@
                 "type": "integer"
               }
             }
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "user",
+              "team",
+              "system"
+            ]
+          },
+          "owner": {
+            "type": "string",
+            "description": "Only with audit_event:sensitive"
           }
         }
       },
@@ -8878,14 +9991,38 @@
             "format": "uuid"
           },
           "executor": {
-            "$ref": "#/components/schemas/ExecutorAuditInvocation"
+            "type": "object",
+            "required": [
+              "id",
+              "started_at",
+              "directory"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "started_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "directory": {
+                "type": "string"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1
+              }
+            }
           },
           "api": {
             "type": "object",
             "required": [
               "method",
               "route",
-              "ip",
               "status"
             ],
             "properties": {
@@ -8902,6 +10039,18 @@
                 "type": "integer"
               }
             }
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "user",
+              "team",
+              "system"
+            ]
+          },
+          "owner": {
+            "type": "string",
+            "description": "Only with audit_event:sensitive"
           }
         }
       },
@@ -9027,6 +10176,7 @@
         "type": "object",
         "required": ["principal_id", "login", "sources", "role"],
         "properties": {
+          "direct": { "type": "boolean" },
           "principal_id": { "type": "string" },
           "login": { "type": "string" },
           "role": { "type": "string", "enum": ["admin", "member"] },
@@ -9044,8 +10194,10 @@
       },
       "TeamMembershipState": {
         "type": "object",
-        "required": ["members", "unlinked_external_member_count", "sync"],
+        "required": ["generation", "capabilities", "members", "unlinked_external_member_count", "sync"],
         "properties": {
+          "generation": { "type": "integer", "format": "int64" },
+          "capabilities": { "type": "object", "additionalProperties": { "type": "boolean" } },
           "members": { "type": "array", "items": { "$ref": "#/components/schemas/TeamMember" } },
           "unlinked_external_member_count": { "type": "integer" },
           "sync": {
@@ -10478,6 +11630,10 @@
       "UpdateScheduleRequest": {
         "type": "object",
         "properties": {
+          "expected_version": {
+            "type": "integer",
+            "description": "Reject edits with 409 if config_version changed"
+          },
           "name": {
             "type": "string",
             "description": "Name of the schedule"
@@ -10509,6 +11665,10 @@
       "ScheduleResponse": {
         "type": "object",
         "properties": {
+          "config_version": {
+            "type": "integer",
+            "description": "Monotonic schedule configuration version"
+          },
           "id": {
             "type": "string",
             "description": "Unique schedule ID"
@@ -11818,6 +12978,7 @@
       "CredentialsResponse": {
         "type": "object",
         "properties": {
+          "version": { "type": "string", "description": "Opaque credential revision" },
           "name": {
             "type": "string",
             "description": "Credential name"
@@ -12625,6 +13786,9 @@
                 "session:read",
                 "session:update",
                 "session:delete",
+                "session_secret:list",
+                "session_secret:create",
+                "session_secret:reauthorize",
                 "session_profile:read",
                 "session_profile:create",
                 "session_profile:update",
@@ -12632,6 +13796,176 @@
                 "session_profile:rollback",
                 "session_profile:copy",
                 "session_profile:transfer",
+                "session_profile:secret_detach",
+                "slack_posting:configure",
+                "session_share:create",
+                "session_share:update",
+                "session_share:read",
+                "session_share:revoke",
+                "session_share:view",
+                "session_share:prompt",
+                "api_token:issue",
+                "api_token:list",
+                "api_token:read",
+                "api_token:revoke",
+                "addon_catalog:list",
+                "addon:execute",
+                "team_addon:list",
+                "team_addon:create",
+                "team_addon:discover",
+                "team_addon:update",
+                "team_addon:delete",
+                "team_addon:approve",
+                "system_addon:list",
+                "system_addon:create",
+                "system_addon:discover",
+                "system_addon:update",
+                "system_addon:delete",
+                "system_addon:approve",
+                "session_pool:list",
+                "session_pool:available",
+                "session_pool:capacity",
+                "session_pool:supplier_list",
+                "session_pool:binding_list",
+                "session_pool:use",
+                "session_pool:create",
+                "session_pool:update",
+                "session_pool:delete",
+                "session_pool:supplier_create",
+                "session_pool:supplier_update",
+                "session_pool:supplier_delete",
+                "session_pool:binding_create",
+                "session_pool:binding_update",
+                "session_pool:binding_delete",
+                "audit_event:list",
+                "audit_event:read",
+                "audit_event:executor_list",
+                "audit_event:executor_read",
+                "audit_event:sensitive",
+                "audit_event:retention_read",
+                "audit_event:retention_update",
+                "session:start",
+                "webhook:create",
+                "webhook:create_team",
+                "webhook:list",
+                "webhook:read",
+                "webhook:update",
+                "webhook:delete",
+                "webhook:rotate",
+                "webhook:test",
+                "webhook:execute",
+                "webhook:transfer",
+                "schedule:create",
+                "schedule:create_team",
+                "schedule:list",
+                "schedule:read",
+                "schedule:update",
+                "schedule:delete",
+                "schedule:trigger",
+                "schedule:history",
+                "session:search",
+                "session:annotate",
+                "session:terminate",
+                "session:pause",
+                "session:resume",
+                "session:restart",
+                "session:restart_status",
+                "session:suspend",
+                "session:status",
+                "session:status_stream",
+                "session:status_wait",
+                "session:messages",
+                "session:message_wait",
+                "session:send_message",
+                "session:events",
+                "session:control_events",
+                "session:runtime_read",
+                "session:runtime_operate",
+                "session:export",
+                "session:acp_initialize",
+                "session:acp_new",
+                "session:acp_list",
+                "session:acp_close",
+                "session:acp_resume",
+                "session:acp_load",
+                "session:acp_prompt",
+                "session:acp_cancel",
+                "session:acp_config",
+                "session:acp_stop",
+                "session:acp_events",
+                "session:usage_record",
+                "session:usage_read",
+                "session:usage_aggregate",
+                "session:usage_dashboard",
+                "session:usage_export",
+                "session:admin_usage",
+                "session:admin_dashboard",
+                "session_manager:register",
+                "session_manager:available",
+                "session_manager:list",
+                "session_manager:read",
+                "session_manager:update",
+                "session_manager:delete",
+                "session_manager:rotate",
+                "session_manager:logs",
+                "session_manager:restart",
+                "session_manager:upgrade",
+                "session_manager:admin_logs",
+                "codex_auth:config",
+                "antigravity_auth:config",
+                "codex_auth:create",
+                "antigravity_auth:create",
+                "codex_auth:read",
+                "antigravity_auth:read",
+                "codex_auth:cancel",
+                "antigravity_auth:cancel",
+                "codex_auth:exchange",
+                "system_settings:read",
+                "system_settings:list_versions",
+                "system_settings:update",
+                "memory:save",
+                "memory:search",
+                "memory:read",
+                "memory:update",
+                "memory:delete",
+                "antigravity_auth:input",
+                "local_user:create",
+                "local_user:read",
+                "local_user:delete",
+                "local_user:suspend",
+                "local_user:resume",
+                "local_user:deactivate",
+                "local_user:token_create",
+                "local_user:token_list",
+                "local_user:token_delete",
+                "local_user:list",
+                "local_user:update",
+                "storage:list",
+                "storage:read",
+                "storage:create",
+                "storage:update",
+                "storage:delete",
+                "team:list",
+                "team:read",
+                "team:create",
+                "team:rename",
+                "team:delete",
+                "team:bind",
+                "storage:file_list",
+                "storage:file_read",
+                "storage:file_put",
+                "storage:file_delete",
+                "storage:attach",
+                "settings:list",
+                "settings:read",
+                "settings:write",
+                "settings:delete",
+                "user_file:list",
+                "user_file:read",
+                "user_file:create",
+                "user_file:update",
+                "user_file:delete",
+                "user_file:use",
                 "workspace:list",
                 "workspace:read",
                 "workspace:create",
@@ -12642,27 +13976,51 @@
                 "personal_api_key:read",
                 "personal_api_key:issue",
                 "personal_api_key:revoke",
+                "google_connection:list",
+                "github_connection:use",
                 "github_connection:list",
+                "google_connection:create",
                 "github_connection:create",
+                "google_connection:read",
                 "github_connection:read",
+                "google_connection:update",
                 "github_connection:update",
+                "google_connection:delete",
                 "github_connection:delete",
+                "google_connection_secret:set",
                 "github_connection_secret:set",
+                "google_connection_secret:delete",
                 "github_connection_secret:delete",
+                "google_connection:test",
                 "github_connection:test",
                 "github_app_private_key:set",
                 "github_app_private_key:delete",
                 "github_app:test",
                 "github_principal:delete",
                 "github_principal:repair",
+                "google_connection:list_available",
                 "github_connection:list_available",
+                "settings_secret:list",
+                "settings_secret:create",
+                "settings_secret:update",
+                "settings_secret:update_values",
+                "settings_secret:delete",
+                "settings_secret:use",
                 "sandbox_domain:read_session",
+                "credentials:read",
+                "credentials:write",
+                "credentials:delete",
+                "credentials:use",
+                "credentials:list",
                 "sandbox_domain:read_policy",
                 "sandbox_domain:replace_ignored",
                 "sandbox_policy:delete",
                 "sandbox_policy:transfer",
+                "google_identity:list",
                 "github_identity:list",
+                "google_identity:link",
                 "github_identity:link",
+                "google_identity:unlink",
                 "github_identity:unlink",
                 "admin"
               ]
@@ -12729,7 +14087,9 @@
           "status": {
             "type": "string",
             "enum": [
-              "active"
+              "active",
+              "suspended",
+              "inactive"
             ]
           },
           "created_at": {
@@ -12737,6 +14097,9 @@
             "format": "date-time"
           },
           "created_by": {
+            "type": "string"
+          },
+          "version": {
             "type": "string"
           }
         }
@@ -12782,6 +14145,14 @@
           "expires_in": {
             "type": "string",
             "default": "720h"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^local_user:"
+            },
+            "description": "Explicit local user operations granted by the issuing administrator."
           }
         }
       }

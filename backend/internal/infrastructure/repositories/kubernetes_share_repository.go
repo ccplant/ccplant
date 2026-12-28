@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"net/http"
 	"sync"
 	"time"
 
@@ -36,13 +38,16 @@ type shareDataJSON struct {
 
 // shareJSON is the JSON representation of a single share
 type shareJSON struct {
-	Mode      entities.SessionShareMode `json:"mode,omitempty"`
-	TeamID    string                    `json:"team_id,omitempty"`
-	Token     string                    `json:"token"`
-	SessionID string                    `json:"session_id"`
-	CreatedBy string                    `json:"created_by"`
-	CreatedAt time.Time                 `json:"created_at"`
-	ExpiresAt *time.Time                `json:"expires_at,omitempty"`
+	Owner       string                    `json:"owner,omitempty"`
+	Scope       string                    `json:"scope,omitempty"`
+	SessionTeam string                    `json:"session_team,omitempty"`
+	Mode        entities.SessionShareMode `json:"mode,omitempty"`
+	TeamID      string                    `json:"team_id,omitempty"`
+	Token       string                    `json:"token"`
+	SessionID   string                    `json:"session_id"`
+	CreatedBy   string                    `json:"created_by"`
+	CreatedAt   time.Time                 `json:"created_at"`
+	ExpiresAt   *time.Time                `json:"expires_at,omitempty"`
 }
 
 // KubernetesShareRepository implements ShareRepository using a Kubernetes
@@ -62,11 +67,13 @@ func NewKubernetesShareRepository(client kubernetes.Interface, namespace string)
 }
 
 // Save persists a session share
-func (r *KubernetesShareRepository) Save(share *entities.SessionShare) error {
+func (r *KubernetesShareRepository) Save(ctx context.Context, share *entities.SessionShare, grant auth.ShareWriteGrant) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	ctx := context.Background()
+	if share == nil {
+		return portrepos.ErrShareConflict
+	}
 
 	// Load existing data
 	data, err := r.loadData(ctx)
@@ -74,14 +81,22 @@ func (r *KubernetesShareRepository) Save(share *entities.SessionShare) error {
 		return err
 	}
 
+	if !grant.Matches(ctx, share, data.SessionToToken[share.SessionID()]) || data.Shares[share.Token()] != nil {
+		return portrepos.ErrShareConflict
+	}
+	target := grant.Target()
 	// Remove old share if exists for this session
 	if oldToken, exists := data.SessionToToken[share.SessionID()]; exists {
+		old := data.Shares[oldToken]
+		if old == nil || oldToken == "" || old.Token != oldToken || old.SessionID != share.SessionID() || (old.Owner != "" && (old.Owner != target.Owner || old.Scope != target.Scope || old.SessionTeam != target.Team)) {
+			return portrepos.ErrShareConflict
+		}
 		delete(data.Shares, oldToken)
 	}
 
 	// Add new share
 	data.Shares[share.Token()] = &shareJSON{
-		Token:     share.Token(),
+		Token: share.Token(), Owner: target.Owner, Scope: target.Scope, SessionTeam: target.Team,
 		Mode:      share.Mode,
 		TeamID:    share.TeamID,
 		SessionID: share.SessionID(),
@@ -96,32 +111,62 @@ func (r *KubernetesShareRepository) Save(share *entities.SessionShare) error {
 }
 
 // FindByToken retrieves a share by its token
-func (r *KubernetesShareRepository) FindByToken(token string) (*entities.SessionShare, error) {
+func (r *KubernetesShareRepository) FindByToken(req *http.Request, token string, grant auth.LegacyShareGrant) (*entities.SessionShare, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	ctx := context.Background()
+	if !grant.Matches(req, token) {
+		return nil, portrepos.ErrShareNotFound
+	}
+	ctx := req.Context()
 	data, err := r.loadData(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("share not found for token")
 	}
 
 	sj, exists := data.Shares[token]
-	if !exists {
+	if !exists || sj == nil || sj.Token != token || sj.Mode != "" || sj.SessionID == "" || data.SessionToToken[sj.SessionID] != token {
 		return nil, fmt.Errorf("share not found for token")
 	}
 
 	share := entities.NewSessionShareWithToken(sj.Token, sj.SessionID, sj.CreatedBy, sj.CreatedAt, sj.ExpiresAt)
 	share.Mode, share.TeamID = sj.Mode, sj.TeamID
+	share.SessionOwner, share.SessionScope, share.SessionTeam = sj.Owner, sj.Scope, sj.SessionTeam
 	return share, nil
 }
 
-// FindBySessionID retrieves a share by session ID
-func (r *KubernetesShareRepository) FindBySessionID(sessionID string) (*entities.SessionShare, error) {
+func (r *KubernetesShareRepository) Runtime(req *http.Request, id string, g auth.ShareLookupGrant) (auth.ShareRuntimeGrant, bool) {
+	if !g.Matches(req.Context(), id, entities.PermissionShareView) {
+		return auth.ShareRuntimeGrant{}, false
+	}
+	row, err := r.find(req.Context(), id)
+	if err != nil {
+		return auth.ShareRuntimeGrant{}, false
+	}
+	return g.Runtime(req, row)
+}
+func (r *KubernetesShareRepository) FindBySessionID(ctx context.Context, id string, g auth.ShareLookupGrant) (*entities.SessionShare, error) {
+	if !g.Matches(ctx, id, entities.PermissionShareRead) {
+		return nil, portrepos.ErrShareNotFound
+	}
+	return r.settings(ctx, id, g)
+}
+func (r *KubernetesShareRepository) FindForChange(ctx context.Context, id string, g auth.ShareLookupGrant) (*entities.SessionShare, error) {
+	if !g.Matches(ctx, id, entities.PermissionShareCreate) && !g.Matches(ctx, id, entities.PermissionShareUpdate) && !g.Matches(ctx, id, entities.PermissionShareRevoke) {
+		return nil, portrepos.ErrShareNotFound
+	}
+	return r.settings(ctx, id, g)
+}
+func (r *KubernetesShareRepository) settings(ctx context.Context, id string, g auth.ShareLookupGrant) (*entities.SessionShare, error) {
+	s, err := r.find(ctx, id)
+	if err == nil && !g.AllowsSettingsRow(s) {
+		return nil, portrepos.ErrShareNotFound
+	}
+	return s, err
+}
+func (r *KubernetesShareRepository) find(ctx context.Context, sessionID string) (*entities.SessionShare, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-
-	ctx := context.Background()
 	data, err := r.loadData(ctx)
 	if err != nil {
 		return nil, err
@@ -133,21 +178,30 @@ func (r *KubernetesShareRepository) FindBySessionID(sessionID string) (*entities
 	}
 
 	sj, exists := data.Shares[token]
-	if !exists {
+	if !exists || sj == nil || sj.SessionID != sessionID || sj.Token != token || token == "" {
 		return nil, portrepos.ErrShareNotFound
 	}
 
 	share := entities.NewSessionShareWithToken(sj.Token, sj.SessionID, sj.CreatedBy, sj.CreatedAt, sj.ExpiresAt)
 	share.Mode, share.TeamID = sj.Mode, sj.TeamID
+	share.SessionOwner, share.SessionScope, share.SessionTeam = sj.Owner, sj.Scope, sj.SessionTeam
 	return share, nil
 }
 
 // Delete removes a share by session ID
-func (r *KubernetesShareRepository) Delete(sessionID string) error {
+func (r *KubernetesShareRepository) Delete(ctx context.Context, sessionID string, grant auth.ShareRevokeGrant) error {
+	return r.remove(ctx, sessionID, func(token string) bool { return grant.Matches(ctx, sessionID, token) })
+}
+func (r *KubernetesShareRepository) CleanupSession(deleted portrepos.DeletedSession) error {
+	if deleted.ID() == "" {
+		return portrepos.ErrShareNotFound
+	}
+	return r.remove(context.Background(), deleted.ID(), func(string) bool { return true })
+}
+func (r *KubernetesShareRepository) remove(ctx context.Context, sessionID string, allowed func(string) bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	ctx := context.Background()
 	data, err := r.loadData(ctx)
 	if err != nil {
 		return err
@@ -158,30 +212,11 @@ func (r *KubernetesShareRepository) Delete(sessionID string) error {
 		return portrepos.ErrShareNotFound
 	}
 
+	if !allowed(token) || data.Shares[token] == nil || data.Shares[token].Token != token || data.Shares[token].SessionID != sessionID {
+		return portrepos.ErrShareConflict
+	}
 	delete(data.Shares, token)
 	delete(data.SessionToToken, sessionID)
-
-	return r.saveData(ctx, data)
-}
-
-// DeleteByToken removes a share by token
-func (r *KubernetesShareRepository) DeleteByToken(token string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	ctx := context.Background()
-	data, err := r.loadData(ctx)
-	if err != nil {
-		return fmt.Errorf("share not found for token")
-	}
-
-	sj, exists := data.Shares[token]
-	if !exists {
-		return fmt.Errorf("share not found for token")
-	}
-
-	delete(data.SessionToToken, sj.SessionID)
-	delete(data.Shares, token)
 
 	return r.saveData(ctx, data)
 }
@@ -212,7 +247,9 @@ func (r *KubernetesShareRepository) CleanupExpired() (int, error) {
 
 	for _, token := range toDelete {
 		sj := data.Shares[token]
-		delete(data.SessionToToken, sj.SessionID)
+		if data.SessionToToken[sj.SessionID] == token {
+			delete(data.SessionToToken, sj.SessionID)
+		}
 		delete(data.Shares, token)
 	}
 
@@ -291,6 +328,9 @@ func (r *KubernetesShareRepository) saveData(ctx context.Context, data *shareDat
 	} else {
 		secret.ResourceVersion = data.resourceVersion
 		_, err = r.client.CoreV1().Secrets(r.namespace).Update(ctx, secret, metav1.UpdateOptions{})
+	}
+	if errors.IsConflict(err) || errors.IsAlreadyExists(err) {
+		return portrepos.ErrShareConflict
 	}
 	return err
 }

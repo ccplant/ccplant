@@ -10,6 +10,7 @@ fi
 scratch=$(mktemp -d)
 trap 'find "$scratch" -depth -delete' EXIT
 cp "$root/verification/storage_tombstone_consistency/StorageTombstoneConsistency.tla" "$scratch/"
+cp "$root/verification/storage_tombstone_consistency/StorageGrant.tla" "$scratch/"
 cd "$scratch"
 
 check() {
@@ -17,11 +18,11 @@ check() {
   cat > model.cfg <<CFG
 CONSTANT Mutation = "$mutation"
 SPECIFICATION Spec
-INVARIANTS TypeOK AttachOnlyReady OwnershipAndDeleteFence TombstoneTerminal TombstoneAckMeansApplied FailedPullRemainsRetryable NoReplacementABA
-CONSTRAINT StateBound
+INVARIANTS $invariants
+$constraint
 CFG
   mise x java@temurin-21 -- java -XX:ActiveProcessorCount=2 -Xmx512m -cp "$jar" \
-    tlc2.TLC -workers 1 -deadlock -config model.cfg StorageTombstoneConsistency.tla > result.log 2>&1 || result=$?
+    tlc2.TLC -workers 1 -deadlock -config model.cfg "$model.tla" > result.log 2>&1 || result=$?
   if [[ -z "$expected" ]]; then
     cat result.log
     [[ $result == 0 ]]
@@ -33,6 +34,17 @@ CFG
   fi
 }
 
+model=StorageGrant
+invariants=BoundCommit
+constraint=""
+check none
+for mutation in permission request operation target; do
+  check "$mutation" BoundCommit
+done
+
+model=StorageTombstoneConsistency
+invariants="TypeOK AttachOnlyReady OwnershipAndDeleteFence TombstoneTerminal TombstoneAckMeansApplied FailedPullRemainsRetryable NoReplacementABA"
+constraint="CONSTRAINT StateBound"
 check none
 check attach-nonready AttachOnlyReady
 check ignore-resource-version OwnershipAndDeleteFence

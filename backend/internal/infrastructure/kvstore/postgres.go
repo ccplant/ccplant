@@ -109,9 +109,15 @@ func (s *PostgreSQLStore) Update(ctx context.Context, record Record) (Record, er
 func (s *PostgreSQLStore) Get(ctx context.Context, kind Kind, namespace, key string) (Record, error) {
 	record := Record{Kind: kind, Namespace: namespace, Key: key}
 	var metadata []byte
-	const columns = "version, metadata, owner_scope, value"
+	columns := "version, metadata, owner_scope, value"
 	const predicate = "namespace = $1 AND key = $2"
 	var statement string
+	var task bool
+	fields := []any{&record.Version, &metadata, &record.OwnerScope, &record.Value}
+	if kind == KindConfigMap && protectedTaskTable(ctx, "agentapi_tasks") {
+		columns += ", tableoid = 'agentapi_tasks'::regclass"
+		fields = append(fields, &task)
+	}
 	if table := resourceTableForKey(kind, key); table != "" {
 		statement = "SELECT " + columns + " FROM " + table + " WHERE " + predicate
 	} else {
@@ -121,12 +127,15 @@ func (s *PostgreSQLStore) Get(ctx context.Context, kind Kind, namespace, key str
 		return Record{}, ErrNotFound
 	}
 	err := s.db.QueryRowContext(ctx, statement, namespace, key).
-		Scan(&record.Version, &metadata, &record.OwnerScope, &record.Value)
+		Scan(fields...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Record{}, ErrNotFound
 	}
 	if err != nil {
 		return Record{}, fmt.Errorf("get PostgreSQL resource: %w", err)
+	}
+	if task {
+		return Record{}, errRetiredTask
 	}
 	return s.decode(record, metadata)
 }
@@ -372,6 +381,9 @@ func (s *PostgreSQLStore) updateTx(ctx context.Context, tx *sql.Tx, record Recor
 	if err != nil {
 		return Record{}, err
 	}
+	if protectedTaskTable(ctx, table) {
+		return Record{}, errRetiredTask
+	}
 	destination := postgresTableForRecord(record)
 	if table != destination {
 		if err := deletePostgreSQLResource(ctx, tx, table, record); err != nil {
@@ -401,6 +413,9 @@ func (s *PostgreSQLStore) deleteTx(ctx context.Context, tx *sql.Tx, record Recor
 	table, err := postgresTableContaining(ctx, tx, record)
 	if err != nil {
 		return Record{}, err
+	}
+	if protectedTaskTable(ctx, table) {
+		return Record{}, errRetiredTask
 	}
 	if err := deletePostgreSQLResource(ctx, tx, table, record); err != nil {
 		return Record{}, err

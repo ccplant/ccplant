@@ -264,12 +264,13 @@ type SessionSettings struct {
 // ParentRuntimeConfig is the per-session bootstrap material used by the
 // provisioner to connect directly to the parent proxy after local provisioning.
 type ParentRuntimeConfig struct {
-	Enabled    bool   `yaml:"enabled" json:"enabled"`
-	Endpoint   string `yaml:"endpoint" json:"endpoint"`
-	SessionID  string `yaml:"session_id" json:"session_id"`
-	ManagerID  string `yaml:"manager_id" json:"manager_id"`
-	Token      string `yaml:"token" json:"token"`
-	Generation int64  `yaml:"generation" json:"generation"`
+	CheckpointToken string `yaml:"checkpoint_token,omitempty" json:"checkpoint_token,omitempty"`
+	Enabled         bool   `yaml:"enabled" json:"enabled"`
+	Endpoint        string `yaml:"endpoint" json:"endpoint"`
+	SessionID       string `yaml:"session_id" json:"session_id"`
+	ManagerID       string `yaml:"manager_id" json:"manager_id"`
+	Token           string `yaml:"token" json:"token"`
+	Generation      int64  `yaml:"generation" json:"generation"`
 }
 
 // RuntimeProfile is the parent-owned Kubernetes session runtime configuration

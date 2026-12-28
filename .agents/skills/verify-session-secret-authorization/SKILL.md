@@ -13,9 +13,9 @@ Run from the repository root:
 verification/session_secret_authorization/verify.sh
 ```
 
-The script runs TLC 1.8.0 over repeated requests, running profile edits, and restarts, as well as every combination of valid/invalid token, current/stale generation, user/team settings scope, and selected/unselected Secret ID. It then runs focused Go tests against the real controller, route persistence, local provisioner proxy, and CLI decoder. Java, curl, mise, and network access for the first TLC download are required; the jar is cached outside the repository.
+The script runs TLC 1.8.0 over repeated requests, running profile edits, and restarts, as well as every combination of current/stale pool allocation, valid/invalid token, current/stale generation, user/team settings scope, and selected/unselected Secret ID. It then runs focused Go tests against the real controller, route persistence, local provisioner proxy, and CLI decoder. Java, curl, mise, and network access for the first TLC download are required; the jar is cached outside the repository.
 
-The verifier also runs five deliberately broken configurations. Four remove exactly one gate—token, generation, scope, or Secret ID—and must produce an `AuthorizedDisclosure` counterexample. The fifth lets an agent request add its Secret ID to the active capability and must violate `CapabilityIsLaunchSnapshot`. If a broken configuration passes, the verification is invalid and the script fails.
+The verifier also runs six deliberately broken configurations. Five remove exactly one gate—current allocation, token, generation, scope, or Secret ID—and must produce an `AuthorizedDisclosure` counterexample. The sixth lets an agent request add its Secret ID to the active capability and must violate `CapabilityIsLaunchSnapshot`. If a broken configuration passes, the verification is invalid and the script fails.
 
 ## Reading a result
 
@@ -44,6 +44,6 @@ TLC treats each profile edit, restart, or request as atomic and verifies a two-s
 
 ## Keeping the model synchronized
 
-Last synchronized against implementation commit `82dfeae`.
+Last synchronized against implementation commit `c5ae7fd`.
 
-When covered code changes, compare every authentication and authorization gate with `Gate`, `AuthorizedDisclosure`, and `CapabilityIsLaunchSnapshot`. Update the model and focused tests when behavior intentionally changes. Run the verifier, confirm all five broken configurations are still caught, and move the synchronization marker only after the implementation commit is known.
+When covered code changes, compare every authentication and authorization gate with `Gate`, `AuthorizedDisclosure`, and `CapabilityIsLaunchSnapshot`. Update the model and focused tests when behavior intentionally changes. Run the verifier, confirm all six broken configurations are still caught, and move the synchronization marker only after the implementation commit is known.

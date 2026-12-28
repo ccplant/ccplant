@@ -7,6 +7,11 @@ type ScopeID struct {
 	key string
 }
 
+const ScopeSystem = "system"
+
+// SystemScope is explicit ownership, never evidence of service authority.
+func SystemScope() ScopeID { return scopeID(ScopeSystem, "global") }
+
 func UserScope(id string) ScopeID               { return scopeID("user", id) }
 func TeamScope(id string) ScopeID               { return scopeID("team", id) }
 func PermissionScope(permission string) ScopeID { return scopeID("permission", permission) }
@@ -29,6 +34,11 @@ func Allows(target ScopeID, grants ...ScopeID) bool {
 // Older personal resources have an empty scope field.
 func ResourceScope(scope, userID, teamID string) ScopeID {
 	switch scope {
+	case ScopeSystem:
+		if userID != "" || teamID != "" {
+			return ScopeID{}
+		}
+		return SystemScope()
 	case "", "user":
 		return UserScope(userID)
 	case "team":

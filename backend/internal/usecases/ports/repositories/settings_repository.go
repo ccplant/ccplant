@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 var ErrSettingsNotFound = errors.New("settings not found")
@@ -29,14 +30,32 @@ type SettingsRepository interface {
 
 // SettingsSecretAppender adds secrets idempotently without replacing other settings.
 type SettingsSecretAppender interface {
-	AppendSettingsSecrets(ctx context.Context, owner string, secrets []entities.SecretSetting) error
+	AppendSettingsSecrets(ctx context.Context, owner string, secrets []entities.SecretSetting, grants []auth.SettingsSecretGrant) error
 }
 
 // SlackIdentityBindingRepository is implemented by settings stores that can
 // atomically claim the globally unique external Slack principal. The binding,
 // rather than a DM channel ID, is the authority used by home-channel routing.
 type SlackIdentityBindingRepository interface {
-	ClaimVerifiedSlackIdentity(ctx context.Context, owner, expectedChallengeHash string, identity *entities.SlackMemberIdentity) error
-	ReleaseSlackIdentity(ctx context.Context, owner string, identity *entities.SlackMemberIdentity) error
 	ResolveVerifiedSlackIdentity(ctx context.Context, connectionID, workspaceID, memberID string) (string, error)
 }
+
+var ErrSettingsSecretConflict = errors.New("settings secret changed")
+
+type SettingsSecretWriter interface {
+	CompleteSecretDetach(context.Context, string, string, auth.ProfileSecretDetachGrant) error
+	CommitSettingsSecret(context.Context, string, entities.SecretSetting, auth.SettingsSecretMutation) error
+}
+
+// SettingsSecretMetadataReader returns key names with empty placeholder values.
+type SettingsSecretMetadataReader interface {
+	ListSettingsSecretMetadata(context.Context, string, auth.SettingsSecretListGrant) ([]entities.SecretSetting, error)
+}
+
+var ErrSlackIdentityConflict = errors.New("slack identity changed")
+
+type SlackIdentityWriter interface {
+	SaveSlackIdentity(context.Context, *entities.Settings, auth.SlackIdentityMutation) error
+}
+
+var ErrSettingsConflict = errors.New("settings changed")

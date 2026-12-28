@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -70,10 +71,18 @@ func (r *collectorDomainRepository) AuthorizeCollection(ctx context.Context, sou
 	}
 	return grant, nil
 }
-func (r *collectorDomainRepository) MergeObserved(_ context.Context, policy string, allowed, denied []string, at time.Time, grants []auth.SandboxDomainMergeGrant) (*portrepos.SandboxDomainData, error) {
+func (r *collectorDomainRepository) MergeObserved(_ context.Context, policy string, at time.Time, grants []auth.SandboxDomainMergeGrant) (*portrepos.SandboxDomainData, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	data := &portrepos.SandboxDomainData{Allowed: allowed, Denied: denied, UpdatedAt: at}
+	data := &portrepos.SandboxDomainData{UpdatedAt: at}
+	for _, grant := range grants {
+		a, d := grant.Observations()
+		data.Allowed = append(data.Allowed, a...)
+		data.Denied = append(data.Denied, d...)
+	}
+	slices.Sort(data.Allowed)
+	slices.Sort(data.Denied)
+	data.Denied = slices.Compact(data.Denied)
 	r.merges[policy] = data
 	return data, nil
 }
@@ -159,7 +168,7 @@ func (t *routedCollectorTunnel) Do(_ context.Context, managerID, sessionID, remo
 
 func TestRoutedSandboxDomainCollectorUsesDurableRoutePolicy(t *testing.T) {
 	routes := &routedCollectorRoutes{routes: []*portrepos.SessionRoute{
-		{SessionID: "public", StartedAt: time.Unix(10, 0).UTC(), RemoteSessionID: "runtime", ManagerID: "manager", Sandbox: &portrepos.SessionSandboxRuntime{Enabled: true, CountMode: true, PolicyID: "policy"}},
+		{Transport: portrepos.SessionRouteTransportDirectRuntime, Generation: 1, SessionID: "public", StartedAt: time.Unix(10, 0).UTC(), RemoteSessionID: "runtime", ManagerID: "manager", Sandbox: &portrepos.SessionSandboxRuntime{Enabled: true, CountMode: true, PolicyID: "policy"}},
 		{SessionID: "unknown-policy", RemoteSessionID: "runtime-2", ManagerID: "manager"},
 	}}
 	tunnel := &routedCollectorTunnel{}
@@ -167,6 +176,6 @@ func TestRoutedSandboxDomainCollectorUsesDurableRoutePolicy(t *testing.T) {
 
 	newRoutedSandboxDomainCollector(routes, tunnel, repo, time.Minute).collect(context.Background())
 
-	require.Equal(t, []string{"manager:public:runtime:/api/v1/sessions/runtime/sandbox-domains"}, tunnel.calls)
+	require.Equal(t, []string{"public:public:runtime:/internal/sandbox-domains"}, tunnel.calls)
 	require.Equal(t, []string{"audit.example"}, repo.merges["policy"].Denied)
 }

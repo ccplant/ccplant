@@ -5,8 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"github.com/google/uuid"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -32,112 +33,228 @@ func localUserSecretName(username string) string {
 	return "agentapi-local-user-" + hex.EncodeToString(sum[:16])
 }
 
-func (r *KubernetesLocalUserRepository) Create(ctx context.Context, user *entities.LocalUser) error {
-	if err := user.Validate(); err != nil {
-		return err
+// Keep only the retired UUID, so a deleted token cannot fall through to
+// non-local authentication. Reusing a username preserves these UUIDs and CAS.
+func retiredKey(id entities.UserID) string { return "retired." + string(id) }
+
+func (r *KubernetesLocalUserRepository) Create(ctx context.Context, g auth.LocalUserGrant[auth.LocalUserCreate]) error {
+	id, op, ok := g.Command(ctx)
+	if !ok {
+		return entities.ErrLocalUserDenied
 	}
+	user := op.User
 	b, err := json.Marshal(user)
 	if err != nil {
 		return err
 	}
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: localUserSecretName(user.Username), Namespace: r.namespace,
-		Labels: map[string]string{"agentapi.proxy/local-user": "true"}}, Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{localUserDataKey: b}}
-	_, err = r.client.CoreV1().Secrets(r.namespace).Create(ctx, secret, metav1.CreateOptions{})
-	if apierrors.IsAlreadyExists(err) {
+	client := r.client.CoreV1().Secrets(r.namespace)
+	name := localUserSecretName(user.Username)
+	secret, err := client.Get(ctx, name, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+		secret = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: r.namespace, Labels: map[string]string{"agentapi.proxy/local-user": "true"}}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{localUserDataKey: b}}
+		_, err = client.Create(ctx, secret, metav1.CreateOptions{})
+	case err != nil:
+		return err
+	default:
+		if secret.Labels["agentapi.proxy/local-user"] != "true" || secret.Data[localUserDataKey] != nil || len(secret.Data) == 0 || secret.Data[retiredKey(id)] != nil {
+			return entities.ErrLocalUserAlreadyExists
+		}
+		secret.Data[localUserDataKey] = b
+		_, err = client.Update(ctx, secret, metav1.UpdateOptions{})
+	}
+	if apierrors.IsAlreadyExists(err) || apierrors.IsConflict(err) {
 		return entities.ErrLocalUserAlreadyExists
 	}
-	if err != nil {
-		return fmt.Errorf("create local user: %w", err)
-	}
-	return nil
+	return err
 }
 
-func (r *KubernetesLocalUserRepository) GetByUsername(ctx context.Context, username string) (*entities.LocalUser, error) {
-	secret, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, localUserSecretName(username), metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return nil, entities.ErrLocalUserNotFound
-	}
+func (r *KubernetesLocalUserRepository) records(ctx context.Context) ([]corev1.Secret, error) {
+	result, err := r.client.CoreV1().Secrets(r.namespace).List(ctx, metav1.ListOptions{LabelSelector: "agentapi.proxy/local-user=true"})
 	if err != nil {
-		return nil, fmt.Errorf("get local user by username: %w", err)
+		return nil, err
 	}
+	return result.Items, nil
+}
+func decodeLocalUser(secret *corev1.Secret) (*entities.LocalUser, error) {
 	var user entities.LocalUser
 	if err := json.Unmarshal(secret.Data[localUserDataKey], &user); err != nil {
-		return nil, fmt.Errorf("decode local user: %w", err)
+		return nil, err
 	}
 	if err := user.Validate(); err != nil {
-		return nil, fmt.Errorf("invalid persisted local user: %w", err)
+		return nil, err
 	}
-	if user.Username != username {
-		return nil, errors.New("persisted local user username mismatch")
+	if secret.Name != localUserSecretName(user.Username) {
+		return nil, fmt.Errorf("persisted local user username mismatch")
+	}
+	if user.Version == "" {
+		user.Version = string(user.ID)
 	}
 	return &user, nil
 }
-
-func (r *KubernetesLocalUserRepository) GetByID(ctx context.Context, id entities.UserID) (*entities.LocalUser, error) {
-	secrets, err := r.client.CoreV1().Secrets(r.namespace).List(ctx, metav1.ListOptions{LabelSelector: "agentapi.proxy/local-user=true"})
+func (r *KubernetesLocalUserRepository) find(ctx context.Context, id entities.UserID) (*corev1.Secret, *entities.LocalUser, error) {
+	rows, err := r.records(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list local users: %w", err)
+		return nil, nil, err
 	}
-	for i := range secrets.Items {
-		var user entities.LocalUser
-		if json.Unmarshal(secrets.Items[i].Data[localUserDataKey], &user) == nil && user.ID == id {
-			if err := user.Validate(); err != nil {
-				return nil, fmt.Errorf("invalid persisted local user: %w", err)
-			}
-			return &user, nil
+	for i := range rows {
+		s := &rows[i]
+		if s.Data[retiredKey(id)] != nil {
+			return nil, nil, entities.ErrLocalUserDeleted
 		}
-	}
-	return nil, entities.ErrLocalUserNotFound
-}
-
-// TransitionStatus atomically applies an expected-state transition. The
-// Secret resourceVersion is the linearization fence against stale restores.
-func (r *KubernetesLocalUserRepository) TransitionStatus(ctx context.Context, id entities.UserID, from, to entities.UserStatus) (*entities.LocalUser, error) {
-	secrets, err := r.client.CoreV1().Secrets(r.namespace).List(ctx, metav1.ListOptions{LabelSelector: "agentapi.proxy/local-user=true"})
-	if err != nil {
-		return nil, fmt.Errorf("list local users: %w", err)
-	}
-	for i := range secrets.Items {
-		secret := &secrets.Items[i]
-		var user entities.LocalUser
-		if json.Unmarshal(secret.Data[localUserDataKey], &user) != nil || user.ID != id {
+		if s.Data[localUserDataKey] == nil {
 			continue
 		}
-		if user.Status != from {
-			return nil, fmt.Errorf("%w: expected %s, found %s", entities.ErrInvalidUserStatusTransition, from, user.Status)
+		// Only validate the selected identity. An invalid profile must not
+		// prevent another owner from authenticating or being suspended.
+		var identity struct {
+			ID entities.UserID `json:"id"`
 		}
-		user.Status = to
-		if err := user.Validate(); err != nil {
-			return nil, err
+		if err := json.Unmarshal(s.Data[localUserDataKey], &identity); err != nil {
+			return nil, nil, err
 		}
-		b, err := json.Marshal(&user)
-		if err != nil {
-			return nil, err
+		if identity.ID == id {
+			u, err := decodeLocalUser(s)
+			return s, u, err
 		}
-		updated := secret.DeepCopy()
-		updated.Data[localUserDataKey] = b
-		if _, err := r.client.CoreV1().Secrets(r.namespace).Update(ctx, updated, metav1.UpdateOptions{}); err != nil {
-			return nil, fmt.Errorf("update local user status: %w", err)
-		}
-		return &user, nil
 	}
-	return nil, entities.ErrLocalUserNotFound
+	return nil, nil, entities.ErrLocalUserNotFound
+}
+func (r *KubernetesLocalUserRepository) LookupForAuthentication(ctx context.Context, id entities.UserID) (*entities.LocalUser, error) {
+	_, u, err := r.find(ctx, id)
+	return u, err
+}
+func (r *KubernetesLocalUserRepository) List(ctx context.Context, g auth.LocalUserGrant[auth.LocalUserList]) ([]entities.LocalUser, error) {
+	if _, _, ok := g.Command(ctx); !ok {
+		return nil, entities.ErrLocalUserDenied
+	}
+	rows, err := r.records(ctx)
+	if err != nil {
+		return nil, err
+	}
+	users := make([]entities.LocalUser, 0, len(rows))
+	for i := range rows {
+		if rows[i].Data[localUserDataKey] == nil {
+			continue
+		}
+		u, err := decodeLocalUser(&rows[i])
+		if err != nil {
+			// Never expose a malformed record or trust its asserted role.
+			continue
+		}
+		users = append(users, *u)
+	}
+	return users, nil
 }
 
-func (r *KubernetesLocalUserRepository) Delete(ctx context.Context, id entities.UserID) error {
-	secrets, err := r.client.CoreV1().Secrets(r.namespace).List(ctx, metav1.ListOptions{LabelSelector: "agentapi.proxy/local-user=true"})
-	if err != nil {
-		return fmt.Errorf("list local users: %w", err)
+func (r *KubernetesLocalUserRepository) Get(ctx context.Context, g auth.LocalUserGrant[auth.LocalUserRead]) (*entities.LocalUser, error) {
+	id, _, ok := g.Command(ctx)
+	if !ok {
+		return nil, entities.ErrLocalUserDenied
 	}
-	for i := range secrets.Items {
-		var user entities.LocalUser
-		if json.Unmarshal(secrets.Items[i].Data[localUserDataKey], &user) == nil && user.ID == id {
-			if err := r.client.CoreV1().Secrets(r.namespace).Delete(ctx, secrets.Items[i].Name, metav1.DeleteOptions{}); err != nil {
-				return fmt.Errorf("delete local user: %w", err)
-			}
-			return nil
+	_, u, err := r.find(ctx, id)
+	return u, err
+}
+
+func (r *KubernetesLocalUserRepository) ForTokenCreate(ctx context.Context, g auth.LocalUserGrant[auth.LocalUserTokenCreate]) (*entities.LocalUser, error) {
+	id, _, ok := g.Command(ctx)
+	if !ok {
+		return nil, entities.ErrLocalUserDenied
+	}
+	_, u, err := r.find(ctx, id)
+	return u, err
+}
+
+func (r *KubernetesLocalUserRepository) ForTokenList(ctx context.Context, g auth.LocalUserGrant[auth.LocalUserTokenList]) (*entities.LocalUser, error) {
+	id, _, ok := g.Command(ctx)
+	if !ok {
+		return nil, entities.ErrLocalUserDenied
+	}
+	_, u, err := r.find(ctx, id)
+	return u, err
+}
+
+func (r *KubernetesLocalUserRepository) ForTokenDelete(ctx context.Context, g auth.LocalUserGrant[auth.LocalUserTokenDelete]) (*entities.LocalUser, error) {
+	id, _, ok := g.Command(ctx)
+	if !ok {
+		return nil, entities.ErrLocalUserDenied
+	}
+	_, u, err := r.find(ctx, id)
+	return u, err
+}
+
+func (r *KubernetesLocalUserRepository) commit(ctx context.Context, s *corev1.Secret, u *entities.LocalUser) error {
+	if u != nil {
+		if err := u.Validate(); err != nil {
+			return err
 		}
+		u.Version = uuid.NewString()
+		b, err := json.Marshal(u)
+		if err != nil {
+			return err
+		}
+		s.Data[localUserDataKey] = b
 	}
-	return entities.ErrLocalUserNotFound
+	_, err := r.client.CoreV1().Secrets(r.namespace).Update(ctx, s, metav1.UpdateOptions{})
+	if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+		return entities.ErrLocalUserConflict
+	}
+	return err
+}
+
+func (r *KubernetesLocalUserRepository) Update(ctx context.Context, g auth.LocalUserGrant[auth.LocalUserUpdate]) (*entities.LocalUser, error) {
+	id, op, ok := g.Command(ctx)
+	if !ok {
+		return nil, entities.ErrLocalUserDenied
+	}
+	s, u, err := r.find(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if op.Expected == "" || op.Expected != u.Version {
+		return nil, entities.ErrLocalUserConflict
+	}
+	if op.SetDisplayName {
+		u.DisplayName = op.DisplayName
+	}
+	if op.SetEmail {
+		u.Email = op.Email
+	}
+	if err := u.Validate(); err != nil {
+		return nil, fmt.Errorf("%w: %s", entities.ErrInvalidLocalUserUpdate, err)
+	}
+	return u, r.commit(ctx, s, u)
+}
+
+func (r *KubernetesLocalUserRepository) TransitionStatus(ctx context.Context, g auth.LocalUserGrant[auth.LocalUserTransition]) (*entities.LocalUser, error) {
+	id, op, ok := g.Command(ctx)
+	if !ok {
+		return nil, entities.ErrLocalUserDenied
+	}
+	s, u, err := r.find(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if u.Status != op.From {
+		return nil, entities.ErrInvalidUserStatusTransition
+	}
+	if op.Expected != "" && op.Expected != u.Version {
+		return nil, entities.ErrLocalUserConflict
+	}
+	u.Status = op.To
+	return u, r.commit(ctx, s, u)
+}
+
+func (r *KubernetesLocalUserRepository) Delete(ctx context.Context, g auth.LocalUserGrant[auth.LocalUserDelete]) error {
+	id, _, ok := g.Command(ctx)
+	if !ok {
+		return entities.ErrLocalUserDenied
+	}
+	s, _, err := r.find(ctx, id)
+	if err != nil {
+		return err
+	}
+	delete(s.Data, localUserDataKey)
+	s.Data[retiredKey(id)] = []byte("1")
+	return r.commit(ctx, s, nil)
 }

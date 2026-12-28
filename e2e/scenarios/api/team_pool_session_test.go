@@ -24,16 +24,9 @@ func TestTeamPoolSession(t *testing.T) {
 	}
 
 	c := client(t)
-	var user struct {
-		Teams []string `json:"teams"`
-	}
-	request(t, c, http.MethodGet, "/user/info", nil, &user, http.StatusOK)
 	teamID := strings.TrimSpace(os.Getenv("E2E_PARAM_TEAM_ID"))
-	if teamID == "" && len(user.Teams) > 0 {
-		teamID = user.Teams[0]
-	}
 	if teamID == "" {
-		t.Fatal("team pool E2E requires E2E_PARAM_TEAM_ID or an authenticated team membership")
+		t.Fatal("E2E_PARAM_TEAM_ID must identify the dedicated team")
 	}
 
 	var managers struct {
@@ -83,7 +76,7 @@ func TestTeamPoolSession(t *testing.T) {
 		"name": pool, "team_id": teamID,
 	}, nil, http.StatusCreated)
 	poolPath := "/session-pools/" + url.PathEscape(pool)
-	var sessionID string
+	var sessionID, profileID string
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
 		defer cancel()
@@ -91,6 +84,13 @@ func TestTeamPoolSession(t *testing.T) {
 			if sessionID != "" {
 				_ = c.Do(ctx, http.MethodDelete, "/sessions/"+url.PathEscape(sessionID), nil, nil,
 					http.StatusOK, http.StatusAccepted, http.StatusNoContent, http.StatusNotFound)
+			}
+			if profileID != "" {
+				if err := c.Do(ctx, http.MethodDelete, "/session-profiles/"+url.PathEscape(profileID), nil, nil,
+					http.StatusNoContent, http.StatusNotFound); err != nil {
+					t.Errorf("delete team pool profile: %v", err)
+				}
+				profileID = ""
 			}
 			supplierErr := c.Do(ctx, http.MethodDelete, poolPath+"/suppliers/"+url.PathEscape(managerID), nil, nil,
 				http.StatusNoContent, http.StatusNotFound)
@@ -154,14 +154,41 @@ func TestTeamPoolSession(t *testing.T) {
 	var started struct {
 		SessionID string `json:"session_id"`
 	}
-	request(t, c, http.MethodPost, "/start", map[string]any{
+	agent := envOrDefault("E2E_PARAM_AGENT_TYPE", "pi")
+	start := map[string]any{
 		"scope": "team", "team_id": teamID,
 		"tags": map[string]string{"e2e_run": tag},
 		"params": map[string]any{
-			"pool": pool, "agent_type": envOrDefault("E2E_PARAM_AGENT_TYPE", "pi"),
+			"pool": pool, "agent_type": agent,
 			"docker": map[string]any{"enabled": false},
 		},
-	}, &started, http.StatusOK, http.StatusCreated, http.StatusAccepted)
+	}
+	if agent == "pi" {
+		// Pi needs a provider to initialize. No prompts are sent, so a loopback
+		// endpoint suffices without using anyone's model credentials.
+		var profile struct {
+			ID        string `json:"id"`
+			Scope     string `json:"scope"`
+			TeamID    string `json:"team_id"`
+			IsDefault bool   `json:"is_default"`
+		}
+		request(t, c, http.MethodPost, "/session-profiles", map[string]any{
+			"name": apitest.UniqueName(), "scope": "team", "team_id": teamID, "is_default": false,
+			"config": map[string]any{
+				"pool": pool,
+				"pi_connection": map[string]string{
+					"mode": "openai_compatible", "authentication": "none",
+					"base_url": "http://127.0.0.1:19677/v1", "model": "team-pool-fixture",
+				},
+			},
+		}, &profile, http.StatusCreated)
+		profileID = profile.ID
+		if profileID == "" || profile.Scope != "team" || profile.TeamID != teamID || profile.IsDefault {
+			t.Fatal("expected a non-default profile owned by the supplied team")
+		}
+		start["session_profile_id"] = profileID
+	}
+	request(t, c, http.MethodPost, "/start", start, &started, http.StatusOK, http.StatusCreated, http.StatusAccepted)
 	if started.SessionID == "" {
 		t.Fatal("team session start response omitted session_id")
 	}

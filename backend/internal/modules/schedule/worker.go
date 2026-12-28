@@ -174,6 +174,13 @@ func (w *Worker) executeSchedule(ctx context.Context, schedule *Schedule) {
 	if !pending.AwaitingStart {
 		w.applyRuntimeReadiness(ctx, pending.SessionID, &record)
 	} else {
+		if m, ok := w.manager.(*KubernetesManager); ok {
+			teams, err := m.ExecutionTeams(ctx, schedule)
+			if err != nil || !m.refs.valid(ctx, schedule, SessionConfig{}, teams) {
+				return
+			}
+			schedule.UserTeams = teams
+		}
 		if err := w.manager.BeginClaim(ctx, schedule.ID, pending.ExecutionID, pending.SessionID, pending.ExpiresAt.Unix()); err != nil {
 			w.logger.Printf("[SCHEDULE_WORKER] Could not start schedule %s: %v", schedule.ID, err)
 			return

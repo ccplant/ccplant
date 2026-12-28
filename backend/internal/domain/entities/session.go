@@ -3,6 +3,7 @@ package entities
 import (
 	"time"
 
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 )
@@ -15,6 +16,8 @@ const (
 	ScopeUser ResourceScope = "user"
 	// ScopeTeam indicates the resource is owned by a team
 	ScopeTeam ResourceScope = "team"
+	// ScopeSystem is explicit and never inferred from an absent owner.
+	ScopeSystem ResourceScope = authzscope.ScopeSystem
 )
 
 // SlackParams represents Slack integration parameters
@@ -295,6 +298,7 @@ type RepositoryInfo struct {
 
 // RunServerRequest contains parameters needed to run an agentapi server
 type RunServerRequest struct {
+	SlackSimulation bool `json:"-"`
 	// TriggerExecutionID binds a signed remote /start request to its persisted
 	// admission claim. It is internal and distinct from the requested session ID.
 	TriggerExecutionID string `json:"-"`
@@ -321,6 +325,8 @@ type RunServerRequest struct {
 	Environment     map[string]string
 	// ProfileEnvironment is applied above team/user settings and below explicit Environment.
 	ProfileEnvironment map[string]string
+	// OmitUserFiles persists a denial across asynchronous allocation.
+	OmitUserFiles bool
 	// ProfileFiles are resolved from SessionProfileID and are never accepted from the API.
 	ProfileFiles        []sessionsettings.ManagedFile
 	ProfileRepositories []sessionsettings.RepositoryConfig

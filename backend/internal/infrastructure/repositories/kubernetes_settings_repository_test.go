@@ -7,12 +7,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
-
-	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
-	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 )
 
 func TestKubernetesSettingsRepository_Save(t *testing.T) {
@@ -26,7 +26,7 @@ func TestKubernetesSettingsRepository_Save(t *testing.T) {
 	settings.SetBedrock(bedrock)
 
 	ctx := context.Background()
-	err := repo.Save(ctx, settings)
+	err := repo.Save(settingsWriteRequest(t, settings), settings)
 	if err != nil {
 		t.Fatalf("Failed to save settings: %v", err)
 	}
@@ -59,7 +59,7 @@ func TestKubernetesSettingsRepository_Save_VerifySecretContent(t *testing.T) {
 	settings.SetBedrock(bedrock)
 
 	ctx := context.Background()
-	err := repo.Save(ctx, settings)
+	err := repo.Save(settingsWriteRequest(t, settings), settings)
 	if err != nil {
 		t.Fatalf("Failed to save settings: %v", err)
 	}
@@ -146,7 +146,7 @@ func TestKubernetesSettingsRepository_SaveUpdate(t *testing.T) {
 	bedrock := entities.NewBedrockSettings(true)
 	bedrock.SetModel("model-v1")
 	settings.SetBedrock(bedrock)
-	err := repo.Save(ctx, settings)
+	err := repo.Save(settingsWriteRequest(t, settings), settings)
 	if err != nil {
 		t.Fatalf("Failed to save initial settings: %v", err)
 	}
@@ -155,13 +155,13 @@ func TestKubernetesSettingsRepository_SaveUpdate(t *testing.T) {
 	updatedBedrock := entities.NewBedrockSettings(true)
 	updatedBedrock.SetModel("model-v2")
 	settings.SetBedrock(updatedBedrock)
-	err = repo.Save(ctx, settings)
+	err = repo.Save(settingsWriteRequest(t, settings), settings)
 	if err != nil {
 		t.Fatalf("Failed to update settings: %v", err)
 	}
 
 	// Verify updated
-	loaded, err := repo.FindByName(ctx, "test-user")
+	loaded, err := repo.FindByName(settingsaccess.Launch(ctx, "test-user"), "test-user")
 	if err != nil {
 		t.Fatalf("Failed to load settings: %v", err)
 	}
@@ -184,15 +184,15 @@ func TestKubernetesSettingsRepository_SaveUpdateWithLibSQL(t *testing.T) {
 	bedrock := entities.NewBedrockSettings(true)
 	bedrock.SetModel("model-v1")
 	settings.SetBedrock(bedrock)
-	if err := repo.Save(ctx, settings); err != nil {
+	if err := repo.Save(settingsWriteRequest(t, settings), settings); err != nil {
 		t.Fatalf("save initial settings: %v", err)
 	}
 
 	bedrock.SetModel("model-v2")
-	if err := repo.Save(ctx, settings); err != nil {
+	if err := repo.Save(settingsWriteRequest(t, settings), settings); err != nil {
 		t.Fatalf("update settings: %v", err)
 	}
-	loaded, err := repo.FindByName(ctx, "libsql-user")
+	loaded, err := repo.FindByName(settingsaccess.Launch(ctx, "libsql-user"), "libsql-user")
 	if err != nil {
 		t.Fatalf("load updated settings: %v", err)
 	}
@@ -216,7 +216,7 @@ func TestKubernetesSettingsRepository_SaveUpdate_AllFields(t *testing.T) {
 	bedrock.SetProfile("initial-profile")
 	settings.SetBedrock(bedrock)
 
-	err := repo.Save(ctx, settings)
+	err := repo.Save(settingsWriteRequest(t, settings), settings)
 	if err != nil {
 		t.Fatalf("Failed to save initial settings: %v", err)
 	}
@@ -241,7 +241,7 @@ func TestKubernetesSettingsRepository_SaveUpdate_AllFields(t *testing.T) {
 	settings.SetGitHubAppInstallationID("4242")
 	settings.SetGitHubRepositories([]string{"acme/payments", "acme/shared"})
 
-	err = repo.Save(ctx, settings)
+	err = repo.Save(settingsWriteRequest(t, settings), settings)
 	if err != nil {
 		t.Fatalf("Failed to update settings: %v", err)
 	}
@@ -293,7 +293,7 @@ func TestKubernetesSettingsRepository_SaveUpdate_AllFields(t *testing.T) {
 	}
 
 	// Verify through FindByName as well
-	loaded, err := repo.FindByName(ctx, "update-all-fields")
+	loaded, err := repo.FindByName(settingsaccess.Launch(ctx, "update-all-fields"), "update-all-fields")
 	if err != nil {
 		t.Fatalf("Failed to load settings after update: %v", err)
 	}
@@ -331,7 +331,7 @@ func TestKubernetesSettingsRepository_SaveUpdate_VerifySecretOverwritten(t *test
 	bedrock := entities.NewBedrockSettings(true)
 	bedrock.SetModel("model-v1")
 	settings.SetBedrock(bedrock)
-	err := repo.Save(ctx, settings)
+	err := repo.Save(settingsWriteRequest(t, settings), settings)
 	if err != nil {
 		t.Fatalf("Failed to save initial settings: %v", err)
 	}
@@ -347,7 +347,7 @@ func TestKubernetesSettingsRepository_SaveUpdate_VerifySecretOverwritten(t *test
 	updatedBedrock := entities.NewBedrockSettings(true)
 	updatedBedrock.SetModel("model-v2")
 	settings.SetBedrock(updatedBedrock)
-	err = repo.Save(ctx, settings)
+	err = repo.Save(settingsWriteRequest(t, settings), settings)
 	if err != nil {
 		t.Fatalf("Failed to update settings: %v", err)
 	}
@@ -403,13 +403,13 @@ func TestKubernetesSettingsRepository_FindByName(t *testing.T) {
 	bedrock := entities.NewBedrockSettings(true)
 	bedrock.SetSecretAccessKey("test-secret")
 	settings.SetBedrock(bedrock)
-	err := repo.Save(ctx, settings)
+	err := repo.Save(settingsWriteRequest(t, settings), settings)
 	if err != nil {
 		t.Fatalf("Failed to save settings: %v", err)
 	}
 
 	// Find settings
-	loaded, err := repo.FindByName(ctx, "find-test")
+	loaded, err := repo.FindByName(settingsaccess.Launch(ctx, "find-test"), "find-test")
 	if err != nil {
 		t.Fatalf("Failed to find settings: %v", err)
 	}
@@ -430,7 +430,7 @@ func TestKubernetesSettingsRepository_FindByName_NotFound(t *testing.T) {
 	repo := NewKubernetesSettingsRepository(client, "default")
 	ctx := context.Background()
 
-	_, err := repo.FindByName(ctx, "nonexistent")
+	_, err := repo.FindByName(settingsaccess.Launch(ctx, "nonexistent"), "nonexistent")
 	if err == nil {
 		t.Error("Expected error for nonexistent settings")
 	}
@@ -444,13 +444,13 @@ func TestKubernetesSettingsRepository_Delete(t *testing.T) {
 	// Save settings
 	settings := entities.NewSettings("delete-test")
 	settings.SetBedrock(entities.NewBedrockSettings(true))
-	err := repo.Save(ctx, settings)
+	err := repo.Save(settingsWriteRequest(t, settings), settings)
 	if err != nil {
 		t.Fatalf("Failed to save settings: %v", err)
 	}
 
 	// Verify exists
-	exists, err := repo.Exists(ctx, "delete-test")
+	exists, err := repo.Exists(settingsaccess.Launch(ctx, "delete-test"), "delete-test")
 	if err != nil {
 		t.Fatalf("Failed to check existence: %v", err)
 	}
@@ -459,13 +459,13 @@ func TestKubernetesSettingsRepository_Delete(t *testing.T) {
 	}
 
 	// Delete
-	err = repo.Delete(ctx, "delete-test")
+	err = repo.Delete(settingsDeleteRequest(t, settings), "delete-test")
 	if err != nil {
 		t.Fatalf("Failed to delete settings: %v", err)
 	}
 
 	// Verify deleted
-	exists, err = repo.Exists(ctx, "delete-test")
+	exists, err = repo.Exists(settingsaccess.Launch(ctx, "delete-test"), "delete-test")
 	if err != nil {
 		t.Fatalf("Failed to check existence after delete: %v", err)
 	}
@@ -494,14 +494,14 @@ func TestKubernetesSettingsRepository_List(t *testing.T) {
 	for _, name := range []string{"user1", "user2", "team-a"} {
 		settings := entities.NewSettings(name)
 		settings.SetBedrock(entities.NewBedrockSettings(true))
-		err := repo.Save(ctx, settings)
+		err := repo.Save(settingsWriteRequest(t, settings), settings)
 		if err != nil {
 			t.Fatalf("Failed to save settings for %s: %v", name, err)
 		}
 	}
 
 	// List all
-	settingsList, err := repo.List(ctx)
+	settingsList, err := repo.List(settingsaccess.ManagerIndex(ctx))
 	if err != nil {
 		t.Fatalf("Failed to list settings: %v", err)
 	}
@@ -519,7 +519,7 @@ func TestKubernetesSettingsRepository_List_SkipsInvalid(t *testing.T) {
 	// Create a valid settings secret
 	settings := entities.NewSettings("valid")
 	settings.SetBedrock(entities.NewBedrockSettings(true))
-	err := repo.Save(ctx, settings)
+	err := repo.Save(settingsWriteRequest(t, settings), settings)
 	if err != nil {
 		t.Fatalf("Failed to save settings: %v", err)
 	}
@@ -543,7 +543,7 @@ func TestKubernetesSettingsRepository_List_SkipsInvalid(t *testing.T) {
 	}
 
 	// List should only return valid settings
-	settingsList, err := repo.List(ctx)
+	settingsList, err := repo.List(settingsaccess.ManagerIndex(ctx))
 	if err != nil {
 		t.Fatalf("Failed to list settings: %v", err)
 	}
@@ -582,10 +582,10 @@ func TestKubernetesSettingsRepositoryAutoSuspendRoundTrip(t *testing.T) {
 	repo := NewKubernetesSettingsRepository(fake.NewSimpleClientset(), "default")
 	settings := entities.NewSettings("user-1")
 	settings.SetAutoSuspend(&entities.AutoSuspendSettings{Enabled: true, IdleTimeoutMinutes: 240})
-	if err := repo.Save(ctx, settings); err != nil {
+	if err := repo.Save(settingsWriteRequest(t, settings), settings); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := repo.FindByName(ctx, "user-1")
+	loaded, err := repo.FindByName(settingsaccess.Launch(ctx, "user-1"), "user-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -600,8 +600,8 @@ func TestKubernetesSettingsRepositoryEnabledTeamProfilesRoundTrip(t *testing.T) 
 	settings.SetEnabledTeamSessionProfileIDs([]string{"profile-a", "profile-b"})
 	settings.SetTeamProfileCredentialSources(map[string]string{"profile-a": "session_user", "profile-b": "none"})
 
-	require.NoError(t, repo.Save(context.Background(), settings))
-	loaded, err := repo.FindByName(context.Background(), "alice")
+	require.NoError(t, repo.Save(settingsWriteRequest(t, settings), settings))
+	loaded, err := repo.FindByName(settingsaccess.Launch(context.Background(), "alice"), "alice")
 	require.NoError(t, err)
 	require.Equal(t, []string{"profile-a", "profile-b"}, loaded.EnabledTeamSessionProfileIDs())
 	require.Equal(t, map[string]string{"profile-a": "session_user", "profile-b": "none"}, loaded.TeamProfileCredentialSources())
@@ -634,12 +634,12 @@ func TestAppendSettingsSecretsKeepsExistingValuesOnRetry(t *testing.T) {
 	initial := entities.SecretSetting{ID: "existing", Name: "Existing", Values: map[string]string{"token": "initial"}, Version: 1}
 	migrated := entities.SecretSetting{ID: "migrated", Name: "Migrated", Values: map[string]string{"api_key": "fixture"}, Version: 1}
 
-	require.NoError(t, repo.AppendSettingsSecrets(ctx, "owner", []entities.SecretSetting{initial}))
-	require.NoError(t, repo.AppendSettingsSecrets(ctx, "owner", []entities.SecretSetting{migrated}))
+	require.NoError(t, repo.appendSettingsSecrets(ctx, "owner", []entities.SecretSetting{initial}))
+	require.NoError(t, repo.appendSettingsSecrets(ctx, "owner", []entities.SecretSetting{migrated}))
 	migrated.Name = "Migrated gateway"
-	require.NoError(t, repo.AppendSettingsSecrets(ctx, "owner", []entities.SecretSetting{migrated}))
+	require.NoError(t, repo.appendSettingsSecrets(ctx, "owner", []entities.SecretSetting{migrated}))
 
-	settings, err := repo.FindByName(ctx, "owner")
+	settings, err := repo.FindByName(settingsaccess.Launch(ctx, "owner"), "owner")
 	require.NoError(t, err)
 	require.Len(t, settings.SecretSettings(), 2)
 	require.Equal(t, initial.Values, settings.SecretSettings()[0].Values)
@@ -647,8 +647,105 @@ func TestAppendSettingsSecretsKeepsExistingValuesOnRetry(t *testing.T) {
 	require.Equal(t, migrated.Name, settings.SecretSettings()[1].Name)
 
 	migrated.Values = map[string]string{"api_key": "replacement"}
-	require.Error(t, repo.AppendSettingsSecrets(ctx, "owner", []entities.SecretSetting{migrated}))
-	settings, err = repo.FindByName(ctx, "owner")
+	require.Error(t, repo.appendSettingsSecrets(ctx, "owner", []entities.SecretSetting{migrated}))
+	settings, err = repo.FindByName(settingsaccess.Launch(ctx, "owner"), "owner")
 	require.NoError(t, err)
 	require.Equal(t, "fixture", settings.SecretSettings()[1].Values["api_key"])
+}
+
+func TestSettingsSecretSurvivesStaleSettingsSave(t *testing.T) {
+	ctx := context.Background()
+	repo := NewKubernetesSettingsRepository(fake.NewSimpleClientset(), "default")
+	stale := entities.NewSettings("alice")
+	require.NoError(t, repo.Save(settingsWriteRequest(t, stale), stale))
+	item := entities.SecretSetting{ID: "s", Name: "one", Version: 1, Values: map[string]string{"key": "fixture"}}
+	require.NoError(t, repo.appendSettingsSecrets(ctx, "alice", []entities.SecretSetting{item}))
+	require.Error(t, repo.Save(settingsWriteRequest(t, stale), stale))
+	require.Error(t, repo.Delete(ctx, "alice"))
+	stored, err := repo.FindByName(settingsaccess.Launch(ctx, "alice"), "alice")
+	require.NoError(t, err)
+	require.Len(t, stored.SecretSettings(), 1)
+	require.Equal(t, item.Values, stored.SecretSettings()[0].Values)
+	require.Error(t, repo.AppendSettingsSecrets(ctx, "alice", []entities.SecretSetting{item}, nil))
+}
+
+func TestSettingsGrantAtStorage(t *testing.T) {
+	ctx := t.Context()
+	repo := NewKubernetesSettingsRepository(fake.NewSimpleClientset(), "test")
+	first := entities.NewSettings("alice")
+	require.Error(t, repo.Save(ctx, first))
+	require.NoError(t, repo.Save(settingsWriteRequest(t, first), first))
+	_, err := repo.FindByName(ctx, "alice")
+	require.Error(t, err)
+	_, err = repo.List(ctx)
+	require.Error(t, err)
+	_, err = repo.FindByName(settingsaccess.Launch(ctx, "bob"), "alice")
+	require.Error(t, err)
+	read := settingsaccess.Launch(ctx, "alice")
+	require.Error(t, repo.Delete(read, "alice"))
+	require.Error(t, repo.Save(read, first))
+	old := *first
+	del := settingsDeleteRequest(t, &old)
+	write := settingsWriteRequest(t, &old)
+	require.NoError(t, repo.Save(settingsWriteRequest(t, first), first))
+	require.Error(t, repo.Save(write, &old))
+	require.Error(t, repo.Delete(del, "alice"))
+	require.NoError(t, repo.Delete(settingsDeleteRequest(t, first), "alice"))
+	next := entities.NewSettings("alice")
+	require.NoError(t, repo.Save(settingsWriteRequest(t, next), next))
+	require.Error(t, repo.Save(write, &old))
+	require.Error(t, repo.Delete(del, "alice"))
+	_, err = repo.FindByName(read, "alice")
+	require.NoError(t, err)
+}
+
+func TestSettingsLegacyResolution(t *testing.T) {
+	for _, tc := range []struct {
+		label, name, owner, scope string
+		ok                        bool
+	}{
+		{"alice", "", "alice", "", true}, {"base", "", "base", "", true}, {"", "", "base", "", false},
+		{"org-dev", "org/dev", "org/dev", "team", true}, {"org-dev", "org/dev", "org-dev", "", false},
+		{"org-dev", "", "org/dev", "", false}, {"bob", "alice", "alice", "", false},
+		{"alice", "alice", "alice", "system", false}, {"base", "base", "base", "unknown", false},
+		{"base", "base", "BASE", "", false},
+	} {
+		t.Run(tc.owner+"-"+tc.scope, func(t *testing.T) {
+			annotations := map[string]string{}
+			if tc.scope != "" {
+				annotations[settingsaccess.ScopeAnnotation] = tc.scope
+			}
+			data, err := json.Marshal(settingsJSON{Name: tc.name})
+			require.NoError(t, err)
+			s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: SettingsSecretPrefix + sanitizeSecretName(tc.owner), Namespace: "test", Labels: map[string]string{LabelSettingsName: tc.label, LabelSettings: "true"}, Annotations: annotations}, Data: map[string][]byte{SecretKeySettings: data}}
+			repo := NewKubernetesSettingsRepository(fake.NewSimpleClientset(s), "test")
+			ctx := settingsaccess.Launch(t.Context(), tc.owner)
+			if tc.owner == "base" {
+				ctx = settingsaccess.Base(t.Context())
+			}
+			got, err := repo.FindByName(ctx, tc.owner)
+			if tc.ok {
+				require.NoError(t, err)
+				require.Equal(t, tc.owner, got.Name())
+			} else {
+				require.Error(t, err)
+			}
+			exists, err := repo.Exists(ctx, tc.owner)
+			require.Equal(t, tc.ok, exists)
+			require.Equal(t, tc.ok, err == nil)
+		})
+	}
+}
+
+func TestSlackPostingSettingsVersionSurvivesDefaultAgentRead(t *testing.T) {
+	r := NewKubernetesSettingsRepository(fake.NewSimpleClientset(), "test")
+	s := entities.NewSettings("owner")
+	s.SetDefaultAgentType("pi")
+	require.NoError(t, r.Save(settingsWriteRequest(t, s), s))
+	ctx := settingsaccess.Slack(t.Context(), s.Name())
+	for range 2 {
+		got, err := r.FindByName(ctx, s.Name())
+		require.NoError(t, err)
+		require.Equal(t, s.UpdatedAt().UnixNano(), got.UpdatedAt().UnixNano())
+	}
 }

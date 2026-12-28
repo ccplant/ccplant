@@ -2,6 +2,7 @@ package webhook
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,20 +10,16 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/webhook/infra"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
-	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
 )
 
 // WebhookCustomController handles custom webhook reception
 type WebhookCustomController struct {
 	repo                repositories.WebhookRepository
 	sessionService      *WebhookSessionService
-	sessionManager      repositories.SessionManager
-	launcher            *sessionuc.LaunchUseCase
 	signatureVerifier   *infra.SignatureVerifier
 	gotemplateEvaluator *infra.GoTemplateEvaluator
 	gate                *webhookOperationGate
@@ -37,8 +34,6 @@ func NewWebhookCustomController(
 	return &WebhookCustomController{
 		repo:                repo,
 		sessionService:      NewWebhookSessionService(repo, sessionManager, sessionProfileRepo),
-		sessionManager:      sessionManager,
-		launcher:            sessionuc.NewLaunchUseCase(sessionManager).WithSessionProfileRepository(sessionProfileRepo),
 		signatureVerifier:   infra.NewSignatureVerifier(),
 		gotemplateEvaluator: infra.NewGoTemplateEvaluator(),
 		gate:                newWebhookOperationGate(),
@@ -82,6 +77,9 @@ func (c *WebhookCustomController) handleCustomWebhook(ctx echo.Context, webhookI
 		return ctx.JSON(http.StatusNotFound, map[string]string{"error": "Webhook not found"})
 	}
 
+	if !matchedWebhook.ValidOwner() || matchedWebhook.ID() != webhookID || matchedWebhook.Secret() == "" {
+		return echo.NewHTTPError(http.StatusUnauthorized)
+	}
 	// Verify webhook type
 	if matchedWebhook.WebhookType() != entities.WebhookTypeCustom {
 		log.Printf("[WEBHOOK_CUSTOM] Webhook %s is not a custom webhook (type=%s)", webhookID, matchedWebhook.WebhookType())
@@ -104,18 +102,33 @@ func (c *WebhookCustomController) handleCustomWebhook(ctx echo.Context, webhookI
 		})
 	}
 
+	deliveryID := ctx.Request().Header.Get("X-Webhook-Delivery")
+	if deliveryID != "" {
+		deliveryID = "custom:" + deliveryID
+	}
+	ctx.SetRequest(ctx.Request().WithContext(verifiedContext(repositories.BindWebhookDispatch(ctx.Request().Context(), matchedWebhook, "custom", deliveryID, body), matchedWebhook)))
+	if deliveryID != "" {
+		_, fresh, err := c.sessionService.ClaimDelivery(ctx.Request().Context(), webhookID, deliveryID)
+		if err != nil {
+			return echo.NewHTTPError(http.StatusConflict)
+		}
+		if !fresh {
+			return ctx.NoContent(http.StatusOK)
+		}
+	}
 	// Parse payload as JSON
 	var payload map[string]interface{}
 	if err := json.Unmarshal(body, &payload); err != nil {
 		log.Printf("[WEBHOOK_CUSTOM] Failed to parse payload as JSON: %v", err)
-		return c.handleParseError(ctx, matchedWebhook, err, body)
+		_ = c.sessionService.RecordDelivery(ctx.Request().Context(), webhookID, deliveryID, entities.DeliveryStatusFailed, nil, "", false, err)
+		return echo.NewHTTPError(http.StatusBadRequest, "Invalid JSON payload")
 	}
 
 	// Match triggers
 	matchResult := c.matchTriggers(matchedWebhook.Triggers(), payload)
 	if matchResult == nil {
 		log.Printf("[WEBHOOK_CUSTOM] No matching trigger for webhook %s", matchedWebhook.ID())
-		if err := c.sessionService.RecordDelivery(ctx.Request().Context(), matchedWebhook.ID(), "", entities.DeliveryStatusSkipped, nil, "", false, nil); err != nil {
+		if err := c.sessionService.RecordDelivery(ctx.Request().Context(), matchedWebhook.ID(), deliveryID, entities.DeliveryStatusSkipped, nil, "", false, nil); err != nil {
 			log.Printf("[WEBHOOK_CUSTOM] Failed to record skipped delivery: %v", err)
 		}
 		return ctx.JSON(http.StatusOK, map[string]string{
@@ -146,7 +159,7 @@ func (c *WebhookCustomController) handleCustomWebhook(ctx echo.Context, webhookI
 	})
 	if err != nil {
 		log.Printf("[WEBHOOK_CUSTOM] Failed to create session: %v", err)
-		if recordErr := c.sessionService.RecordDelivery(ctx.Request().Context(), matchedWebhook.ID(), "", entities.DeliveryStatusFailed, matchResult, "", false, err); recordErr != nil {
+		if recordErr := c.sessionService.RecordDelivery(ctx.Request().Context(), matchedWebhook.ID(), deliveryID, entities.DeliveryStatusFailed, matchResult, "", false, err); recordErr != nil {
 			log.Printf("[WEBHOOK_CUSTOM] Failed to record failed delivery: %v", recordErr)
 		}
 
@@ -156,7 +169,7 @@ func (c *WebhookCustomController) handleCustomWebhook(ctx echo.Context, webhookI
 		return ctx.JSON(http.StatusInternalServerError, map[string]string{"error": "Failed to create session"})
 	}
 
-	if err := c.sessionService.RecordDelivery(ctx.Request().Context(), matchedWebhook.ID(), "", entities.DeliveryStatusProcessed, matchResult, sessionID, sessionReused, nil); err != nil {
+	if err := c.sessionService.RecordDelivery(ctx.Request().Context(), matchedWebhook.ID(), deliveryID, entities.DeliveryStatusProcessed, matchResult, sessionID, sessionReused, nil); err != nil {
 		log.Printf("[WEBHOOK_CUSTOM] Failed to record processed delivery: %v", err)
 	}
 
@@ -183,7 +196,7 @@ func (c *WebhookCustomController) verifyWebhookSignature(ctx echo.Context, body 
 
 	switch wh.SignatureType() {
 	case entities.WebhookSignatureTypeStatic:
-		if headerValue != wh.Secret() {
+		if subtle.ConstantTimeCompare([]byte(headerValue), []byte(wh.Secret())) != 1 {
 			log.Printf("[WEBHOOK_CUSTOM] Token verification failed for webhook %s (header: %s)", wh.ID(), headerName)
 			return echo.NewHTTPError(http.StatusUnauthorized, "Token verification failed")
 		}
@@ -256,112 +269,6 @@ func (c *WebhookCustomController) matchTrigger(
 
 	return matched
 }
-
-// handleParseError creates a session when payload parsing fails.
-func (c *WebhookCustomController) handleParseError(
-	ctx echo.Context,
-	wh *entities.Webhook,
-	parseErr error,
-	rawBody []byte,
-) error {
-	sessionID := uuid.New().String()
-
-	sessionConfig := wh.SessionConfig()
-
-	env := make(map[string]string)
-	if sessionConfig != nil && sessionConfig.Environment() != nil {
-		for k, v := range sessionConfig.Environment() {
-			env[k] = v
-		}
-	}
-
-	tags := make(map[string]string)
-	if sessionConfig != nil && sessionConfig.Tags() != nil {
-		for k, v := range sessionConfig.Tags() {
-			tags[k] = v
-		}
-	}
-	tags["webhook_id"] = wh.ID()
-	tags["webhook_name"] = wh.Name()
-	tags["webhook_type"] = string(wh.WebhookType())
-	tags["parse_error"] = "true"
-
-	initialMessage := fmt.Sprintf(`Custom webhook parse error
-
-Webhook: %s
-Error: %s
-
-Raw payload (first 500 chars):
-%s
-
-Please ensure the webhook payload is valid JSON.
-`, wh.Name(), parseErr.Error(), truncateString(string(rawBody), 500))
-
-	var githubToken, agentType, model string
-	var slackParams *entities.SlackParams
-	var sandbox *entities.SandboxParams
-	var docker *entities.DockerParams
-	var authProxy *bool
-	var initialMessageWaitSecond *int
-	var cycleMessage, sessionTTL string
-	var cycleMaxCount int
-	if sessionConfig != nil && sessionConfig.Params() != nil {
-		params := sessionConfig.Params()
-		githubToken = params.GithubToken
-		agentType = params.AgentType
-		model = params.Model
-		slackParams = params.Slack
-		sandbox = params.Sandbox
-		docker = params.Docker
-		authProxy = params.AuthProxy
-		initialMessageWaitSecond = params.InitialMessageWaitSecond
-		cycleMessage = params.CycleMessage
-		cycleMaxCount = params.CycleMaxCount
-		sessionTTL = sessionuc.ResolveSessionTTL(params)
-	}
-
-	result, err := c.launcher.Launch(ctx.Request().Context(), sessionID, sessionuc.LaunchRequest{
-		AutonomousLaunch:         true,
-		UserID:                   wh.UserID(),
-		Scope:                    wh.Scope(),
-		TeamID:                   wh.TeamID(),
-		Teams:                    sessionuc.ResolveTeams(wh.Scope(), wh.TeamID(), wh.UserTeams()),
-		Environment:              env,
-		Tags:                     tags,
-		InitialMessage:           initialMessage,
-		GithubToken:              githubToken,
-		AgentType:                agentType,
-		Model:                    model,
-		SlackParams:              slackParams,
-		Sandbox:                  sandbox,
-		Docker:                   docker,
-		AuthProxy:                authProxy,
-		InitialMessageWaitSecond: initialMessageWaitSecond,
-		CycleMessage:             cycleMessage,
-		CycleMaxCount:            cycleMaxCount,
-		SessionTTL:               sessionTTL,
-		MaxSessions:              wh.MaxSessions(),
-		LimitMatchTags:           map[string]string{"webhook_id": wh.ID()},
-	})
-	if err != nil {
-		log.Printf("[WEBHOOK_CUSTOM] Failed to create error session: %v", err)
-		return ctx.JSON(http.StatusBadRequest, map[string]string{"error": "Invalid JSON payload"})
-	}
-
-	if err := c.sessionService.RecordDelivery(ctx.Request().Context(), wh.ID(), "", entities.DeliveryStatusFailed, nil, result.SessionID, false, fmt.Errorf("JSON parse error: %v", parseErr)); err != nil {
-		log.Printf("[WEBHOOK_CUSTOM] Failed to record parse-error delivery: %v", err)
-	}
-
-	log.Printf("[WEBHOOK_CUSTOM] Session created with parse error: %s", result.SessionID)
-
-	return ctx.JSON(http.StatusOK, map[string]string{
-		"message":    "Session created with parse error",
-		"session_id": result.SessionID,
-		"webhook_id": wh.ID(),
-	})
-}
-
-// Helper functions
 
 func detectAlgorithm(signatureHeader string) string {
 	switch {

@@ -137,3 +137,16 @@ func copyStringSlice(s []string) []string {
 	copy(out, s)
 	return out
 }
+
+// MatchesDestination also guards internal provisioning after a transfer.
+// Legacy sessions without an explicit scope are personal.
+func (p *SandboxPolicy) MatchesDestination(scope ResourceScope, user, team string) bool {
+	switch scope {
+	case ScopeUser, "":
+		return user != "" && team == "" && p.Scope() == ScopeUser && p.OwnerID() == user
+	case ScopeTeam:
+		return team != "" && p.Scope() == ScopeTeam && p.TeamID() == team
+	default:
+		return false
+	}
+}

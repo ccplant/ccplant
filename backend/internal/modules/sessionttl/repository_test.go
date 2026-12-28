@@ -73,8 +73,10 @@ func TestKVRepositoryUpdateFencesStaleDeletion(t *testing.T) {
 	require.NoError(t, repo.Schedule(ctx, "session", now.Add(-time.Minute), time.Minute))
 	stale, err := repo.ListDue(ctx, now)
 	require.NoError(t, err)
+	require.True(t, repo.Current(ctx, stale[0], now))
 	require.NoError(t, repo.Schedule(ctx, "session", now.Add(time.Hour), time.Minute))
 
+	require.False(t, repo.Current(ctx, stale[0], now))
 	require.ErrorIs(t, repo.Delete(ctx, stale[0]), kvstore.ErrConflict)
 	require.ErrorIs(t, repo.Reschedule(ctx, stale[0], now.Add(2*time.Hour), PhaseScheduled), kvstore.ErrConflict)
 	current, err := repo.ListDue(ctx, now.Add(2*time.Hour))

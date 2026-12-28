@@ -17,6 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
 
+	"github.com/takutakahashi/agentapi-proxy/internal/core/sessionallocation"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 )
 
@@ -46,15 +47,16 @@ type ProvisionRequestStatusUpdate struct {
 
 // ProvisionRequest is the shared provisioning request document persisted in a Kubernetes Secret.
 type ProvisionRequest struct {
-	RequestID string                           `json:"request_id"`
-	SessionID string                           `json:"session_id"`
-	Type      string                           `json:"type"`
-	Settings  *sessionsettings.SessionSettings `json:"settings,omitempty"`
-	Status    string                           `json:"status"`
-	Message   string                           `json:"message,omitempty"`
-	ErrorCode string                           `json:"error_code,omitempty"`
-	ClaimedBy string                           `json:"claimed_by,omitempty"`
-	UpdatedAt time.Time                        `json:"updated_at"`
+	AllocationID string                           `json:"allocation_id,omitempty"`
+	RequestID    string                           `json:"request_id"`
+	SessionID    string                           `json:"session_id"`
+	Type         string                           `json:"type"`
+	Settings     *sessionsettings.SessionSettings `json:"settings,omitempty"`
+	Status       string                           `json:"status"`
+	Message      string                           `json:"message,omitempty"`
+	ErrorCode    string                           `json:"error_code,omitempty"`
+	ClaimedBy    string                           `json:"claimed_by,omitempty"`
+	UpdatedAt    time.Time                        `json:"updated_at"`
 }
 
 func (m *KubernetesSessionManager) ValidateProvisionerToken(token string) bool {
@@ -194,7 +196,7 @@ func (m *KubernetesSessionManager) CreateProvisionRequest(ctx context.Context, s
 		return fmt.Errorf("session %s has no provision settings", session.id)
 	}
 	req := &ProvisionRequest{
-		RequestID: fmt.Sprintf("%s-provision-1", session.id),
+		RequestID: session.id + "-provision-" + rand.Text(),
 		SessionID: session.id,
 		Type:      provisionRequestType,
 		Settings:  settings,
@@ -209,7 +211,7 @@ func (m *KubernetesSessionManager) CreateProvisionRequestFromSettings(ctx contex
 		return fmt.Errorf("session %s has no provision settings", sessionID)
 	}
 	return m.createProvisionRequest(ctx, &ProvisionRequest{
-		RequestID: fmt.Sprintf("%s-provision-1", sessionID),
+		RequestID: sessionID + "-provision-" + rand.Text(),
 		SessionID: sessionID,
 		Type:      provisionRequestType,
 		Settings:  settings,
@@ -231,7 +233,7 @@ func (p *ProvisionRequest) claim(pod string) {
 // advance returns false for an acknowledged retry. Session effects belong to
 // the caller that commits the transition.
 func (p *ProvisionRequest) advance(id string, update ProvisionRequestStatusUpdate) (bool, error) {
-	if p.RequestID != id {
+	if id == "" || p.RequestID != id {
 		return false, fmt.Errorf("provision request id mismatch")
 	}
 	if update.PodName == "" || p.ClaimedBy != update.PodName {
@@ -278,7 +280,7 @@ func (m *KubernetesSessionManager) ConnectProvisioner(ctx context.Context, req P
 
 func (m *KubernetesSessionManager) ClaimProvisionRequest(ctx context.Context, sessionID, podName string) (*ProvisionRequest, bool, error) {
 	claimed, err := m.mutateProvisionRequest(ctx, sessionID, func(p *ProvisionRequest) (bool, error) {
-		if !p.claimableBy(podName) {
+		if !p.claimableBy(podName) || !m.provisionAllocationCurrent(ctx, p) {
 			return false, nil
 		}
 		p.claim(podName)
@@ -292,6 +294,9 @@ func (m *KubernetesSessionManager) ClaimProvisionRequest(ctx context.Context, se
 
 func (m *KubernetesSessionManager) UpdateProvisionRequestStatus(ctx context.Context, sessionID, requestID string, req ProvisionRequestStatusUpdate) error {
 	applied, err := m.mutateProvisionRequest(ctx, sessionID, func(p *ProvisionRequest) (bool, error) {
+		if !m.provisionAllocationCurrent(ctx, p) {
+			return false, errAllocationConflict
+		}
 		return p.advance(requestID, req)
 	})
 	if err != nil || applied == nil {
@@ -380,6 +385,9 @@ func (m *KubernetesSessionManager) readProvisionRequest(ctx context.Context, ses
 	if err := json.Unmarshal(sec.Data["request.json"], &req); err != nil {
 		return nil, nil, fmt.Errorf("decode provision request: %w", err)
 	}
+	if sessionID == "" || req.SessionID != sessionID || req.RequestID == "" || sec.Labels["agentapi.proxy/session-id"] != sessionID || sec.Labels["agentapi.proxy/provision-request"] != "true" {
+		return nil, nil, fmt.Errorf("provision target mismatch")
+	}
 	return &req, sec, nil
 }
 
@@ -438,7 +446,16 @@ func (m *KubernetesSessionManager) createProvisionRequest(ctx context.Context, r
 }
 
 func (m *KubernetesSessionManager) deleteProvisionRequest(ctx context.Context, sessionID string) error {
-	err := m.client.CoreV1().Secrets(m.namespace).Delete(ctx, provisionRequestSecretName(sessionID), metav1.DeleteOptions{})
+	// Session cleanup must also remove incomplete requests. Only the linked
+	// allocation rollback needs to decode the request and compare its ID.
+	name := provisionRequestSecretName(sessionID)
+	sec, err := m.client.CoreV1().Secrets(m.namespace).Get(ctx, name, metav1.GetOptions{})
+	if err == nil {
+		if sessionID == "" || sec.Name != name || sec.Labels["agentapi.proxy/session-id"] != sessionID || sec.Labels["agentapi.proxy/provision-request"] != "true" {
+			return errAllocationConflict
+		}
+		err = m.client.CoreV1().Secrets(m.namespace).Delete(ctx, sec.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &sec.UID, ResourceVersion: &sec.ResourceVersion}})
+	}
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
@@ -451,4 +468,50 @@ func (m *KubernetesSessionManager) DeleteProvisionRequest(ctx context.Context, s
 		return nil
 	}
 	return err
+}
+
+// CurrentProvisionClaim reopens the exact persisted claim just before
+// disclosure. A replacement, cancellation or terminal report invalidates it.
+func (m *KubernetesSessionManager) CurrentProvisionClaim(ctx context.Context, session, id, pod string) (*ProvisionRequest, bool) {
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	p, err := m.getProvisionRequest(ctx, session)
+	if err != nil || !p.matchesClaim(session, id, pod) || !m.provisionAllocationCurrent(ctx, p) {
+		return nil, false
+	}
+	return p, true
+}
+func (p *ProvisionRequest) matchesClaim(session, id, pod string) bool {
+	return p != nil && session != "" && id != "" && pod != "" && p.SessionID == session && p.RequestID == id && p.ClaimedBy == pod && p.Status == "claimed" && (p.Settings == nil || p.Settings.Session.ID == "" || p.Settings.Session.ID == session)
+}
+
+// A cancellation can race a provision claim or reuse of the same session name.
+// Never remove a replacement request, even on submission rollback.
+func (m *KubernetesSessionManager) revokeAllocationProvision(ctx context.Context, session, id string) error {
+	p, sec, err := m.readProvisionRequest(ctx, session)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if p.AllocationID != id {
+		return nil
+	}
+	err = m.client.CoreV1().Secrets(m.namespace).Delete(ctx, sec.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &sec.UID, ResourceVersion: &sec.ResourceVersion}})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// Assigned allocations are removed after completion. Cancellation leaves
+// an error fence until the linked provision request has been removed.
+func (m *KubernetesSessionManager) provisionAllocationCurrent(ctx context.Context, p *ProvisionRequest) bool {
+	if p.AllocationID == "" {
+		return true
+	}
+	a, err := m.getSessionAllocation(ctx, p.SessionID)
+	return apierrors.IsNotFound(err) || err == nil && a.AllocationID == p.AllocationID && a.Status != sessionallocation.StatusError
 }

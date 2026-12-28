@@ -71,6 +71,19 @@ INSERT INTO agentapi_records VALUES
 	require.NoError(t, err)
 	defer func() { require.NoError(t, store.Close()) }()
 
+	// Even without the legacy routing label, physical Task rows remain
+	// inaccessible through the application store after schema upgrades.
+	_, err = legacy.ExecContext(ctx, `INSERT INTO agentapi_tasks
+ (namespace,key,version,value,updated_at,owner_scope,metadata)
+ VALUES ('app','retired',1,convert_to('{"format":"agentapi-kv-envelope/v1"}','UTF8'),now(),'','{"format":"agentapi-kv-metadata/v1","labels":{}}')`)
+	require.NoError(t, err)
+	app := ForApplication(store)
+	_, err = app.Get(ctx, KindConfigMap, "app", "retired")
+	require.ErrorIs(t, err, ErrAccessDenied)
+	require.ErrorIs(t, app.Delete(ctx, KindConfigMap, "app", "retired", 1), ErrAccessDenied)
+	_, err = store.Get(ctx, KindConfigMap, "app", "retired")
+	require.NoError(t, err)
+
 	var independent bool
 	require.NoError(t, legacy.QueryRowContext(ctx, `SELECT to_regclass('agentapi_records') IS NULL
 AND EXISTS (SELECT FROM pg_class WHERE oid = to_regclass('agentapi_settings') AND relkind = 'r' AND NOT relispartition)`).Scan(&independent))

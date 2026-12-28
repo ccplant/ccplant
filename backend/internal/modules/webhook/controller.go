@@ -12,6 +12,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/core/resourcelabel"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/webhook/infra"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
@@ -19,6 +20,7 @@ import (
 
 // WebhookController handles webhook management HTTP requests
 type WebhookController struct {
+	refs    *schedule.KubernetesManager
 	repo    repositories.WebhookRepository
 	baseURL string
 	gate    *webhookOperationGate
@@ -288,37 +290,18 @@ func (c *WebhookController) CreateWebhook(ctx echo.Context) error {
 	}
 
 	// Get user from context
-	user := auth.GetUserFromContext(ctx)
-	var userID string
-	if user != nil {
-		userID = string(user.ID())
-	} else {
-		userID = "anonymous"
+	rctx := ctx.Request().Context()
+	actor, ok := auth.AuthenticatedPrincipalFromContext(rctx)
+	if !ok {
+		return echo.NewHTTPError(http.StatusForbidden, "Webhook access denied")
 	}
-
-	// Service accounts cannot use user scope; transparently route to team scope.
-	{
-		resolvedScope, resolvedTeamID := auth.ResolveUserScope(user, string(req.Scope), req.TeamID)
-		req.Scope = entities.ResourceScope(resolvedScope)
-		req.TeamID = resolvedTeamID
+	userID := actor.StorageIdentity().ActorID
+	if team, bound := actor.AuditTeam(); bound {
+		if team == "" || req.TeamID != "" && team != req.TeamID {
+			return echo.NewHTTPError(http.StatusForbidden, "Webhook access denied")
+		}
+		req.Scope, req.TeamID = entities.ScopeTeam, team
 	}
-
-	// Validate team scope
-	if req.Scope == entities.ScopeTeam {
-		if req.TeamID == "" {
-			return echo.NewHTTPError(http.StatusBadRequest, "team_id is required when scope is 'team'")
-		}
-		if user == nil {
-			return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required for team-scoped webhooks")
-		}
-		// Use AuthorizationContext.CanCreateInTeam which handles service accounts correctly.
-		// service accounts have their team populated in TeamScope.TeamPermissions via buildAuthorizationContext.
-		if authzCtx := auth.GetAuthorizationContext(ctx); authzCtx == nil || !authzCtx.CanCreateInTeam(req.TeamID) {
-			log.Printf("User %s is not a member of team %s", userID, req.TeamID)
-			return echo.NewHTTPError(http.StatusForbidden, "You are not a member of this team")
-		}
-	}
-
 	// Create webhook entity
 	webhook := entities.NewWebhook(uuid.New().String(), req.Name, userID, req.Type)
 	webhook.SetScope(req.Scope)
@@ -343,15 +326,6 @@ func (c *WebhookController) CreateWebhook(ctx echo.Context) error {
 		webhook.SetMaxSessions(req.MaxSessions)
 	}
 
-	// Capture creator's team memberships for user-scoped webhooks so that the
-	// webhook handler can inject team-level settings without a live auth context.
-	// Mirrors the UserTeams pattern used by Schedule.
-	if req.Scope != entities.ScopeTeam {
-		if azCtx := auth.GetAuthorizationContext(ctx); azCtx != nil {
-			webhook.SetUserTeams(azCtx.TeamScope.Teams)
-		}
-	}
-
 	// Set GitHub config
 	if req.GitHub != nil {
 		webhook.SetGitHub(c.requestToGitHubConfig(req.GitHub))
@@ -363,7 +337,31 @@ func (c *WebhookController) CreateWebhook(ctx echo.Context) error {
 		webhook.SetSessionConfig(c.requestToSessionConfig(req.SessionConfig))
 	}
 
-	if err := c.repo.Create(ctx.Request().Context(), webhook); err != nil {
+	if !allowsGitHubConfig(ctx, nil, webhook.SessionConfig()) {
+		return echo.ErrForbidden
+	}
+	for _, trigger := range webhook.Triggers() {
+		if !allowsGitHubConfig(ctx, nil, trigger.SessionConfig()) {
+			return echo.ErrForbidden
+		}
+	}
+	if !c.editsAllowed(rctx, nil, webhook) {
+		return echo.NewHTTPError(http.StatusForbidden, "Invalid webhook references")
+	}
+	if webhook.Scope() == entities.ScopeTeam {
+		g, allowed := auth.IssueWebhook[auth.WebhookTeamCreate](rctx, webhook.ID(), webhook)
+		if !allowed {
+			return echo.NewHTTPError(http.StatusForbidden, "Webhook access denied")
+		}
+		rctx = g.Bind(rctx)
+	} else {
+		g, allowed := auth.IssueWebhook[auth.WebhookCreate](rctx, webhook.ID(), webhook)
+		if !allowed {
+			return echo.NewHTTPError(http.StatusForbidden, "Webhook access denied")
+		}
+		rctx = g.Bind(rctx)
+	}
+	if err := c.repo.Create(rctx, webhook); err != nil {
 		log.Printf("Failed to create webhook: %v", err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to create webhook")
 	}
@@ -377,27 +375,28 @@ func (c *WebhookController) CreateWebhook(ctx echo.Context) error {
 func (c *WebhookController) ListWebhooks(ctx echo.Context) error {
 	c.setCORSHeaders(ctx)
 
-	user := auth.GetUserFromContext(ctx)
-	scopeFilter := ctx.QueryParam("scope")
-	teamIDFilter := ctx.QueryParam("team_id")
-
-	// Service accounts cannot use user scope; transparently route to team scope.
-	scopeFilter, teamIDFilter = auth.ResolveUserScope(user, scopeFilter, teamIDFilter)
-
-	var userID string
-	var userTeamIDs []string
-	if user != nil {
-		userID = string(user.ID())
-		if resolved, ok := user.ResolvedTeamIDs(); ok {
-			userTeamIDs = resolved
-		} else if githubInfo := user.GitHubInfo(); githubInfo != nil {
-			for _, team := range githubInfo.Teams() {
-				teamSlug := fmt.Sprintf("%s/%s", team.Organization, team.TeamSlug)
-				userTeamIDs = append(userTeamIDs, teamSlug)
-			}
+	rctx := ctx.Request().Context()
+	actor, ok := auth.WebhookActor(rctx, entities.PermissionWebhookList)
+	if !ok {
+		return echo.NewHTTPError(http.StatusForbidden, "Webhook access denied")
+	}
+	scopeFilter, teamIDFilter := ctx.QueryParam("scope"), ctx.QueryParam("team_id")
+	if team, bound := actor.AuditTeam(); bound {
+		if team == "" || teamIDFilter != "" && teamIDFilter != team {
+			return echo.NewHTTPError(http.StatusForbidden, "Webhook access denied")
+		}
+		scopeFilter, teamIDFilter = "team", team
+	}
+	userID, userTeamIDs := actor.StorageIdentity().UserID, actor.StorageIdentity().TeamIDs
+	if scopeFilter == "" {
+		scopeFilter = "user"
+		if teamIDFilter != "" {
+			scopeFilter = "team"
 		}
 	}
-
+	if (scopeFilter != "team" || teamIDFilter != "") && !actor.WebhookScope(entities.ResourceScope(scopeFilter), userID, teamIDFilter) {
+		return echo.NewHTTPError(http.StatusForbidden, "Webhook access denied")
+	}
 	// Build filter
 	filter := repositories.WebhookFilter{
 		Scope:   entities.ResourceScope(scopeFilter),
@@ -417,7 +416,7 @@ func (c *WebhookController) ListWebhooks(ctx echo.Context) error {
 	}
 	// For non-team scope, always filter by user ID - even admins should not see
 	// other users' personal webhooks. Admin privileges apply to team-scoped resources only.
-	if user != nil && scopeFilter != "team" && teamIDFilter == "" {
+	if scopeFilter != "team" && teamIDFilter == "" {
 		filter.UserID = userID
 	}
 
@@ -429,34 +428,13 @@ func (c *WebhookController) ListWebhooks(ctx echo.Context) error {
 
 	responses := make([]WebhookResponse, 0, len(webhooks))
 	for _, w := range webhooks {
-		if !resourcelabel.Matches(w.Labels(), labelSelector) {
+		if w == nil {
 			continue
 		}
-
-		webhookScope := w.Scope()
-		if scopeFilter == string(entities.ScopeTeam) {
-			if webhookScope != entities.ScopeTeam {
-				continue
-			}
-		} else {
-			if webhookScope == entities.ScopeTeam {
-				continue
-			}
-		}
-
-		// Admin can access all team-scoped webhooks; user-scoped requires ownership.
-		// This check mirrors CanAccessResource: admin bypasses only for team scope.
-		if webhookScope == entities.ScopeTeam {
-			if user != nil && user.CanAccessTeam(w.TeamID()) {
-				responses = append(responses, c.toResponse(ctx, w, false))
-			}
-		} else {
-			if user != nil && user.OwnsResource(entities.UserID(w.UserID())) {
-				responses = append(responses, c.toResponse(ctx, w, false))
-			}
+		if _, allowed := auth.IssueWebhook[auth.WebhookList](rctx, w.ID(), w); allowed && string(w.Scope()) == scopeFilter && (teamIDFilter == "" || teamIDFilter == w.TeamID()) && resourcelabel.Matches(w.Labels(), labelSelector) {
+			responses = append(responses, c.toResponse(ctx, w, false))
 		}
 	}
-
 	return ctx.JSON(http.StatusOK, map[string]interface{}{
 		"webhooks": responses,
 	})
@@ -471,7 +449,11 @@ func (c *WebhookController) GetWebhook(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "Webhook ID is required")
 	}
 
-	webhook, err := c.repo.Get(ctx.Request().Context(), id)
+	rctx := ctx.Request().Context()
+	if _, allowed := auth.WebhookActor(rctx, entities.PermissionWebhookRead); !allowed {
+		return echo.NewHTTPError(http.StatusForbidden, "Webhook access denied")
+	}
+	webhook, err := c.repo.Get(rctx, id)
 	if err != nil {
 		if _, ok := err.(entities.ErrWebhookNotFound); ok {
 			return echo.NewHTTPError(http.StatusNotFound, "Webhook not found")
@@ -480,7 +462,8 @@ func (c *WebhookController) GetWebhook(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to get webhook")
 	}
 
-	if !c.userCanAccessWebhook(ctx, webhook) {
+	grant, allowed := auth.IssueWebhook[auth.WebhookRead](rctx, id, webhook)
+	if !allowed || !grant.Matches(rctx, webhook) {
 		return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this webhook")
 	}
 
@@ -503,7 +486,11 @@ func (c *WebhookController) UpdateWebhook(ctx echo.Context) error {
 
 func (c *WebhookController) updateWebhook(ctx echo.Context, id string) error {
 
-	webhook, err := c.repo.Get(ctx.Request().Context(), id)
+	rctx := ctx.Request().Context()
+	if _, allowed := auth.WebhookActor(rctx, entities.PermissionWebhookUpdate); !allowed {
+		return echo.NewHTTPError(http.StatusForbidden, "Webhook access denied")
+	}
+	webhook, err := c.repo.Get(rctx, id)
 	if err != nil {
 		if _, ok := err.(entities.ErrWebhookNotFound); ok {
 			return echo.NewHTTPError(http.StatusNotFound, "Webhook not found")
@@ -511,10 +498,12 @@ func (c *WebhookController) updateWebhook(ctx echo.Context, id string) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to get webhook")
 	}
 
-	if !c.userCanAccessWebhook(ctx, webhook) {
+	grant, allowed := auth.IssueWebhook[auth.WebhookUpdate](rctx, id, webhook)
+	if !allowed || !grant.Matches(rctx, webhook) {
 		return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to update this webhook")
 	}
 
+	old := *webhook
 	var req UpdateWebhookRequest
 	if err := ctx.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid request body")
@@ -532,6 +521,14 @@ func (c *WebhookController) updateWebhook(ctx echo.Context, id string) error {
 		}
 	}
 
+	if req.Status != nil && *req.Status != entities.WebhookStatusActive && *req.Status != entities.WebhookStatusPaused {
+		return echo.ErrBadRequest
+	}
+	if req.Secret != nil && *req.Secret != "" || req.SignatureType != nil && *req.SignatureType != webhook.SignatureType() || req.SignatureHeader != nil && *req.SignatureHeader != webhook.SignatureHeader() || req.SignaturePrefix != nil && *req.SignaturePrefix != webhook.SignaturePrefix() {
+		if _, ok := auth.IssueWebhook[auth.WebhookRotate](rctx, id, webhook); !ok {
+			return echo.ErrForbidden
+		}
+	}
 	// Apply updates
 	if req.Name != nil {
 		webhook.SetName(*req.Name)
@@ -571,6 +568,13 @@ func (c *WebhookController) updateWebhook(ctx echo.Context, id string) error {
 		for i := range req.Triggers {
 			requested := &req.Triggers[i]
 			previous, ok := previousByID[requested.ID]
+			var prior *entities.WebhookSessionConfig
+			if ok {
+				prior = previous.SessionConfig()
+			}
+			if requested.SessionConfig != nil && !allowsGitHubConfig(ctx, prior, c.requestToSessionConfig(requested.SessionConfig)) {
+				return echo.ErrForbidden
+			}
 			if ok && requested.SessionConfig != nil && previous.SessionConfig() != nil {
 				requested.SessionConfig.Environment = mergeWebhookSecretMap(previous.SessionConfig().Environment(), requested.SessionConfig.Environment)
 			}
@@ -578,21 +582,20 @@ func (c *WebhookController) updateWebhook(ctx echo.Context, id string) error {
 		webhook.SetTriggers(c.requestToTriggers(req.Triggers))
 	}
 	if req.SessionConfig != nil {
+		if !allowsGitHubConfig(ctx, webhook.SessionConfig(), c.requestToSessionConfig(req.SessionConfig)) {
+			return echo.ErrForbidden
+		}
 		if webhook.SessionConfig() != nil {
 			req.SessionConfig.Environment = mergeWebhookSecretMap(webhook.SessionConfig().Environment(), req.SessionConfig.Environment)
 		}
 		webhook.SetSessionConfig(c.requestToSessionConfig(req.SessionConfig))
 	}
 
-	// Refresh UserTeams from the current auth context so that team membership
-	// changes since webhook creation are picked up (mirrors UpdateSchedule behaviour).
-	if webhook.Scope() != entities.ScopeTeam {
-		if azCtx := auth.GetAuthorizationContext(ctx); azCtx != nil {
-			webhook.SetUserTeams(azCtx.TeamScope.Teams)
-		}
+	if !c.editsAllowed(rctx, &old, webhook) {
+		return echo.NewHTTPError(http.StatusForbidden, "Invalid webhook references")
 	}
-
-	if err := c.repo.Update(ctx.Request().Context(), webhook); err != nil {
+	webhook.SetUserTeams(nil)
+	if err := c.repo.Update(grant.Bind(rctx), webhook); err != nil {
 		log.Printf("Failed to update webhook %s: %v", id, err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to update webhook")
 	}
@@ -622,28 +625,35 @@ func (c *WebhookController) DeleteWebhook(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "Webhook ID is required")
 	}
 
-	webhook, err := c.repo.Get(ctx.Request().Context(), id)
-	if err != nil {
-		if _, ok := err.(entities.ErrWebhookNotFound); ok {
-			return echo.NewHTTPError(http.StatusNotFound, "Webhook not found")
+	return c.gate.update(id, func() error {
+		rctx := ctx.Request().Context()
+		if _, allowed := auth.WebhookActor(rctx, entities.PermissionWebhookDelete); !allowed {
+			return echo.NewHTTPError(http.StatusForbidden, "Webhook access denied")
 		}
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to get webhook")
-	}
+		webhook, err := c.repo.Get(rctx, id)
+		if err != nil {
+			if _, ok := err.(entities.ErrWebhookNotFound); ok {
+				return echo.NewHTTPError(http.StatusNotFound, "Webhook not found")
+			}
+			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to get webhook")
+		}
 
-	if !c.userCanAccessWebhook(ctx, webhook) {
-		return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to delete this webhook")
-	}
+		grant, allowed := auth.IssueWebhook[auth.WebhookDelete](rctx, id, webhook)
+		if !allowed || !grant.Matches(rctx, webhook) {
+			return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to delete this webhook")
+		}
 
-	if err := c.repo.Delete(ctx.Request().Context(), id); err != nil {
-		log.Printf("Failed to delete webhook %s: %v", id, err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to delete webhook")
-	}
+		if err := c.repo.Delete(grant.Bind(rctx), id); err != nil {
+			log.Printf("Failed to delete webhook %s: %v", id, err)
+			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to delete webhook")
+		}
 
-	log.Printf("Deleted webhook %s", id)
+		log.Printf("Deleted webhook %s", id)
 
-	return ctx.JSON(http.StatusOK, map[string]interface{}{
-		"message": "Webhook deleted successfully",
-		"id":      id,
+		return ctx.JSON(http.StatusOK, map[string]interface{}{
+			"message": "Webhook deleted successfully",
+			"id":      id,
+		})
 	})
 }
 
@@ -656,32 +666,39 @@ func (c *WebhookController) RegenerateSecret(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "Webhook ID is required")
 	}
 
-	webhook, err := c.repo.Get(ctx.Request().Context(), id)
-	if err != nil {
-		if _, ok := err.(entities.ErrWebhookNotFound); ok {
-			return echo.NewHTTPError(http.StatusNotFound, "Webhook not found")
+	return c.gate.update(id, func() error {
+		rctx := ctx.Request().Context()
+		if _, allowed := auth.WebhookActor(rctx, entities.PermissionWebhookRotate); !allowed {
+			return echo.NewHTTPError(http.StatusForbidden, "Webhook access denied")
 		}
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to get webhook")
-	}
+		webhook, err := c.repo.Get(rctx, id)
+		if err != nil {
+			if _, ok := err.(entities.ErrWebhookNotFound); ok {
+				return echo.NewHTTPError(http.StatusNotFound, "Webhook not found")
+			}
+			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to get webhook")
+		}
 
-	if !c.userCanAccessWebhook(ctx, webhook) {
-		return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to regenerate secret for this webhook")
-	}
+		grant, allowed := auth.IssueWebhook[auth.WebhookRotate](rctx, id, webhook)
+		if !allowed || !grant.Matches(rctx, webhook) {
+			return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to regenerate secret for this webhook")
+		}
 
-	// Generate new secret
-	newSecret := generateSecret()
-	webhook.SetSecret(newSecret)
+		// Generate new secret
+		newSecret := generateSecret()
+		webhook.SetSecret(newSecret)
 
-	if err := c.repo.Update(ctx.Request().Context(), webhook); err != nil {
-		log.Printf("Failed to regenerate secret for webhook %s: %v", id, err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to regenerate secret")
-	}
+		if err := c.repo.Update(grant.Bind(rctx), webhook); err != nil {
+			log.Printf("Failed to regenerate secret for webhook %s: %v", id, err)
+			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to regenerate secret")
+		}
 
-	log.Printf("Regenerated secret for webhook %s", id)
+		log.Printf("Regenerated secret for webhook %s", id)
 
-	return ctx.JSON(http.StatusOK, map[string]interface{}{
-		"id":     id,
-		"secret": newSecret,
+		return ctx.JSON(http.StatusOK, map[string]interface{}{
+			"id":     id,
+			"secret": newSecret,
+		})
 	})
 }
 
@@ -903,18 +920,6 @@ func (c *WebhookController) getWebhookURL(ctx echo.Context, w *entities.Webhook)
 	}
 }
 
-func (c *WebhookController) userCanAccessWebhook(ctx echo.Context, webhook *entities.Webhook) bool {
-	user := auth.GetUserFromContext(ctx)
-	if user == nil {
-		return false
-	}
-	return user.CanAccessResource(
-		entities.UserID(webhook.UserID()),
-		string(webhook.Scope()),
-		webhook.TeamID(),
-	)
-}
-
 func (c *WebhookController) setCORSHeaders(ctx echo.Context) {
 	ctx.Response().Header().Set("Access-Control-Allow-Origin", "*")
 	ctx.Response().Header().Set("Access-Control-Allow-Methods", "GET, HEAD, PUT, PATCH, POST, DELETE, OPTIONS")
@@ -993,7 +998,13 @@ func (c *WebhookController) Repo() repositories.WebhookRepository {
 	return c.repo
 }
 
-// UserCanAccessWebhook checks if the current user can access the webhook.
-func (c *WebhookController) UserCanAccessWebhook(ctx echo.Context, webhook *entities.Webhook) bool {
-	return c.userCanAccessWebhook(ctx, webhook)
+func allowsGitHubConfig(ctx echo.Context, old, next *entities.WebhookSessionConfig) bool {
+	if next == nil {
+		return true
+	}
+	var previous *entities.SessionParams
+	if old != nil {
+		previous = old.Params()
+	}
+	return auth.AllowsGitHubReference(ctx.Request().Context(), previous, next.Params())
 }

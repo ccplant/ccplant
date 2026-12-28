@@ -3,6 +3,7 @@ package services
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
@@ -211,7 +212,7 @@ func (m *NativeSessionManager) CreateSessionDirect(_ context.Context, id string,
 	}
 	s.setAgentSocket(filepath.Join(herdrRuntimeDir, "agent.sock"))
 	provisionReq := &ProvisionRequest{
-		RequestID: id + "-provision-1", SessionID: id, Type: provisionRequestType,
+		RequestID: id + "-provision-" + rand.Text(), SessionID: id, Type: provisionRequestType,
 		Settings: req.ProvisionSettings, Status: "pending", UpdatedAt: now,
 	}
 
@@ -1088,4 +1089,15 @@ func (s *NativeSession) Cancel() {
 	if s.cancel != nil {
 		s.cancel()
 	}
+}
+
+func (m *NativeSessionManager) CurrentProvisionClaim(ctx context.Context, session, id, pod string) (*ProvisionRequest, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := m.provisionRequests[session]
+	if ctx.Err() != nil || !p.matchesClaim(session, id, pod) {
+		return nil, false
+	}
+	snapshot := *p
+	return &snapshot, true
 }

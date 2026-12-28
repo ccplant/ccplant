@@ -24,7 +24,8 @@ type notificationHistory struct {
 // history must expose failed without also exposing delivered/clicked. Retrying
 // is explicitly at-least-once: each API request creates a distinct attempt.
 func TestNotificationStateMachine(t *testing.T) {
-	c := client(t)
+	c, userID, _ := notificationFixture(t, client(t), "notification:subscribe", "notification:unsubscribe", "notification:send", "notification:history")
+	request(t, c, http.MethodGet, "/user/info", nil, nil, http.StatusForbidden)
 	name := apitest.UniqueName()
 	endpoint := "https://fcm.googleapis.com/fcm/send/" + name
 	request(t, c, http.MethodPost, "/notification/subscribe", map[string]any{
@@ -41,7 +42,7 @@ func TestNotificationStateMachine(t *testing.T) {
 
 	for attempt := 0; attempt < 2; attempt++ {
 		request(t, c, http.MethodPost, "/notifications/send", map[string]string{
-			"title": name, "body": "SM-14 deterministic failed delivery", "user_id": currentUserID(t, c),
+			"title": name, "body": "SM-14 deterministic failed delivery", "user_id": userID,
 		}, nil, http.StatusInternalServerError)
 	}
 
@@ -66,16 +67,4 @@ func TestNotificationStateMachine(t *testing.T) {
 			t.Fatalf("failed attempt has contradictory state: %+v", attempt)
 		}
 	}
-}
-
-func currentUserID(t *testing.T, c *apitest.Client) string {
-	t.Helper()
-	var out struct {
-		PrincipalID string `json:"principal_id"`
-	}
-	request(t, c, http.MethodGet, "/user/info", nil, &out, http.StatusOK)
-	if out.PrincipalID == "" {
-		t.Fatal("current user has no principal_id")
-	}
-	return out.PrincipalID
 }

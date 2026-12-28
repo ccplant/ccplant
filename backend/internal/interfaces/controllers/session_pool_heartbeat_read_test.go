@@ -61,10 +61,10 @@ func TestSessionManagerHeartbeatReadsAllocationsOnceWithoutSettings(t *testing.T
 		require.NoError(t, store.CreateRunner(ctx, &core.Runner{ID: runnerID, ManagerID: manager.ID, Pool: "linux"}))
 		settings := fmt.Sprintf(`{"session":{"id":%q,"user_id":"alice","scope":"user","auto_suspend_minutes":30},"initial_message":"hello"}`, sessionID)
 		require.NoError(t, store.Enqueue(ctx, &core.Allocation{SessionID: sessionID, Pool: "linux", ProvisionSettings: []byte(settings)}))
-		claimed, found, err := store.ClaimNext(ctx, "linux", runnerID, time.Minute)
+		claimed, found, err := store.ClaimNext(testRunnerClaim(ctx, store, runnerID), "linux", runnerID, time.Minute)
 		require.NoError(t, err)
 		require.True(t, found)
-		_, err = store.Acknowledge(ctx, claimed.SessionID, runnerID, claimed.LeaseID)
+		_, err = store.Acknowledge(testRunnerResult(ctx, store, runnerID, claimed, core.AllocationClaimed), claimed.SessionID, runnerID, claimed.LeaseID)
 		require.NoError(t, err)
 		require.NoError(t, store.MarkStarted(ctx, claimed.SessionID, claimed.Generation))
 	}
@@ -95,9 +95,9 @@ func TestSessionManagerHeartbeatReadsAllocationsOnceWithoutSettings(t *testing.T
 	require.Len(t, response.AllocatedRunnerIDs, sessions)
 	require.Len(t, response.AllocatedRunnerPolicies, sessions)
 	for runnerID, policy := range response.AllocatedRunnerPolicies {
-		require.Equal(t, "alice", policy.UserID, runnerID)
+		require.Empty(t, policy.UserID, runnerID)
 		require.Equal(t, 30, policy.AutoSuspendMinutes, runnerID)
-		require.NotEmpty(t, policy.ID, runnerID)
+		require.Empty(t, policy.ID, runnerID)
 	}
 	require.Len(t, response.Pools, 1)
 	require.Equal(t, sessions, response.Pools[0].TotalRunners)
@@ -143,10 +143,10 @@ func TestMeasureSessionManagerHeartbeat(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, store.CreateRunner(ctx, &core.Runner{ID: runnerID, ManagerID: manager.ID, Pool: "linux"}))
 			require.NoError(t, store.Enqueue(ctx, &core.Allocation{SessionID: sessionID, Pool: "linux", ProvisionSettings: settings}))
-			claimed, found, err := store.ClaimNext(ctx, "linux", runnerID, time.Minute)
+			claimed, found, err := store.ClaimNext(testRunnerClaim(ctx, store, runnerID), "linux", runnerID, time.Minute)
 			require.NoError(t, err)
 			require.True(t, found)
-			_, err = store.Acknowledge(ctx, claimed.SessionID, runnerID, claimed.LeaseID)
+			_, err = store.Acknowledge(testRunnerResult(ctx, store, runnerID, claimed, core.AllocationClaimed), claimed.SessionID, runnerID, claimed.LeaseID)
 			require.NoError(t, err)
 			require.NoError(t, store.MarkStarted(ctx, claimed.SessionID, claimed.Generation))
 		}

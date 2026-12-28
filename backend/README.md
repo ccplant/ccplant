@@ -490,6 +490,19 @@ audit events. The Kubernetes backend uses the API server's continuation
 token. The list omits Bash arguments and the UI fetches them only when an
 administrator opens the event details.
 
+Audit access is confined to the server namespace. Named personal admin
+tokens need explicit `audit_event:list`, `audit_event:read`,
+`audit_event:executor_list` or `audit_event:executor_read` for the
+corresponding endpoint. Add `audit_event:sensitive` to disclose identities,
+IP addresses, working directories and command arguments. The paginated
+summary never returns command arguments.
+
+GET and PUT `/admin/audit-events/retention` require `audit_event:retention_read`
+and `audit_event:retention_update`, respectively. PUT accepts the current
+string `version` and an integer `days` from 0 to 3650. Stale writes return
+409. The default of zero retains records indefinitely. An hourly sweep
+permanently deletes eligible records when a positive limit is configured.
+
 ### Opt-in ACP v2 runtime
 
 Start a native v2 session with `ccplant acp-server --negotiate-protocol --socket /absolute/path.sock -- <adapter>`. The selected adapter must advertise the v2 session capability. Pi and ordinary launches use v1. If the adapter selects v1 during negotiation, the runtime starts a fresh v1 connection.

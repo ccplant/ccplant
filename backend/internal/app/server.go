@@ -26,6 +26,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/redis/go-redis/v9"
+	"github.com/takutakahashi/agentapi-proxy/internal/buildinfo"
 	"github.com/takutakahashi/agentapi-proxy/internal/core/esmcontrol"
 	corerepo "github.com/takutakahashi/agentapi-proxy/internal/core/repository"
 	"github.com/takutakahashi/agentapi-proxy/internal/core/sessioncontrol"
@@ -42,6 +43,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/sessioncount"
 	"github.com/takutakahashi/agentapi-proxy/internal/runtimeconfig"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	personalapikeyuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/personal_api_key"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	serviceaccountuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/service_account"
@@ -101,6 +103,7 @@ type Server struct {
 	sessionAllocationNotifier   sessionrunnercore.AllocationNotifier // Wakes long-polling runners when durable allocations are created
 	sessionAllocationRedis      *redis.Client
 	routeStatusBus              portrepos.RouteStatusEventBus
+	auditCancel                 func()
 	routeStatusCancel           context.CancelFunc
 	userFileRepo                portrepos.UserFileRepository       // User-managed files repository
 	sessionProfileRepo          portrepos.SessionProfileRepository // Session profile repository
@@ -259,15 +262,11 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 			}
 			apiKVClient = client
 		}
-		var wrapPersistence bool
-		applicationKVStore, wrapPersistence, err = buildApplicationKVStore(cfg.KVStore, apiKVClient)
+		applicationKVStore, _, err = buildApplicationKVStore(cfg.KVStore, apiKVClient)
 		if err != nil {
 			log.Fatalf("[SERVER] Failed to initialize API KV store: %v", err)
 		}
-		persistenceClient = apiKVClient
-		if wrapPersistence {
-			persistenceClient = kvstore.NewKubernetesAdapter(apiKVClient, applicationKVStore)
-		}
+		persistenceClient = kvstore.ApplicationPersistence(apiKVClient, applicationKVStore)
 		log.Printf("[SERVER] Public API connected to isolated session manager: %s", cfg.SessionManager.APIURL)
 	} else {
 		// Legacy/test composition remains available for local development. The
@@ -287,14 +286,11 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 		// composition as well as in the isolated session-manager composition.
 		namespace = resolveApplicationNamespace(k8sSessionManager.GetNamespace())
 		persistenceClient = k8sSessionManager.GetClient()
-		var wrapPersistence bool
-		applicationKVStore, wrapPersistence, err = buildApplicationKVStore(cfg.KVStore, persistenceClient)
+		applicationKVStore, _, err = buildApplicationKVStore(cfg.KVStore, persistenceClient)
 		if err != nil {
 			log.Fatalf("Failed to initialize application KV store: %v", err)
 		}
-		if wrapPersistence {
-			persistenceClient = kvstore.NewKubernetesAdapter(persistenceClient, applicationKVStore)
-		}
+		persistenceClient = kvstore.ApplicationPersistence(persistenceClient, applicationKVStore)
 	}
 	if backend := configuredKVBackend(cfg.KVStore); backend == "libsql" || backend == "libsql-encrypted" || backend == "postgres-encrypted" {
 		destinationName := cfg.KubernetesSession.SettingsBaseSecret
@@ -350,7 +346,7 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 		log.Printf("[RUNTIME_CONFIG] Loaded system settings version %d", runtimeProvider.Version())
 	}
 	if k8sSessionManager != nil {
-		k8sSessionManager.SetConfigProvider(runtimeProvider)
+		k8sSessionManager.SetConfigProvider(runtimeProvider.SessionManager())
 	}
 	runtimeConfigCtx, runtimeConfigCancel := context.WithCancel(context.Background())
 	runtimeProvider.Start(runtimeConfigCtx, 30*time.Second, func(err error) { log.Printf("[RUNTIME_CONFIG] Reload failed: %v", err) })
@@ -604,7 +600,7 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 		codexDeviceAuthLauncher = infraesmcontrol.NewCodexDeviceAuthLauncher(esmControlTunnel, sessionRunnerStore, localCodexAuthLauncher)
 		log.Printf("[SERVER] Codex device auth workloads use authorized session routes")
 	}
-	scheduleManager := schedule.NewKubernetesManager(persistenceClient, namespace)
+	scheduleManager := schedule.NewKubernetesManager(persistenceClient, namespace).WithReferences(container.AuthService, sessionProfileRepo, sandboxPolicyRepo, storageRepo, sessionRunnerStore)
 
 	s := &Server{
 		config:                      cfg,
@@ -705,6 +701,7 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 			log.Printf("[AUTH_INIT] Warning: AGENTAPI_AUTH_ADMIN_KEY is set but the auth service does not support API keys; it will be ignored")
 		}
 	}
+	registerAddonPreview(e, buildinfo.Version)
 	e.Use(auth.AuthMiddleware(runtimeProvider, container.AuthService))
 
 	// Initialize OAuth provider if configured.
@@ -733,7 +730,7 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 		log.Printf("Failed to initialize notification service: %v", err)
 	} else {
 		s.notificationSvc = notificationSvc
-		notificationSvc.SetBaseURLResolver(func() string { return runtimeProvider.String("notifications.base_url") })
+		notificationSvc.SetBaseURLResolver(runtimeProvider.NotificationURLResolver())
 		if applicationKVStore != nil {
 			notificationSvc.SetManagedSlackWorkspaceRepository(repositories.NewKVStoreManagedSlackWorkspaceRepository(applicationKVStore, namespace))
 		}
@@ -749,12 +746,20 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 			notificationSvc.GetStorage(),
 			"", // Use default prefix
 		)
-		notificationSvc.SetSecretSyncer(syncer)
-		notificationSvc.SetSubscriptionReader(syncer)
-		notificationSvc.SetSubscriptionWriter(syncer)
+		notificationSvc.SetStore(syncer)
+		notificationSvc.SetPreferences(func(ctx context.Context, owner string) (notification.Preferences, error) {
+			stored, err := settingsRepo.FindByName(settingsaccess.Notification(ctx, owner), owner)
+			if errors.Is(err, portrepos.ErrSettingsNotFound) {
+				return notification.Preferences{}, nil
+			}
+			if err != nil || stored == nil || stored.Name() != owner {
+				return notification.Preferences{}, notification.ErrStale
+			}
+			return notification.Preferences{Revision: stored.SettingsRevision(), Channels: stored.NotificationChannels(), Slack: stored.SlackUserID()}, nil
+		})
 		log.Printf("Notification subscription persistence configured (read+write)")
 		if k8sMgr, ok := s.sessionManager.(*services.KubernetesSessionManager); ok {
-			k8sMgr.SetCodexAuthNotifier(notificationSvc.SendNotificationToUser)
+			k8sMgr.SetCodexAuthNotifier(notificationSvc.NotifyCodex)
 		}
 	}
 
@@ -1064,7 +1069,7 @@ func buildKVBackend(cfg config.KVStoreBackendConfig, kubeClient kubernetes.Inter
 func buildKVBackendContext(ctx context.Context, cfg config.KVStoreBackendConfig, kubeClient kubernetes.Interface) (kvstore.Store, error) {
 	switch cfg.Backend {
 	case "", "kubernetes":
-		return kvstore.NewKubernetesStore(kubeClient), nil
+		return kvstore.ForApplication(kvstore.NewKubernetesStore(kubeClient)), nil
 	case "libsql", "libsql-encrypted":
 		if strings.TrimSpace(cfg.DatabaseURL) == "" {
 			return nil, errors.New("database_url is required for libSQL")
@@ -1076,7 +1081,7 @@ func buildKVBackendContext(ctx context.Context, cfg config.KVStoreBackendConfig,
 			return nil, err
 		}
 		if cfg.Backend == "libsql" {
-			return store, nil
+			return kvstore.ForApplication(store), nil
 		}
 		cfg.Encryption.Keys = cfg.Encryption.EffectiveKeys()
 		if cfg.Encryption.ActiveKeyID == "" || len(cfg.Encryption.Keys) == 0 {
@@ -1088,7 +1093,7 @@ func buildKVBackendContext(ctx context.Context, cfg config.KVStoreBackendConfig,
 			_ = store.Close()
 			return nil, fmt.Errorf("configure KV encryption: %w", err)
 		}
-		encrypted, err := kvstore.NewEncryptedStore(store, keyring)
+		encrypted, err := kvstore.NewEncryptedStore(kvstore.ForApplication(store), keyring)
 		if err != nil {
 			_ = store.Close()
 			return nil, err
@@ -1113,7 +1118,7 @@ func buildKVBackendContext(ctx context.Context, cfg config.KVStoreBackendConfig,
 			_ = store.Close()
 			return nil, fmt.Errorf("configure KV encryption: %w", err)
 		}
-		encrypted, err := kvstore.NewEncryptedStore(store, keyring)
+		encrypted, err := kvstore.NewEncryptedStore(kvstore.ForApplication(store), keyring)
 		if err != nil {
 			_ = store.Close()
 			return nil, err
@@ -1331,7 +1336,7 @@ func (s *Server) GetApplicationKVStore() kvstore.Store {
 	if s.kvStore != nil {
 		return s.kvStore
 	}
-	return kvstore.NewKubernetesStore(s.persistenceClient)
+	return kvstore.ForApplication(kvstore.NewKubernetesStore(s.persistenceClient))
 }
 
 // ResolveApplicationUserIDForGitHubUser maps a GitHub webhook sender to the
@@ -1378,36 +1383,36 @@ func (s *Server) CreateSession(ctx context.Context, sessionID string, startReq e
 // PreviewSession resolves placement and provision settings without creating or
 // persisting any session resources. The returned session ID is only a candidate.
 func (s *Server) PreviewSession(ctx context.Context, sessionID string, startReq entities.StartRequest, userID, userRole string, teams []string) (*entities.SessionStartPreview, error) {
+	subject := placementSubject(startReq, userID)
+	_, poolAllowed := auth.AuthorizeSessionPoolUse(ctx, subject)
+	if s.sessionRunnerStore != nil && !poolAllowed && !s.mayCheckLocalFallback(ctx, startReq, subject) {
+		return nil, sessionrunnercore.ErrUnauthorized
+	}
 	if startReq.Params != nil && startReq.Params.ManagerID != "" {
-		esm, err := s.findESMByID(ctx, userID, teams, startReq.Params.ManagerID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to find external session manager %s: %w", startReq.Params.ManagerID, err)
+		if s.sessionRunnerStore == nil {
+			return nil, sessionrunnercore.ErrUnauthorized
 		}
-		if esm == nil {
-			return nil, fmt.Errorf("external session manager not found: %s", startReq.Params.ManagerID)
+		route, err := s.resolveSessionRoute(ctx, subject, sessionrunnercore.RouteRequest{RequestedPool: requestedSessionPool(startReq), Tags: startReq.Tags, RequiredManagerID: startReq.Params.ManagerID})
+		if err != nil || route == nil || route.SelectedManager() == nil || route.SelectedManager().ID != startReq.Params.ManagerID {
+			return nil, sessionrunnercore.ErrUnauthorized
 		}
-		if s.sessionRunnerStore == nil || esm.Pool == "" {
-			return nil, fmt.Errorf("session manager %s has no runner pool", startReq.Params.ManagerID)
-		}
-		pool, err := s.sessionRunnerStore.GetLogicalPool(ctx, esm.Pool)
-		if err != nil || !pool.Enabled {
-			return nil, fmt.Errorf("session manager pool is unavailable: %s", esm.Pool)
+		if err := s.checkSessionPoolQuota(ctx, route); err != nil {
+			return nil, err
 		}
 		preview, err := s.previewWithPlacement(ctx, sessionID, startReq, userID, teams, entities.SessionStartPlacement{
-			Transport: portrepos.SessionRouteTransportDirectRuntime, Pool: pool.Name, ManagerID: esm.ID,
+			Transport: portrepos.SessionRouteTransportDirectRuntime, Pool: route.PoolName(), ManagerID: route.SelectedManager().ID, BindingID: route.BindingID(),
 		})
 		if preview != nil {
-			preview.Resolution = map[string]interface{}{"placement": map[string]interface{}{"reason": "explicit_manager_selected", "manager_id": esm.ID, "pool": pool.Name}}
+			preview.Resolution = map[string]interface{}{"placement": map[string]interface{}{"reason": "explicit_manager_selected", "manager_id": route.SelectedManager().ID, "pool": route.PoolName()}}
 		}
 		return preview, err
 	}
 
 	if s.sessionRunnerStore != nil {
-		subject := sessionrunnercore.Subject{Type: sessionrunnercore.SubjectUser, ID: userID}
-		if startReq.Scope == entities.ScopeTeam {
-			subject = sessionrunnercore.Subject{Type: sessionrunnercore.SubjectTeam, ID: startReq.TeamID}
-		}
 		resolved, trace, err := s.resolveSessionPoolWithTrace(ctx, subject, requestedSessionPool(startReq), startReq.Tags)
+		if !poolAllowed && (err != nil || resolved != nil) {
+			return nil, sessionrunnercore.ErrUnauthorized
+		}
 		if err != nil {
 			return nil, fmt.Errorf("select session pool: %w", err)
 		}
@@ -1510,9 +1515,10 @@ func (s *Server) createSession(ctx context.Context, sessionID string, startReq e
 	if s.sessionRunnerStore == nil {
 		return nil, fmt.Errorf("authorized session routing is unavailable")
 	}
-	subject := sessionrunnercore.Subject{Type: sessionrunnercore.SubjectUser, ID: userID}
-	if startReq.Scope == entities.ScopeTeam {
-		subject = sessionrunnercore.Subject{Type: sessionrunnercore.SubjectTeam, ID: startReq.TeamID}
+	subject := placementSubject(startReq, userID)
+	_, poolAllowed := auth.AuthorizeSessionPoolUse(ctx, subject)
+	if !poolAllowed && !s.mayCheckLocalFallback(ctx, startReq, subject) {
+		return nil, sessionrunnercore.ErrUnauthorized
 	}
 	requestedPool := requestedSessionPool(startReq)
 	explicitManagerID := ""
@@ -1522,6 +1528,9 @@ func (s *Server) createSession(ctx context.Context, sessionID string, startReq e
 	route, err := s.resolveSessionRoute(ctx, subject, sessionrunnercore.RouteRequest{
 		RequestedPool: requestedPool, Tags: startReq.Tags, RequiredManagerID: explicitManagerID,
 	})
+	if !poolAllowed && (err != nil || route == nil || route.Kind() != sessionrunnercore.RouteKindLocal) {
+		return nil, sessionrunnercore.ErrUnauthorized
+	}
 	if err != nil {
 		return nil, fmt.Errorf("select authorized session route: %w", err)
 	}
@@ -1691,6 +1700,11 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 	if route == nil {
 		return nil, fmt.Errorf("authorized session route is required")
 	}
+	subject := placementSubject(startReq, userID)
+	use, ok := auth.AuthorizeSessionPoolUse(ctx, subject)
+	if !ok {
+		return nil, sessionrunnercore.ErrUnauthorized
+	}
 	pool := route.PoolName()
 	runReq := s.runRequestForStart(sessionID, startReq, userID, teams)
 	runReq.Pool = pool
@@ -1773,7 +1787,7 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 		}, RuntimeToken: token,
 		RuntimeTokenHash: tokenHash, ProvisionSettings: settingsRaw,
 	}
-	if err := s.sessionRunnerStore.Enqueue(ctx, allocation); err != nil {
+	if err := s.enqueuePoolAllocation(ctx, use, subject, route, allocation); err != nil {
 		return nil, fmt.Errorf("enqueue session pool allocation: %w", err)
 	}
 	startedAt := time.Now().UTC()
@@ -1795,7 +1809,7 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 		SettingsName:      sessionSettingsName(runReq), AuthorizedSecretIDs: append([]string(nil), runReq.ProfileSecretIDs...), AuthorizedSecretReferences: append([]entities.ProfileSecretReference(nil), runReq.ProfileSecretReferences...),
 		Sandbox: sessionRouteSandbox(settings.Sandbox),
 	}); err != nil {
-		rollbackErr := s.sessionRunnerStore.DeletePendingAllocation(context.WithoutCancel(ctx), sessionID, allocation.Generation)
+		rollbackErr := s.sessionRunnerStore.DeletePendingAllocation(sessionrunnercore.WithCancellation(context.WithoutCancel(ctx), allocation), sessionID, allocation.Generation)
 		if rollbackErr != nil && !errors.Is(rollbackErr, sessionrunnercore.ErrNotFound) {
 			return nil, fmt.Errorf("save pending pool session route: %w (rollback allocation: %v)", err, rollbackErr)
 		}
@@ -1839,7 +1853,7 @@ func (s *Server) applyPoolAutoSuspendPolicy(ctx context.Context, settings *sessi
 	if scope == entities.ScopeTeam && teamID != "" {
 		settingsName = teamID
 	}
-	stored, err := s.settingsRepo.FindByName(ctx, settingsName)
+	stored, err := s.settingsRepo.FindByName(settingsaccess.Launch(ctx, settingsName), settingsName)
 	if err != nil || stored == nil || stored.AutoSuspend() == nil {
 		return
 	}
@@ -1934,7 +1948,7 @@ func (s *Server) findAutomaticAssignmentESM(ctx context.Context, userID string, 
 	}
 
 	// Search user settings first
-	userSettings, err := s.settingsRepo.FindByName(ctx, userID)
+	userSettings, err := s.settingsRepo.FindByName(settingsaccess.Launch(ctx, userID), userID)
 	if err == nil && userSettings != nil {
 		for _, esm := range userSettings.ExternalSessionManagers() {
 			if esm.Pool == "" && esm.IsAutomaticAssignmentEnabled() && externalSessionManagerMatches(esm, tags) {
@@ -1946,7 +1960,7 @@ func (s *Server) findAutomaticAssignmentESM(ctx context.Context, userID string, 
 
 	// Search team settings
 	for _, teamID := range teams {
-		teamSettings, err := s.settingsRepo.FindByName(ctx, teamID)
+		teamSettings, err := s.settingsRepo.FindByName(settingsaccess.Launch(ctx, teamID), teamID)
 		if err != nil {
 			continue
 		}
@@ -1995,7 +2009,7 @@ func (s *Server) findESMByID(ctx context.Context, userID string, teams []string,
 	}
 
 	// Search user settings
-	userSettings, err := s.settingsRepo.FindByName(ctx, userID)
+	userSettings, err := s.settingsRepo.FindByName(settingsaccess.Launch(ctx, userID), userID)
 	if err == nil && userSettings != nil {
 		for _, esm := range userSettings.ExternalSessionManagers() {
 			if esm.ID == managerID {
@@ -2006,7 +2020,7 @@ func (s *Server) findESMByID(ctx context.Context, userID string, teams []string,
 
 	// Search team settings
 	for _, teamID := range teams {
-		teamSettings, err := s.settingsRepo.FindByName(ctx, teamID)
+		teamSettings, err := s.settingsRepo.FindByName(settingsaccess.Launch(ctx, teamID), teamID)
 		if err != nil {
 			continue
 		}
@@ -2022,12 +2036,7 @@ func (s *Server) findESMByID(ctx context.Context, userID string, teams []string,
 
 // DeleteSessionByID deletes a session by ID
 func (s *Server) DeleteSessionByID(sessionID string) error {
-	// Delete associated share link if exists (ignore errors as share may not exist)
-	if s.shareRepo != nil {
-		_ = s.shareRepo.Delete(sessionID)
-	}
-
-	return s.sessionManager.DeleteSession(sessionID)
+	return portrepos.DeleteSessionAndShare(s.sessionManager, s.shareRepo, sessionID)
 }
 
 // DeletePendingSessionAllocation deletes an allocation request that has not
@@ -2052,14 +2061,40 @@ func (s *Server) DeleteProvisionRequest(ctx context.Context, sessionID string) e
 }
 
 func (s *Server) DeleteSessionPoolAllocation(ctx context.Context, sessionID string) error {
+	return s.deleteSessionPoolAllocation(ctx, sessionID, nil)
+}
+
+func (s *Server) deleteSessionPoolAllocation(ctx context.Context, sessionID string, expected *portrepos.SessionRoute) error {
 	if s.sessionRunnerStore == nil {
 		return nil
 	}
 	allocation, err := s.sessionRunnerStore.GetAllocation(ctx, sessionID)
-	if err == nil && allocation.RunnerID != "" {
-		_ = s.sessionRunnerStore.DeleteRunner(ctx, allocation.RunnerID)
+	if errors.Is(err, sessionrunnercore.ErrNotFound) {
+		return nil
 	}
-	return s.sessionRunnerStore.DeleteAllocation(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	if expected != nil && (expected.SessionID != sessionID || expected.AllocationID == "" || allocation.AllocationID != expected.AllocationID || allocation.Generation != expected.Generation || allocation.Pool != expected.Pool || allocation.ManagerID != expected.ManagerID || allocation.RunnerID != expected.RemoteSessionID || allocation.RuntimeTokenHash != expected.RuntimeTokenHash) {
+		return errors.New("session allocation changed before TTL cleanup")
+	}
+	var registered *sessionrunnercore.Runner
+	if allocation.RunnerID != "" {
+		registered, err = s.sessionRunnerStore.GetRunner(ctx, allocation.RunnerID)
+		if err != nil && !errors.Is(err, sessionrunnercore.ErrNotFound) {
+			return err
+		}
+		if err != nil || registered == nil || registered.Pool != allocation.Pool || registered.ManagerID != allocation.ManagerID || allocation.RunnerRegistration != sessionrunnercore.RegistrationDigest(registered) {
+			registered = nil
+		}
+	}
+	if err := s.sessionRunnerStore.DeleteAllocation(sessionrunnercore.WithCancellation(ctx, allocation), sessionID); err != nil {
+		return err
+	}
+	if registered != nil {
+		_ = s.sessionRunnerStore.DeleteRunner(sessionrunnercore.WithRunnerFence(ctx, registered), registered.ID)
+	}
+	return nil
 }
 
 func (s *Server) startRouteStatusRelay(controller interface{ StartRouteStatusRelay(context.Context) }) {
@@ -2076,6 +2111,9 @@ func (s *Server) startRouteStatusRelay(controller interface{ StartRouteStatusRel
 
 // Shutdown gracefully stops all running sessions and waits for them to terminate
 func (s *Server) Shutdown(timeout time.Duration) error {
+	if s.auditCancel != nil {
+		s.auditCancel()
+	}
 	if s.runtimeConfigCancel != nil {
 		s.runtimeConfigCancel()
 	}

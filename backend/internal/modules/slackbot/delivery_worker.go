@@ -11,6 +11,7 @@ import (
 )
 
 type DeliveryWorkerAPI interface {
+	DispatchDelivery(context.Context, *entities.Delivery, string) (*entities.Delivery, error)
 	ClaimDelivery(context.Context, string) (*entities.Delivery, error)
 	CompleteDelivery(context.Context, *entities.Delivery, string) error
 	RetryDelivery(context.Context, *entities.Delivery, string, string, time.Duration) error
@@ -76,21 +77,39 @@ func (w *DeliveryWorker) Run(ctx context.Context) {
 }
 
 func (w *DeliveryWorker) deliver(ctx context.Context, delivery *entities.Delivery) error {
+	var token string
+	if delivery.Destination == entities.DeliveryDestinationSlack {
+		var err error
+		token, err = w.slack.DeliveryBotToken(ctx, delivery.Binding.BotID)
+		if err != nil {
+			return err
+		}
+	}
+	// Validate after credential resolution, before sending anything externally.
+	authorized, err := w.api.DispatchDelivery(ctx, delivery, w.owner)
+	if err != nil {
+		return err
+	}
+	if authorized == nil || authorized.ID != delivery.ID || authorized.LeaseGeneration != delivery.LeaseGeneration || authorized.SessionID != delivery.SessionID || authorized.Destination != delivery.Destination || ctx.Err() != nil {
+		return fmt.Errorf("delivery authorization expired")
+	}
 	switch delivery.Destination {
 	case entities.DeliveryDestinationAgent:
 		var payload entities.AgentDeliveryPayload
-		if err := json.Unmarshal(delivery.Payload, &payload); err != nil {
+		if err := json.Unmarshal(authorized.Payload, &payload); err != nil {
 			return fmt.Errorf("decode agent delivery: %w", err)
+		}
+		if payload.SessionID != delivery.SessionID {
+			return fmt.Errorf("delivery session mismatch")
 		}
 		return w.api.ExecuteAgentDelivery(ctx, payload)
 	case entities.DeliveryDestinationSlack:
 		var payload entities.SlackDeliveryPayload
-		if err := json.Unmarshal(delivery.Payload, &payload); err != nil {
+		if err := json.Unmarshal(authorized.Payload, &payload); err != nil {
 			return fmt.Errorf("decode Slack delivery: %w", err)
 		}
-		token, err := w.slack.DeliveryBotToken(ctx, payload.SlackBotID)
-		if err != nil {
-			return err
+		if payload.SessionID != delivery.SessionID || payload.SlackBotID != delivery.Binding.BotID {
+			return fmt.Errorf("delivery target mismatch")
 		}
 		return w.slack.PostMessage(ctx, payload.Channel, payload.ThreadTS, payload.Message, token)
 	default:

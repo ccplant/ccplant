@@ -217,6 +217,7 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 
 	// Start the HTTP server.
 	srv := bridge.NewServer(b, acpVerbose)
+	srv.SetNewConversation(!restored)
 	if cursorSupport && caps.LoadSession {
 		srv.EnableForks(statePath+".forks", func(requestCtx context.Context, id, history string) (*bridge.Bridge, error) {
 			setupCtx, cancelSetup := context.WithTimeout(requestCtx, time.Minute)

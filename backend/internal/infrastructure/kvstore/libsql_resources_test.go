@@ -732,3 +732,69 @@ func TestWorkspaceRecreationRejectsStaleVersion(t *testing.T) {
 		t.Fatalf("update with original workspace version = %v, want conflict", err)
 	}
 }
+
+func TestTeamAddonMigrationPreservesGenerationAndOwner(t *testing.T) {
+	ctx := t.Context()
+	dsn := "file://" + filepath.Join(t.TempDir(), "addons.db")
+	store, err := NewLibSQLStore(ctx, dsn, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := marshalRecordMetadata(map[string]string{"agentapi.proxy/team-addon": "true"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.db.ExecContext(ctx, `INSERT INTO agentapi_extension_records
+(kind, namespace, key, version, value, updated_at, owner_scope, metadata, creator_id)
+VALUES (?, 'ns', 'agentapi-team-addon-test', 17, ?, '', 'team:fixture', ?, 'fixture')`, KindConfigMap, []byte("opaque"), metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = NewLibSQLStore(ctx, dsn, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	var count int
+	err = store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agentapi_team_addons
+ WHERE namespace='ns' AND key='agentapi-team-addon-test' AND version=17 AND owner_scope='team:fixture'
+ AND NOT EXISTS (SELECT 1 FROM agentapi_extension_records WHERE key='agentapi-team-addon-test')`).Scan(&count)
+	if err != nil || count != 1 {
+		t.Fatalf("migrated rows %d, err %v", count, err)
+	}
+}
+
+func TestLibSQLAllocationTablesFenceRecreation(t *testing.T) {
+	ctx := context.Background()
+	s, err := NewLibSQLStore(ctx, "file://"+filepath.Join(t.TempDir(), "allocations.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	for _, tc := range []struct{ table, key, label, value string }{
+		{"agentapi_session_allocations", "agentapi-session-allocation-pool-a", "session-runner-resource", "allocation"},
+		{"agentapi_session_allocation_requests", "agentapi-session-allocation-a", "session-allocation", "true"},
+		{"agentapi_provision_requests", "agentapi-provision-request-a", "provision-request", "true"},
+	} {
+		r := Record{Kind: KindSecret, Namespace: "ns", Key: tc.key, Labels: map[string]string{"agentapi.proxy/" + tc.label: tc.value}, Value: []byte(`{}`)}
+		if libSQLTableForRecord(r) != tc.table {
+			t.Fatalf("wrong table for %s", tc.key)
+		}
+		old, err := s.Create(ctx, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Delete(ctx, r.Kind, r.Namespace, r.Key, old.Version); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Create(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Delete(ctx, r.Kind, r.Namespace, r.Key, old.Version); !errors.Is(err, ErrConflict) {
+			t.Fatalf("stale delete %s: %v", tc.key, err)
+		}
+	}
+}

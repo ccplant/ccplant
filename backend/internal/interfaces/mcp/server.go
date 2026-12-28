@@ -4,26 +4,15 @@ import (
 	"log/slog"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	mcpusecases "github.com/takutakahashi/agentapi-proxy/internal/usecases/mcp"
-	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 )
 
-// MCPServer wraps the MCP server and use cases
+// MCPServer dispatches every tool through the authenticated API.
 type MCPServer struct {
-	server                   *mcp.Server
-	useCase                  *mcpusecases.MCPSessionToolsUseCase
-	authenticatedUserID      string
-	authenticatedTeams       []string // GitHub team slugs (e.g., ["org/team-a"])
-	authenticatedGithubToken string   // GitHub token from Authorization header
-	sessionID                string   // Session ID from X-Session-ID header
-	resourceRequester        resourceRequester
+	server            *mcp.Server
+	resourceRequester resourceRequester
 }
 
-// NewMCPServer creates a new MCP server instance
-func NewMCPServer(sessionManager repositories.SessionManager, sessionCreator mcpusecases.SessionCreator, shareRepo repositories.ShareRepository, authenticatedUserID string, authenticatedTeams []string, authenticatedGithubToken string, sessionID string, opts *mcp.ServerOptions) *MCPServer {
-	// Create session use case with actual dependencies
-	useCase := mcpusecases.NewMCPSessionToolsUseCase(sessionManager, sessionCreator, shareRepo)
-
+func NewMCPServer(requester resourceRequester, opts *mcp.ServerOptions) *MCPServer {
 	// Create MCP server
 	impl := &mcp.Implementation{
 		Name:    "agentapi-proxy-mcp",
@@ -32,14 +21,7 @@ func NewMCPServer(sessionManager repositories.SessionManager, sessionCreator mcp
 
 	server := mcp.NewServer(impl, opts)
 
-	return &MCPServer{
-		server:                   server,
-		useCase:                  useCase,
-		authenticatedUserID:      authenticatedUserID,
-		authenticatedTeams:       authenticatedTeams,
-		authenticatedGithubToken: authenticatedGithubToken,
-		sessionID:                sessionID,
-	}
+	return &MCPServer{server: server, resourceRequester: requester}
 }
 
 // RegisterTools registers all MCP tools

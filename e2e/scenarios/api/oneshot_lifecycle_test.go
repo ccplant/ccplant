@@ -4,7 +4,6 @@ package api_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"os"
@@ -66,17 +65,21 @@ func TestOneshotLifecycle(t *testing.T) {
 		}
 	})
 
+	// SM-27 requires the running session to survive its full TTL before
+	// completion can arm the deletion clock. A fast echo is not evidence.
+	waitForSessionStatus(t, c, tag, created.SessionID, 2*time.Minute, "running")
+	assertSessionPresentFor(t, c, tag, created.SessionID, time.Minute, "running")
 	waitForExpectedMessage(t, c, created.SessionID, expected, 4*time.Minute)
 	waitForSessionStatus(t, c, tag, created.SessionID, 2*time.Minute, "active")
-	assertSessionPresentFor(t, c, tag, created.SessionID, 30*time.Second)
+	assertSessionPresentFor(t, c, tag, created.SessionID, 30*time.Second, "active")
 	waitForAutomaticDeletion(t, c, tag, created.SessionID, 4*time.Minute)
 	cleaned = true
 }
 
-func assertSessionPresentFor(t *testing.T, c *apitest.Client, tag, sessionID string, duration time.Duration) {
+func assertSessionPresentFor(t *testing.T, c *apitest.Client, tag, sessionID string, duration time.Duration, want string) {
 	t.Helper()
 	deadline := time.Now().Add(duration)
-	for time.Now().Before(deadline) {
+	for {
 		var out struct {
 			Sessions []searchSession `json:"sessions"`
 		}
@@ -86,12 +89,17 @@ func assertSessionPresentFor(t *testing.T, c *apitest.Client, tag, sessionID str
 		if err != nil {
 			t.Fatal(err)
 		}
-		found := false
+		var status string
 		for _, session := range out.Sessions {
-			found = found || session.SessionID == sessionID
+			if session.SessionID == sessionID {
+				status = session.Status
+			}
 		}
-		if !found {
-			t.Fatalf("oneshot session %s was deleted less than %s after becoming active", sessionID, duration)
+		if status != want {
+			t.Fatalf("oneshot within %s: status %q, want %q", duration, status, want)
+		}
+		if !time.Now().Before(deadline) {
+			return
 		}
 		time.Sleep(5 * time.Second)
 	}
@@ -100,25 +108,18 @@ func assertSessionPresentFor(t *testing.T, c *apitest.Client, tag, sessionID str
 func waitForExpectedMessage(t *testing.T, c *apitest.Client, sessionID, expected string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
-	for {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		var wait json.RawMessage
-		_ = c.Do(ctx, http.MethodGet, "/sessions/"+url.PathEscape(sessionID)+"/messages/wait?timeout=10", nil, &wait,
-			http.StatusOK, http.StatusNotFound, http.StatusNotImplemented)
+	var lastErr error
+	for time.Now().Before(deadline) {
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		var messages apitest.OneshotHistory
+		lastErr = c.Do(ctx, http.MethodGet, "/"+url.PathEscape(sessionID)+"/messages", nil, &messages, http.StatusOK)
 		cancel()
-
-		ctx, cancel = context.WithTimeout(context.Background(), 20*time.Second)
-		var messages json.RawMessage
-		err := c.Do(ctx, http.MethodGet, "/"+url.PathEscape(sessionID)+"/messages", nil, &messages, http.StatusOK)
-		cancel()
-		if err == nil && strings.Contains(string(messages), expected) {
+		if lastErr == nil && messages.HasReply(expected) {
 			return
-		}
-		if time.Now().Add(2 * time.Second).After(deadline) {
-			t.Fatalf("session %s did not return the expected response", sessionID)
 		}
 		time.Sleep(2 * time.Second)
 	}
+	t.Fatalf("missing oneshot agent reply, last messages request error: %v", lastErr)
 }
 
 func waitForAutomaticDeletion(t *testing.T, c *apitest.Client, tag, sessionID string, timeout time.Duration) {

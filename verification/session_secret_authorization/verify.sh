@@ -16,7 +16,7 @@ cd "$repo_root/verification/session_secret_authorization"
 tlc=(mise exec java@temurin-21 -- java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -cleanup -deadlock SessionSecretAuthorization.tla)
 "${tlc[@]}" -config good.cfg
 
-for broken in broken-token.cfg broken-generation.cfg broken-scope.cfg broken-secret.cfg broken-capability.cfg; do
+for broken in broken-allocation.cfg broken-token.cfg broken-generation.cfg broken-scope.cfg broken-secret.cfg broken-capability.cfg; do
   output="$(mktemp)"
   if "${tlc[@]}" -config "$broken" >"$output" 2>&1; then
     rm -f "$output"
@@ -33,5 +33,5 @@ for broken in broken-token.cfg broken-generation.cfg broken-scope.cfg broken-sec
 done
 
 cd "$repo_root/backend"
-mise exec -- go test ./internal/interfaces/controllers ./internal/infrastructure/repositories ./internal/infrastructure/services ./pkg/provisioner ./cmd \
-  -run 'SessionSettingsSecret|SecretCapability|HandleSettingsSecret|GetSecret|NativeSession|ProjectsSelectedProfileSecrets' -count=1
+mise exec -- go test ./pkg/auth ./internal/infrastructure/sessionmanagerapi ./internal/interfaces/controllers ./internal/infrastructure/repositories ./internal/infrastructure/services ./pkg/provisioner ./cmd \
+  -run 'SessionSecret|SessionAllocationCannotBeClaimedTwice|ExternalSessionAllocationIsClaimedOnlyByManager|SessionPoolRunnerClaimLifecycle|SessionSettingsSecret|APITokenSessionSecret|SecretCapability|HandleSettingsSecret|GetSecret|NativeSession|ProjectsSelectedProfileSecrets' -count=1

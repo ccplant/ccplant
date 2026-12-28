@@ -3,7 +3,6 @@ package session
 import (
 	"context"
 	"fmt"
-	"log"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
@@ -84,14 +83,7 @@ func NewDeleteSessionUseCase(
 
 // Execute deletes a session by ID
 func (uc *DeleteSessionUseCase) Execute(sessionID string) error {
-	// Delete associated share link if exists (ignore errors as share may not exist)
-	if uc.shareRepo != nil {
-		if err := uc.shareRepo.Delete(sessionID); err != nil {
-			log.Printf("[SESSION] Warning: failed to delete share for session %s: %v", sessionID, err)
-		}
-	}
-
-	return uc.sessionManager.DeleteSession(sessionID)
+	return repositories.DeleteSessionAndShare(uc.sessionManager, uc.shareRepo, sessionID)
 }
 
 // ValidateTeamAccessUseCase validates team access for session operations

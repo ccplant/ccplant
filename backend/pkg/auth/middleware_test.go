@@ -55,6 +55,15 @@ func TestApplySessionTeamCapabilityRequiresValidSessionToken(t *testing.T) {
 			user.SetResolvedTeamIDs([]string{"ambient/team"})
 			authz := buildAuthorizationContext(user)
 			applySessionTeamCapability(ctx, &config.Config{KubernetesSession: config.KubernetesSessionConfig{ProvisionerToken: master}}, authz)
+			attachStoragePrincipal(ctx, authz)
+			requestCtx := ctx.Request().Context()
+			grant, ok := IssueTeamGrant(requestCtx, entities.PermissionTeamRead, "ambient/team")
+			team := entities.NewTeamConfig("ambient/team", nil, nil)
+			team.SetOwnerIDs([]string{"user-1"})
+			ambient := len(tt.wantTeams) > 0 && tt.wantTeams[0] == "ambient/team"
+			if !ok || grant.Allows(requestCtx, entities.PermissionTeamRead, team) != ambient {
+				t.Fatal("team owner escaped signed session scope")
+			}
 			if len(authz.TeamScope.Teams) != len(tt.wantTeams) {
 				t.Fatalf("teams = %v, want %v", authz.TeamScope.Teams, tt.wantTeams)
 			}

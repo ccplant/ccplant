@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/takutakahashi/agentapi-proxy/internal/core/configrender"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/slackidentity"
@@ -247,18 +248,14 @@ func (h *SlackBotEventHandler) memberIdentityAllowed(ctx context.Context, bot *e
 	if bot == nil {
 		return false
 	}
-	settings, err := h.settingsRepo.FindByName(ctx, bot.UserID())
+	settings, err := h.settingsRepo.FindByName(settingsaccess.Slack(ctx, bot.UserID()), bot.UserID())
 	if err != nil || settings.SlackIdentity() == nil {
 		return false
 	}
 	if isSlackHomeBotID(bot.ID()) && !settings.SlackHomeChannelEnabled() {
 		return false
 	}
-	identity := settings.SlackIdentity()
-	if identity.WorkspaceID != workspaceID || identity.MemberID != memberID {
-		return false
-	}
-	return identity.Assurance == "dm_verified" && identity.ConnectionID == "managed"
+	return slackidentity.ManagedMatches(ctx, h.settingsRepo, settings, workspaceID, memberID)
 }
 
 // SlackEventClient is the Slack boundary used after Socket Mode has decoded an event.
@@ -780,6 +777,10 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 	// The result is used directly to populate RepoInfo in the LaunchRequest;
 	// the tag is set only as informational metadata.
 	detectedRepo := parseRepository(event.Text)
+	// A message cannot select a repository for a persisted automation.
+	if bot != nil && bot.Revision() != "" {
+		detectedRepo = ""
+	}
 
 	// Determine the effective repository for this session.
 	// Priority: session_config.params.repo_full_name (static bot config) > message auto-detection.
@@ -807,6 +808,12 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 				tags[k] = v
 			}
 		}
+	}
+	if bot != nil && bot.Revision() != "" {
+		if !fixedReferences(SessionReferences(bot)) {
+			return fmt.Errorf("invalid SlackBot references")
+		}
+		tags["slackbot_revision"] = bot.Revision()
 	}
 	triggeredUserID := strings.TrimSpace(tags["username"])
 	tags["triggered_user_id"] = triggeredUserID
@@ -925,6 +932,12 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 		waitForTurn()
 		defer releaseTurn()
 		bgCtx := context.WithoutCancel(asyncCtx)
+		if bot != nil && bot.Revision() != "" {
+			current, err := h.repo.Get(bgCtx, bot.ID())
+			if err != nil || !current.ValidOwner() || current.ID() != bot.ID() || current.Revision() != bot.Revision() || current.Status() != entities.SlackBotStatusActive && !h.assumeActive {
+				return
+			}
+		}
 
 		if h.dryRun {
 			log.Printf("[SLACKBOT] [DRY-RUN] Would create session: id=%s, channel=%s, thread=%s, agentType=%s, scope=%s",

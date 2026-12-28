@@ -135,14 +135,14 @@ func sessionProfileSecretName(id string) string {
 
 // Create creates a new session profile
 func (r *KubernetesSessionProfileRepository) Create(ctx context.Context, profile *entities.SessionProfile, grant auth.ProfileCreateGrant) error {
-	if !grant.Matches(ctx, profile) {
+	if !grant.Matches(ctx, profile) || !auth.PostingChangeAllowed(ctx, profile, nil, "") {
 		return kvstore.ErrAccessDenied
 	}
 	return r.create(ctx, profile, nil)
 }
 
 func (r *KubernetesSessionProfileRepository) Copy(ctx context.Context, source, destination *entities.SessionProfile, grant auth.ProfileCopyGrant) error {
-	if !grant.Matches(ctx, source, destination) {
+	if !grant.Matches(ctx, source, destination) || destination.Config().SlackPosting() != nil {
 		return kvstore.ErrAccessDenied
 	}
 	target := auth.ProfileUpdateTarget(source)
@@ -942,6 +942,9 @@ func (r *KubernetesSessionProfileRepository) buildVersionedProfileSecret(ctx con
 	stored.Version = normalizeSessionProfileVersion(stored.Version)
 	if matches != nil && !matches(profileSecretTarget(existing, &stored)) {
 		return nil, portrepos.ErrSessionProfileGraphConflict
+	}
+	if !auth.PostingChangeAllowed(ctx, profile, stored.Config.SlackPosting, stored.Config.SettingsTeamID) {
+		return nil, kvstore.ErrAccessDenied
 	}
 	if expectedVersion != 0 && stored.Version != expectedVersion {
 		return nil, portrepos.ErrSessionProfileGraphConflict

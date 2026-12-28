@@ -36,6 +36,9 @@ func TestSessionPersistenceSuspendResume(t *testing.T) {
 			"message":    "Reply with exactly this token and nothing else: " + marker,
 		},
 	}
+	if pool := strings.TrimSpace(os.Getenv("E2E_PARAM_POOL")); pool != "" {
+		start["params"].(map[string]any)["pool"] = pool
+	}
 	if connectionID := strings.TrimSpace(os.Getenv("E2E_PARAM_CONNECTION_ID")); connectionID != "" {
 		start["params"].(map[string]any)["connection_id"] = connectionID
 	}
@@ -61,7 +64,15 @@ func TestSessionPersistenceSuspendResume(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	err := c.Do(ctx, http.MethodPost, sessionPath+"/resume", nil, nil, http.StatusOK, http.StatusAccepted)
+	// Resume waits synchronously for the checkpointed runtime. Honor this
+	// operation's context deadline instead of the generic 20s HTTP timeout.
+	resumeClient := *c
+	httpClient := *c.HTTP
+	httpClient.Timeout = 0
+	resumeClient.HTTP = &httpClient
+	started := time.Now()
+	err := resumeClient.Do(ctx, http.MethodPost, sessionPath+"/resume", nil, nil, http.StatusOK, http.StatusAccepted)
+	t.Logf("resume POST elapsed %s (context error: %v)", time.Since(started), ctx.Err())
 	cancel()
 	if err != nil {
 		t.Fatalf("resume session: %v", err)

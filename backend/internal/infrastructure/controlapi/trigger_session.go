@@ -19,7 +19,7 @@ func (m *SessionManager) WithSessionAPIURL(apiURL string) *SessionManager {
 }
 
 func (m *SessionManager) startTriggerSession(ctx context.Context, id string, req *entities.RunServerRequest, webhookPayload []byte) (entities.Session, error) {
-	start, token, err := m.triggerStartRequest(id, req, webhookPayload)
+	start, token, err := m.triggerStartRequest(id, req, webhookPayload, false)
 	if err != nil {
 		return nil, err
 	}
@@ -40,7 +40,7 @@ func (m *SessionManager) startTriggerSession(ctx context.Context, id string, req
 // DryRunTriggerSession sends the trigger-derived request through the public
 // /start API without creating or persisting a session.
 func (m *SessionManager) DryRunTriggerSession(ctx context.Context, id string, req *entities.RunServerRequest, webhookPayload []byte) (map[string]interface{}, error) {
-	start, token, err := m.triggerStartRequest(id, req, webhookPayload)
+	start, token, err := m.triggerStartRequest(id, req, webhookPayload, true)
 	if err != nil {
 		return nil, err
 	}
@@ -55,7 +55,7 @@ func (m *SessionManager) DryRunTriggerSession(ctx context.Context, id string, re
 	return response, nil
 }
 
-func (m *SessionManager) triggerStartRequest(id string, req *entities.RunServerRequest, webhookPayload []byte) (entities.StartRequest, string, error) {
+func (m *SessionManager) triggerStartRequest(id string, req *entities.RunServerRequest, webhookPayload []byte, dryRun bool) (entities.StartRequest, string, error) {
 	if m.executionTokenKey == "" {
 		return entities.StartRequest{}, "", fmt.Errorf("worker execution signing key is required")
 	}
@@ -70,13 +70,10 @@ func (m *SessionManager) triggerStartRequest(id string, req *entities.RunServerR
 	claims := executiontoken.ExecutionClaims{
 		SlackBotID: req.Tags["slackbot_id"], ExecutionID: executionID, SessionID: id,
 		ScheduleID: req.Tags["schedule_id"], WebhookID: req.Tags["webhook_id"],
-		UserID: req.UserID, TriggeredUserID: req.TriggeredUserID,
+		WebhookTriggerID: req.Tags["trigger_id"],
+		UserID:           req.UserID, TriggeredUserID: req.TriggeredUserID,
 		Scope: req.Scope, TeamID: req.TeamID, Teams: req.Teams,
 		ExpiresAt: expiresAt,
-	}
-	token, err := executiontoken.SignExecutionToken([]byte(m.executionTokenKey), claims)
-	if err != nil {
-		return entities.StartRequest{}, "", err
 	}
 	tags := make(map[string]string, len(req.Tags)+1)
 	for k, v := range req.Tags {
@@ -114,6 +111,20 @@ func (m *SessionManager) triggerStartRequest(id string, req *entities.RunServerR
 		WebhookPayload:    webhookPayload, ReuseMatchTags: req.ReuseMatchTags, ReuseMessage: req.ReuseMessage, ReuseSession: req.ReuseSession,
 		StopBeforeReuse: req.StopBeforeReuse,
 		LimitMatchTags:  req.LimitMatchTags, MaxSessions: req.MaxSessions,
+	}
+	if claims.SlackBotID != "" {
+		claims.SlackBotRevision = req.Tags["slackbot_revision"]
+		claims.SlackRequestHash = executiontoken.WebhookRequestDigest(start)
+		claims.SlackSimulation = req.SlackSimulation
+		claims.SlackDryRun = dryRun
+	}
+	if claims.WebhookID != "" {
+		claims.WebhookRevision = req.Tags["webhook_revision"]
+		claims.WebhookRequestHash = executiontoken.WebhookRequestDigest(start)
+	}
+	token, err := executiontoken.SignExecutionToken([]byte(m.executionTokenKey), claims)
+	if err != nil {
+		return entities.StartRequest{}, "", err
 	}
 	return start, token, nil
 }

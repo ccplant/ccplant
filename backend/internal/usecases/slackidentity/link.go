@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 )
 
@@ -22,7 +23,7 @@ var (
 )
 
 type challengeCAS interface {
-	CompareAndSetSlackChallenge(context.Context, string, string, *entities.SlackIdentityChallenge, *entities.SlackMemberIdentity) error
+	RejectSlackChallenge(context.Context, string, string) error
 }
 
 // NewCode creates a copy-friendly 80-bit code. The first eight characters are
@@ -54,10 +55,10 @@ func Digest(owner, workspaceID, salt, normalizedCode string) string {
 // supplies workspaceID/memberID; neither value is accepted from the browser.
 func Complete(ctx context.Context, repo repositories.SettingsRepository, workspaceID, memberID, code string) (string, error) {
 	normalized := NormalizeCode(code)
-	if len(normalized) != 16 || workspaceID == "" || memberID == "" {
+	if ctx.Err() != nil || len(normalized) != 16 || workspaceID == "" || memberID == "" {
 		return "", ErrInvalidCode
 	}
-	all, err := repo.List(ctx)
+	all, err := repo.List(settingsaccess.ChallengeIndex(ctx))
 	if err != nil {
 		return "", fmt.Errorf("list Slack link challenges: %w", err)
 	}
@@ -78,7 +79,7 @@ func Complete(ctx context.Context, repo repositories.SettingsRepository, workspa
 				next = nil
 			}
 			if cas, ok := repo.(challengeCAS); ok {
-				_ = cas.CompareAndSetSlackChallenge(ctx, settings.Name(), challenge.Hash, next, nil)
+				_ = cas.RejectSlackChallenge(ctx, settings.Name(), challenge.Hash)
 			} else {
 				settings.SetSlackChallenge(next)
 				_ = repo.Save(ctx, settings)
@@ -87,8 +88,11 @@ func Complete(ctx context.Context, repo repositories.SettingsRepository, workspa
 		}
 
 		identity := &entities.SlackMemberIdentity{ConnectionID: "managed", WorkspaceID: workspaceID, MemberID: memberID, Assurance: "dm_verified", VerifiedAt: time.Now().UTC()}
-		if bindings, ok := repo.(repositories.SlackIdentityBindingRepository); ok {
-			if err := bindings.ClaimVerifiedSlackIdentity(ctx, settings.Name(), challenge.Hash, identity); err != nil {
+		if bindings, ok := repo.(verifiedWriter); ok {
+			request := new(claimRequest)
+			ctx = context.WithValue(ctx, claimKey{}, request)
+			grant := VerifiedClaim{request: request, owner: settings.Name(), hash: challenge.Hash, identity: *identity}
+			if err := bindings.ClaimVerifiedSlackIdentity(ctx, settings.Name(), challenge.Hash, identity, grant); err != nil {
 				return "", fmt.Errorf("%w: %v", ErrConflict, err)
 			}
 			return settings.Name(), nil
@@ -99,11 +103,7 @@ func Complete(ctx context.Context, repo repositories.SettingsRepository, workspa
 				return "", ErrConflict
 			}
 		}
-		if cas, ok := repo.(challengeCAS); ok {
-			if err := cas.CompareAndSetSlackChallenge(ctx, settings.Name(), challenge.Hash, nil, identity); err != nil {
-				return "", ErrInvalidCode
-			}
-		} else {
+		{
 			settings.SetSlackIdentity(identity)
 			settings.SetSlackChallenge(nil)
 			if err := repo.Save(ctx, settings); err != nil {
@@ -113,4 +113,39 @@ func Complete(ctx context.Context, repo repositories.SettingsRepository, workspa
 		return settings.Name(), nil
 	}
 	return "", ErrInvalidCode
+}
+
+// VerifiedClaim can only be issued after checking the challenge against the
+// authenticated DM. The repository consumes it against the current challenge.
+type claimRequest byte
+type claimKey struct{}
+type VerifiedClaim struct {
+	request     *claimRequest
+	owner, hash string
+	identity    entities.SlackMemberIdentity
+}
+
+func (g VerifiedClaim) Matches(ctx context.Context, owner, hash string, i *entities.SlackMemberIdentity) bool {
+	return ctx.Err() == nil && g.request != nil && ctx.Value(claimKey{}) == g.request && owner == g.owner && hash == g.hash && i != nil && *i == g.identity
+}
+
+type verifiedWriter interface {
+	ClaimVerifiedSlackIdentity(context.Context, string, string, *entities.SlackMemberIdentity, VerifiedClaim) error
+}
+
+// ManagedMatches requires both projections in production. A stale Settings
+// record can never authorize a bot after its binding has been released.
+func ManagedMatches(ctx context.Context, repo repositories.SettingsRepository, s *entities.Settings, workspace, member string) bool {
+	if ctx.Err() != nil || s == nil || workspace == "" || member == "" {
+		return false
+	}
+	i := s.SlackIdentity()
+	if i == nil || i.Assurance != "dm_verified" || i.ConnectionID != "managed" || i.WorkspaceID != workspace || i.MemberID != member {
+		return false
+	}
+	if bindings, ok := repo.(repositories.SlackIdentityBindingRepository); ok {
+		owner, err := bindings.ResolveVerifiedSlackIdentity(ctx, i.ConnectionID, workspace, member)
+		return err == nil && owner == s.Name()
+	}
+	return true
 }

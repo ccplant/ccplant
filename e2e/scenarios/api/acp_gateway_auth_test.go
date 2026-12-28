@@ -45,6 +45,11 @@ func TestACPGatewayAuth(t *testing.T) {
 		t.Run(adapter.agentType, func(t *testing.T) {
 			c := client(t)
 			session := startGatewayAuthSession(t, c, pool, adapter.agentType)
+			if adapter.protocol == "" {
+				assertACPClientOffer(t, c, session, `{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}`)
+			} else {
+				assertACPClientOffer(t, c, session, `{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false,"auth":{"_meta":{"gateway":true}}}`)
+			}
 			marker := "gateway-" + apitest.UniqueName()
 			call := func(method, challenge, baseURL string, wantError bool) acpGatewayChallenge {
 				t.Helper()
@@ -180,11 +185,27 @@ func TestACPGatewayAuth(t *testing.T) {
 func startGatewayAuthSession(t *testing.T, c *apitest.Client, pool, agentType string) string {
 	t.Helper()
 	tag := "acp-gateway-" + apitest.UniqueName()
+	// Interactive launches default to elicitation only. Request the same narrow
+	// allowlist for every adapter so Pi exercises capability filtering too.
+	var profile struct {
+		ID string `json:"id"`
+	}
+	request(t, c, http.MethodPost, "/session-profiles", map[string]any{
+		"name": tag, "scope": "user", "is_default": false,
+		"config": map[string]any{
+			"acp_capabilities": map[string][]string{"interactive": {"auth.gateway"}},
+		},
+	}, &profile, http.StatusCreated)
+	if profile.ID == "" {
+		t.Fatal("missing gateway profile ID")
+	}
+	cleanupAuthorizationResource(t, c, "/session-profiles/"+url.PathEscape(profile.ID))
+
 	var created struct {
 		SessionID string `json:"session_id"`
 	}
 	request(t, c, http.MethodPost, "/start", map[string]any{
-		"scope": "user", "tags": map[string]string{"e2e_run": tag},
+		"scope": "user", "session_profile_id": profile.ID, "tags": map[string]string{"e2e_run": tag},
 		"params": map[string]any{
 			"pool": pool, "agent_type": agentType, "session_ttl": "20m",
 			"docker": map[string]any{"enabled": false},

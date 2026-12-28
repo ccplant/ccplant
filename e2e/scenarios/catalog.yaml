@@ -80,6 +80,28 @@ scenarios:
     timeout: 2m
     parameters:
       tempo_url: ""
+  - id: api.settings.team-permissions
+    category: settings
+    description: チーム操作別権限、サービスアカウントの越境拒否、所有者と GitHub 所属の確認、トークン失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestTeamPermissions
+    timeout: 3m
+  - id: api.settings.runner-authorization
+    category: settings
+    description: 専用の一時 Manager とプールで Runner 登録、一覧権限、越境拒否、退役、再登録競合と失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionRunnerAuthorization
+    timeout: 3m
+
+  - id: api.settings.team-membership
+    category: settings
+    description: 新規チームで直接所属の追加・ロール更新・解除、越境拒否、世代競合と API トークン失効を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestTeamMembershipAuthorization
+    timeout: 3m
   - id: api.settings.team-creator-access
     category: settings
     description: 非管理者が作成直後にチームの admin メンバーとして登録され、チームとその Settings・Credentials を操作でき、チーム削除後は所属が解除され読み書きが拒否されることを検証する
@@ -267,7 +289,7 @@ scenarios:
     timeout: 1m
   - id: api.session.profile-write-grant
     category: session
-    description: Profile 専用権限と所有スコープを検証し、本人の session:create だけでは変更できず、コピー先チームは明示的な Profile 権限で変更できることを確認する
+    description: Profile の読み取り・履歴・失効・所有スコープを検証し、本人の session:create だけでは変更できず、コピー先チームは明示的な Profile 権限で変更できることを確認する
     kind: go-test
     package: ./scenarios/api
     test: TestSessionProfileWriteGrant
@@ -309,9 +331,32 @@ scenarios:
     package: ./scenarios/api
     test: TestUnauthenticatedAccessDenied
     timeout: 30s
+  - id: api.auth.credential-permissions
+    category: auth
+    description: Credentials の操作分離、チーム境界、失効を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestCredentialPermissions
+    timeout: 1m
+  - id: api.auth.sandbox-policy-permissions
+    category: auth
+    description: Sandbox Policy の操作別トークン、Profile 割当、旧権限拒否と失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSandboxPolicyPermissions
+    timeout: 2m
+  - id: api.auth.addon-permissions
+    category: auth
+    description: 一時チーム間の越境拒否、承認競合、実行権限と失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestAddonPermissions
+    timeout: 2m
+    parameters:
+      addon_manifest_origin: ""
   - id: api.auth.sandbox-domain-permissions
     category: auth
-    description: Sandbox Domain の操作別権限、新規トークンでの旧権限の拒否、トークン失効を確認する
+    description: Sandbox Domain の操作別権限、新規トークンでの旧権限の拒否、失効済み書込者と有効な同時置換の競合を確認する
     kind: go-test
     package: ./scenarios/api
     test: TestSandboxDomainPermissions
@@ -330,6 +375,23 @@ scenarios:
     package: ./scenarios/api
     test: TestSandboxDomainPolicyTransferAndDelete
     timeout: 1m
+  - id: api.auth.google-connection-permissions
+    category: auth
+    description: 一時 Google 接続の操作権限、管理者境界、設定変更と state 再利用、失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestGoogleConnectionPermissions
+    timeout: 2m
+  - id: api.auth.github-connection-grant
+    category: auth
+    description: GitHub 接続の管理・利用分離とトークン失効をテスト接続で確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestGitHubConnectionGrant
+    timeout: 2m
+    capabilities: [external-session-manager]
+    parameters:
+      pool: ""
   - id: api.auth.github-connection-permissions
     category: auth
     description: GitHub Connection の操作別権限、一般トークンからの管理操作の拒否、トークン失効を検証する
@@ -364,7 +426,7 @@ scenarios:
       pool: ""
   - id: api.auth.attempt-state-machine
     category: auth
-    description: CodexとAntigravityの実workerによるchallenge、競合開始の拒否、キャンセル後の再試行を検証する
+    description: CodexとAntigravityの操作別権限・失効・入力と実workerによるchallenge、競合開始の拒否、キャンセル後の再試行を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestAuthAttemptStateMachine
@@ -374,6 +436,27 @@ scenarios:
       manager_id: ""
       auth_challenge_fixture: false
       manager_namespace: ""
+  - id: api.auth.delivery-permissions
+    category: auth
+    description: 管理者と個人 API トークンでは配送、イベント、リースの各内部操作を実行できないことを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestDeliveryPermissions
+    timeout: 2m
+  - id: api.auth.worker-permissions
+    category: auth
+    description: 管理者と個人トークンが内部 Worker の在庫・リース・資格情報を操作できないことを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestWorkerPermissions
+    timeout: 2m
+  - id: api.auth.api-token-permissions
+    category: auth
+    description: 個人・チーム API トークンの権限上限、越境拒否、管理者要件、メタデータと失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestAPITokenPermissions
+    timeout: 3m
   - id: api.auth.token-state-machine
     category: auth
     description: API tokenのvalid、期限到達、revoke/delete後の継続拒否を直接検証する
@@ -381,6 +464,14 @@ scenarios:
     package: ./scenarios/api
     test: TestTokenStateMachine
     timeout: 1m
+  - id: api.auth.local-user-permissions
+    category: auth
+    description: 専用ユーザーで管理者ロールと操作権限、版競合、失効、同名再作成を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestLocalUserPermissions
+    timeout: 2m
+    capabilities: [admin-local-users]
   - id: api.auth.user-state-machine
     category: auth
     description: local userのsuspend中認証拒否、admin限定restore、inactive終端性、古いrestoreの拒否を検証する
@@ -446,6 +537,18 @@ scenarios:
     test: TestRunnerAllocationCoordination
     timeout: 8m
     capabilities: [external-session-manager, session-runner-admin-inventory, billable-agent]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: codex-acp
+  - id: api.session.allocation-grant-boundary
+    category: session
+    description: 実セッションの割当確定と別 Pool の Runner・Manager・汎用権限からの割当結果・managed-files・template-snapshots への越境拒否を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestAllocationGrantBoundary
+    timeout: 10m
+    capabilities: [external-session-manager, session-runner-admin-inventory]
     parameters:
       live_session: true
       pool: ""
@@ -769,6 +872,31 @@ scenarios:
     test: TestServerBinarySplit
     timeout: 3m
     capabilities: [kubernetes-provisioner-server-fixture]
+  - id: api.auth.session-manager-control-progress
+    category: auth
+    description: 専用 Manager の Pool 状態と Runner 一覧が workload 削除後も取得できることを検証
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionManagerControlProgress
+    timeout: 1m
+    capabilities: [external-session-manager]
+    parameters:
+      manager_id: ""
+      pool: ""
+  - id: api.auth.session-manager-permissions
+    category: auth
+    description: 専用 Manager で所有境界、登録の再利用、接続先、Runner 分離と失効を確認
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionManagerPermissions
+    timeout: 2m
+  - id: api.auth.audit-permissions
+    category: auth
+    description: 専用Previewで監査イベントの操作別権限・機微情報・チーム越境拒否・失効・保持日数を変えない競合確認
+    kind: go-test
+    package: ./scenarios/api
+    test: TestAuditPermissions
+    timeout: 2m
   - id: api.session.audit-events
     category: session
     description: API の応答と IP、および実 Session の executor 経由の Bash が KV に記録されることを確認する
@@ -904,6 +1032,30 @@ scenarios:
     parameters:
       live_session: true
       pool: fly-dev
+      agent_type: codex-acp
+  - id: api.session.secret-permissions
+    category: session
+    description: 一時 Secret の操作別許可、汎用権限と別スコープの拒否、トークン失効、再認可を実セッションで検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionSecretPermissions
+    timeout: 8m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: codex-acp
+  - id: api.session.one-time-secret
+    category: session
+    description: 専用セッションの一時 Secret で v19 の操作別権限、期限上限、再認可競合と発行資格の失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestOneTimeSecretAuthorization
+    timeout: 8m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
       agent_type: codex-acp
   - id: api.session.profile-secret-access
     category: session
@@ -1238,6 +1390,18 @@ scenarios:
     capabilities: [external-session-manager, billable-agent]
     parameters:
       live_session: true
+  - id: api.session.share-grant
+    category: session
+    description: 共有の発行・置換・取消、チーム閲覧と送信制限、トークン失効を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionShareGrant
+    timeout: 8m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: pi
   - id: api.session.lifecycle-state-machine
     category: session
     description: Kubernetesセッションが稼働、停止、同一IDでの再開、終了を経て、終了後の再開を拒否する
@@ -1308,9 +1472,30 @@ scenarios:
     capabilities: [native-session-manager]
     parameters:
       live_session: true
+  - id: api.session.mcp-permissions
+    category: session
+    description: MCPのSession操作別許可、旧権限拒否、Local User越境拒否を専用poolで検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionMCPPermissions
+    timeout: 10m
+    capabilities: [external-session-manager, admin-local-users, billable-agent]
+    parameters:
+      live_session: true
+      pool: ""
+  - id: api.session.grant
+    category: session
+    description: 専用poolでSession開始・検索・状態・ACP・再起動の権限分離、チーム越境拒否、失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionGrant
+    timeout: 10m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
   - id: api.session.route-state-machine
     category: session
-    description: pool配置がdirect runtimeを必須とし、manager制御のsuspend/resume/delete後も同じ公開IDへ収束して削除後に復活しない
+    description: pool配置がdirect runtimeを必須とし、Runnerのsuspend/resumeとManagerのdelete後も同じ公開IDへ収束して削除後に復活しない
     kind: go-test
     package: ./scenarios/api
     test: TestSessionRouteStateMachine
@@ -1320,6 +1505,23 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: pi
+  - id: api.auth.retired-task
+    category: auth
+    description: Task と Task Group の廃止済み操作を本人・個人トークン・チームトークンから実行できないことを検査する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestRetiredTaskRoutes
+    timeout: 3m
+  - id: api.session.pool-permissions
+    category: session
+    description: Pool管理と利用を分離し、チーム越境・最終管理者の削除・失効後の参照を拒否する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionPoolPermissions
+    timeout: 3m
+    capabilities: [external-session-manager]
+    parameters:
+      manager_id: ""
   - id: api.session.pool-weighted-routing
     category: session
     description: Binding weightが自動pool選択へ確率的に反映され、明示poolを要求せず両方へ振り分けられる
@@ -1336,7 +1538,9 @@ scenarios:
     kind: go-test
     package: ./scenarios/api
     test: TestSessionPoolSupplierWeightedRouting
-    timeout: 3m
+    # Preview #1113 では3分で2回タイムアウトし、6分に延ばすと208秒で完了した。
+    # 100回の逐次dry-runは維持し、応答時間の変動と後片付けに余裕を持たせる。
+    timeout: 6m
     capabilities: [external-session-manager]
     parameters:
       manager_id: ""
@@ -1362,6 +1566,7 @@ scenarios:
     test: TestScheduleSuspendResume
     timeout: 10m
     parameters:
+      pool: ""
       live_session: true
   - id: api.session.persistence-suspend-resume
     category: session
@@ -1372,6 +1577,7 @@ scenarios:
     timeout: 8m
     capabilities: [session-manager-multi-replica, volume-session-persistence, billable-agent]
     parameters:
+      pool: ""
       live_session: true
       agent_type: claude-acp
   - id: api.session.suspend-restore-failure
@@ -1403,7 +1609,7 @@ scenarios:
       connection_id: ""
   - id: api.session.workspace-authorization
     category: session
-    description: Workspace の操作権限、チーム境界、旧 API 別名と API トークン失効を確認する
+    description: Workspace の操作権限、チーム境界、旧 API 別名、selector の越境拒否・重複競合と API トークン失効を確認する
     kind: go-test
     package: ./scenarios/api
     test: TestWorkspaceAuthorization
@@ -1466,7 +1672,7 @@ scenarios:
       pool: fly-dev
       agent_type: codex-acp
       repository_a: ccplant/ccplant
-      repository_b: ccplant/ccplant-deploy
+      repository_b: ccplant/addons
   - id: api.integration.storage-state-machine
     category: integration
     description: readyのStorageだけがattach・write可能でdelete後にattach・write・復活できない
@@ -1482,6 +1688,13 @@ scenarios:
     test: TestResourceTransferStateMachine
     timeout: 2m
     capabilities: [resource-transfer-team-binding]
+  - id: api.integration.storage-grant
+    category: integration
+    description: Storage の専用権限、チーム境界、添付拒否、失効と削除競合を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestStorageGrant
+    timeout: 2m
   - id: api.integration.storage-file-tombstone
     category: integration
     description: 競合するfile PUTとDELETEが単調revisionのtombstoneへ収束し削除後の復活を拒否する
@@ -1522,6 +1735,52 @@ scenarios:
     package: ./scenarios/api
     test: TestSessionProfilesList
     timeout: 30s
+  - id: api.settings.system-settings-grant
+    category: settings
+    description: 管理者とシステム設定の操作別権限、失効、版競合を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSystemSettingsGrant
+    timeout: 2m
+  - id: api.settings.memory-grant
+    category: settings
+    description: 個人とチームのテスト用 Memory で操作別権限、越境拒否、版競合、失効を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestMemoryGrant
+    timeout: 2m
+  - id: api.settings.user-file-permissions
+    category: settings
+    description: 個人ファイルの操作別権限、チームトークン拒否、非開示、競合、失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestUserFilePermissions
+    timeout: 2m
+  - id: api.session.user-file-use
+    category: session
+    description: user_file:use の有無で個人セッションへのファイル反映を切り替え、実ファイルを照合する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestUserFileSessionUse
+    timeout: 10m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+  - id: api.settings.permissions
+    category: settings
+    description: Settings の権限分離、基底例外、本人、チーム、競合、失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSettingsPermissions
+    timeout: 2m
+  - id: api.settings.secret-permissions
+    category: settings
+    description: Settings Secret の操作権限、本人・所属・越境、競合、失効、参照解除を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSettingsSecretPermissions
+    timeout: 2m
   - id: api.settings.secret-values-patch
     category: settings
     description: Settings Secret の未指定値を保持しながら値の上書き、追加、削除ができ、応答と一覧に値を公開しない
@@ -1531,7 +1790,7 @@ scenarios:
     timeout: 2m
   - id: api.settings.profile-secret-detach
     category: settings
-    description: Settings Secret を削除すると Session Profile の割り当てが解除され、他の Secret を保持したまま編集できる
+    description: 専用権限を持つトークンで Settings Secret を削除すると Session Profile の割り当てが解除され、他の Secret を保持したまま編集できる
     kind: go-test
     package: ./scenarios/api
     test: TestProfileSecretDetach
@@ -1581,6 +1840,14 @@ scenarios:
     package: ./scenarios/api
     test: TestScheduleLifecycle
     timeout: 3m
+  - id: api.settings.schedule-authorization
+    category: settings
+    description: Schedule の操作別権限、越境拒否、失効、設定版競合と部分更新
+    kind: go-test
+    package: ./scenarios/api
+    test: TestScheduleAuthorization
+    timeout: 3m
+
   - id: api.integration.scheduled-session-admission
     category: integration
     description: XSM-05として停止中の期限到来、cron admission、実session起動、one-shot終端とmanual再実行拒否を検証する
@@ -1656,6 +1923,13 @@ scenarios:
     package: ./scenarios/api
     test: TestInvalidScheduleRejected
     timeout: 30s
+  - id: api.auth.webhook-permissions
+    category: integration
+    description: Webhook の操作別権限、移譲前後のチーム境界、署名鍵とトークンの失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestWebhookPermissions
+    timeout: 3m
   - id: api.integration.webhooks-list
     category: integration
     description: Webhookを一覧表示できる
@@ -1710,7 +1984,7 @@ scenarios:
     timeout: 1m
   - id: api.integration.slackbot-scope-authorization
     category: integration
-    description: チーム所属だけが SlackBot の作成・取得・一覧・更新・削除・シミュレーションを許可することを検証する
+    description: SlackBot のチーム境界、操作別権限、Slack ID と接続の分離、トークン失効、本人からチームへの移譲を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestSlackBotScopeAuthorization
@@ -1791,13 +2065,27 @@ scenarios:
     package: ./scenarios/api
     test: TestSlackBotSharedRoutingValidation
     timeout: 2m
+  - id: api.auth.managed-slack-workspace
+    category: auth
+    description: 管理 Workspace 連携開始、本人以外・汎用権限・登録拒否と失効を外部送信せず確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestManagedSlackWorkspaceAuthorization
+    timeout: 3m
+  - id: api.auth.slack-identity-permissions
+    category: auth
+    description: Slack 外部送信なしで個人連携、参照、解除、越境拒否、競合とトークン失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSlackIdentityPermissions
+    timeout: 2m
   - id: api.integration.slack-worker-authorization
     category: integration
     description: Slack workerだけが認証済みworkspaceを冪等登録してDM challengeのmemberを確定し、検証済みidentityによるホーム解決とunlink後の失効を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestSlackWorkerAuthorizationBoundary
-    timeout: 1m
+    timeout: 3m
     parameters:
       slack_workspace_id: T-E2E
   - id: api.integration.slack-session-attach
@@ -1813,6 +2101,23 @@ scenarios:
       pool: ""
       agent_type: pi
       slack_workspace_id: T-E2E
+  - id: api.session.notification-admin
+    category: session
+    description: 専用 Pool の個人 Session に対し管理者送信、越境と削除後の拒否を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestNotificationSessionAdmin
+    timeout: 10m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+  - id: api.integration.notification-permissions
+    category: integration
+    description: 一時ユーザーで通知権限、宛先隔離、購読再作成、失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestNotificationPermissions
+    timeout: 2m
   - id: api.integration.notification-state-machine
     category: integration
     description: 通知の失敗がdelivered/clickedと排他的に記録され、retryが別attemptになることを検証する

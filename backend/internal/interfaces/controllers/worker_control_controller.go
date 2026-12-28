@@ -3,10 +3,10 @@ package controllers
 import (
 	"bytes"
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -18,6 +18,8 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/sessionttl"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/slackbot"
+	"github.com/takutakahashi/agentapi-proxy/internal/serviceauth"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/slackidentity"
@@ -36,11 +38,13 @@ type WorkerControlController struct {
 	executionTokenKey string
 	teams             workerTeamEnsurer
 	routes            repositories.SessionRouteRepository
+	leaseNamespace    string
 	leases            schedule.LeaseClient
 	scheduleManager   schedule.Manager
 	sessionDeleter    func(echo.Context) error
-	allocationCleaner func(context.Context, string) error
+	allocationCleaner func(context.Context, string, *repositories.SessionRoute) error
 	slackBots         repositories.SlackBotRepository
+	slackConnection   slackbot.Connection
 	slackTokens       workerSlackTokenResolver
 	settings          repositories.SettingsRepository
 	profiles          repositories.SessionProfileRepository
@@ -61,6 +65,7 @@ func (wc *WorkerControlController) WithESMControlTunnel(tunnel ESMControlTunnel)
 }
 
 type managedSlackWorkspaceRegistrar interface {
+	ManagedSlackWorkspaceID(context.Context) (string, error)
 	RegisterManagedSlackWorkspace(context.Context, string) error
 }
 
@@ -98,16 +103,13 @@ func (wc *WorkerControlController) WithSlackWorkerToken(token string) *WorkerCon
 }
 
 func (wc *WorkerControlController) AuthenticateSlack(next echo.HandlerFunc) echo.HandlerFunc {
-	return func(c echo.Context) error {
-		if !constantTimeBearer(c, wc.slackToken) {
-			return c.NoContent(http.StatusUnauthorized)
-		}
-		c.Response().Header().Set("Cache-Control", "no-store")
-		return next(c)
-	}
+	return wc.credentials().Slack(next)
 }
 
 func (wc *WorkerControlController) RegisterManagedSlackWorkspace(c echo.Context) error {
+	if p, ok := serviceauth.FromContext(c.Request().Context()); !ok || p.Kind() != serviceauth.SlackWorker {
+		return echo.ErrForbidden
+	}
 	if wc.managedSlack == nil {
 		return c.NoContent(http.StatusServiceUnavailable)
 	}
@@ -116,6 +118,9 @@ func (wc *WorkerControlController) RegisterManagedSlackWorkspace(c echo.Context)
 	}
 	if err := c.Bind(&req); err != nil || !slackIdentifierPattern.MatchString(strings.TrimSpace(req.WorkspaceID)) {
 		return echo.NewHTTPError(http.StatusBadRequest, "valid workspace_id is required")
+	}
+	if _, ok := auth.AuthorizeManagedWorkspace[auth.ManagedWorkspaceRegister](c.Request().Context(), auth.ManagedWorkspaceTarget{Workspace: strings.TrimSpace(req.WorkspaceID)}); !ok {
+		return echo.ErrForbidden
 	}
 	if err := wc.managedSlack.RegisterManagedSlackWorkspace(c.Request().Context(), strings.TrimSpace(req.WorkspaceID)); err != nil {
 		if errors.Is(err, notification.ErrManagedSlackWorkspaceConflict) {
@@ -126,15 +131,15 @@ func (wc *WorkerControlController) RegisterManagedSlackWorkspace(c echo.Context)
 	return c.NoContent(http.StatusNoContent)
 }
 
-func constantTimeBearer(c echo.Context, expected string) bool {
-	if expected == "" {
-		return false
-	}
-	provided, ok := strings.CutPrefix(c.Request().Header.Get(echo.HeaderAuthorization), "Bearer ")
-	return ok && len(provided) == len(expected) && subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) == 1
+func (wc *WorkerControlController) credentials() serviceauth.Workers {
+	return serviceauth.NewWorkers(wc.token, wc.slackToken)
 }
 
 func (wc *WorkerControlController) ListSlackBots(c echo.Context) error {
+	p, authenticated := serviceauth.FromContext(c.Request().Context())
+	if !authenticated || (p.Kind() != serviceauth.Worker && p.Kind() != serviceauth.SlackWorker) {
+		return c.NoContent(http.StatusForbidden)
+	}
 	repo, ok := wc.slackBots.(repositories.SlackBotInternalRepository)
 	if !ok {
 		return c.NoContent(http.StatusServiceUnavailable)
@@ -145,41 +150,27 @@ func (wc *WorkerControlController) ListSlackBots(c echo.Context) error {
 	}
 	result := make([]*slackbot.SlackBotResponse, 0, len(bots))
 	for _, bot := range bots {
-		result = append(result, slackbot.ToResponse(bot))
+		if !bot.ValidOwner() || !p.Matches(c.Request().Context()) {
+			return c.NoContent(http.StatusForbidden)
+		}
+		response := slackbot.ToResponse(bot)
+		if p.Kind() == serviceauth.SlackWorker && bot.Scope() == entities.ScopeUser && len(bot.Teams()) > 0 {
+			manager, _ := wc.scheduleManager.(*schedule.KubernetesManager)
+			teams, ok := manager.SlackBotTeams(c.Request().Context(), bot)
+			if !ok {
+				continue
+			}
+			response.Teams = teams
+		}
+		if p.Kind() != serviceauth.SlackWorker {
+			response.AllowedUserIDs = nil
+			response.Secret = nil
+			response.BotTokenSecretName = ""
+			response.BotTokenSecretKey = ""
+		}
+		result = append(result, response)
 	}
 	return c.JSON(http.StatusOK, result)
-}
-
-func (wc *WorkerControlController) GetSlackBotCredentials(c echo.Context) error {
-	if wc.slackBots == nil || wc.slackTokens == nil {
-		return c.NoContent(http.StatusServiceUnavailable)
-	}
-	bot, err := wc.slackBots.Get(c.Request().Context(), c.Param("id"))
-	if err != nil {
-		return c.NoContent(http.StatusNotFound)
-	}
-	var appToken, botToken string
-	if bot.SettingsSecretID() != "" {
-		owner := bot.UserID()
-		if bot.Scope() == entities.ScopeTeam {
-			owner = bot.TeamID()
-		}
-		appToken, err = wc.slackTokens.GetSettingsSecretValue(c.Request().Context(), owner, bot.SettingsSecretID(), bot.SettingsAppTokenKey())
-		if err == nil {
-			botToken, err = wc.slackTokens.GetSettingsSecretValue(c.Request().Context(), owner, bot.SettingsSecretID(), bot.SettingsBotTokenKey())
-		}
-	} else if bot.BotTokenSecretName() != "" {
-		appToken, err = wc.slackTokens.GetBotToken(c.Request().Context(), bot.BotTokenSecretName(), bot.AppTokenSecretKey())
-		if err == nil {
-			botToken, err = wc.slackTokens.GetBotToken(c.Request().Context(), bot.BotTokenSecretName(), bot.BotTokenSecretKey())
-		}
-	} else {
-		return c.NoContent(http.StatusNoContent)
-	}
-	if err != nil {
-		return c.JSON(http.StatusBadGateway, map[string]string{"error": "failed to resolve slackbot credentials"})
-	}
-	return c.JSON(http.StatusOK, map[string]string{"app_token": appToken, "bot_token": botToken})
 }
 
 func (wc *WorkerControlController) WithScheduleManager(manager schedule.Manager) *WorkerControlController {
@@ -192,7 +183,7 @@ func (wc *WorkerControlController) WithSessionDeleter(deleter func(echo.Context)
 	return wc
 }
 
-func (wc *WorkerControlController) WithSessionPoolAllocationCleaner(cleaner func(context.Context, string) error) *WorkerControlController {
+func (wc *WorkerControlController) WithSessionPoolAllocationCleaner(cleaner func(context.Context, string, *repositories.SessionRoute) error) *WorkerControlController {
 	wc.allocationCleaner = cleaner
 	return wc
 }
@@ -205,26 +196,22 @@ func (wc *WorkerControlController) WithSessionTTLDeletionRepository(repo session
 // Authenticate rejects requests before they reach any worker-control handler.
 // Handler-level checks are intentionally retained as defense in depth.
 func (wc *WorkerControlController) Authenticate(next echo.HandlerFunc) echo.HandlerFunc {
-	return func(c echo.Context) error {
-		if !wc.authorized(c) {
-			return c.NoContent(http.StatusUnauthorized)
-		}
-		c.Response().Header().Set("Cache-Control", "no-store")
-		return next(c)
+	if wc.manager == nil {
+		return func(c echo.Context) error { return c.NoContent(http.StatusUnauthorized) }
 	}
+	return wc.credentials().Control(next)
 }
 
 type scheduleJob struct {
-	LeaseExpiresUnix int64                 `json:"lease_expires_unix"`
-	ScheduleID       string                `json:"schedule_id"`
-	ExecutionID      string                `json:"execution_id"`
-	SessionID        string                `json:"session_id"`
-	ExecutionToken   string                `json:"execution_token"`
-	StartRequest     entities.StartRequest `json:"start_request"`
+	LeaseExpiresUnix int64  `json:"lease_expires_unix"`
+	ScheduleID       string `json:"schedule_id"`
+	ExecutionID      string `json:"execution_id"`
+	SessionID        string `json:"session_id"`
+	ExecutionToken   string `json:"execution_token"`
 }
 
 func (wc *WorkerControlController) ClaimDueSchedules(c echo.Context) error {
-	if !wc.authorized(c) {
+	if !wc.authorized(c) || !workerPermit[claimSchedules](c).matches(c) || c.Param("id") != "" {
 		return c.NoContent(http.StatusUnauthorized)
 	}
 	if wc.executionTokenKey == "" {
@@ -233,29 +220,34 @@ func (wc *WorkerControlController) ClaimDueSchedules(c echo.Context) error {
 	if wc.scheduleManager == nil {
 		return c.NoContent(http.StatusServiceUnavailable)
 	}
-	items, err := wc.scheduleManager.ClaimDueSchedules(c.Request().Context(), time.Now(), schedule.ExecutionLeaseDuration)
+	items, err := wc.claimScheduledJobs(c, workerPermit[claimSchedules](c))
 	if err != nil {
 		return c.JSON(http.StatusBadGateway, map[string]string{"error": err.Error()})
 	}
 	jobs := make([]scheduleJob, 0, len(items))
 	for _, item := range items {
-		claims := executiontoken.ExecutionClaims{ScheduleID: item.ID, ExecutionID: item.PendingExecution.ExecutionID, SessionID: item.PendingExecution.SessionID, UserID: item.UserID, Scope: item.GetScope(), TeamID: item.TeamID, Teams: sessionuc.ResolveTeams(item.GetScope(), item.TeamID, item.UserTeams), ExpiresAt: item.PendingExecution.ExpiresAt.Unix()}
+		resolver, ok := wc.scheduleManager.(interface {
+			ExecutionTeams(context.Context, *schedule.Schedule) ([]string, error)
+		})
+		if !ok {
+			return echo.ErrServiceUnavailable
+		}
+		teams, err := resolver.ExecutionTeams(c.Request().Context(), item)
+		if err != nil {
+			continue
+		}
+		claims := executiontoken.ExecutionClaims{ScheduleID: item.ID, ExecutionID: item.PendingExecution.ExecutionID, SessionID: item.PendingExecution.SessionID, UserID: item.UserID, Scope: item.GetScope(), TeamID: item.TeamID, Teams: teams, ExpiresAt: item.PendingExecution.ExpiresAt.Unix()}
 		token, err := executiontoken.SignExecutionToken([]byte(wc.executionTokenKey), claims)
 		if err != nil {
 			return err
 		}
-		tags := item.SessionConfig.SessionTags(item.ID, item.Name, item.PendingExecution.ClaimedAt)
-		startRequest := entities.StartRequest{Environment: item.SessionConfig.Environment, Tags: tags, Params: item.SessionConfig.Params, Scope: item.GetScope(), TeamID: item.TeamID, SessionProfileID: item.SessionConfig.SessionProfileID}
-		startRequest.ReuseMatchTags = tags
-		startRequest.ReuseMessage = item.SessionConfig.EffectiveReuseMessage()
-		startRequest.ReuseSession = item.SessionConfig.ReuseSession
-		jobs = append(jobs, scheduleJob{LeaseExpiresUnix: claims.ExpiresAt, ScheduleID: item.ID, ExecutionID: claims.ExecutionID, SessionID: claims.SessionID, ExecutionToken: token, StartRequest: startRequest})
+		jobs = append(jobs, scheduleJob{LeaseExpiresUnix: claims.ExpiresAt, ScheduleID: item.ID, ExecutionID: claims.ExecutionID, SessionID: claims.SessionID, ExecutionToken: token})
 	}
 	return c.JSON(http.StatusOK, map[string]any{"jobs": jobs})
 }
 
 func (wc *WorkerControlController) FinalizeSchedule(c echo.Context) error {
-	if !wc.authorized(c) {
+	if !wc.authorized(c) || !workerPermit[finalizeSchedule](c).matches(c) {
 		return c.NoContent(http.StatusUnauthorized)
 	}
 	if wc.scheduleManager == nil {
@@ -282,8 +274,22 @@ func (wc *WorkerControlController) FinalizeSchedule(c echo.Context) error {
 	if req.Retryable && (req.Status != "failed" || req.SessionID == "") {
 		return echo.NewHTTPError(http.StatusBadRequest, "retryable execution requires a failed status and session_id")
 	}
+	permit := workerPermit[finalizeSchedule](c)
+	permit.execution, permit.session, permit.expires = req.ExecutionID, req.SessionID, req.LeaseExpiresUnix
+	if req.SessionReused {
+		item, err := wc.scheduleManager.Get(c.Request().Context(), c.Param("id"))
+		if err != nil || item == nil || item.PendingExecution == nil || item.PendingExecution.ExecutionID != req.ExecutionID {
+			return echo.ErrConflict
+		}
+		if item.PendingExecution.SessionID != req.SessionID {
+			session := wc.manager.GetSession(req.SessionID)
+			if !item.SessionConfig.ReuseSession || session == nil || session.Tags()["schedule_id"] != item.ID || session.Scope() != item.GetScope() || session.TeamID() != item.TeamID || (item.GetScope() == entities.ScopeUser && session.UserID() != item.UserID) {
+				return echo.ErrConflict
+			}
+		}
+	}
 	record := schedule.ExecutionRecord{ExecutionID: req.ExecutionID, SessionID: req.SessionID, Status: req.Status, Error: req.Error, ExecutedAt: time.Now(), SessionReused: req.SessionReused, Retryable: req.Retryable}
-	if err := wc.scheduleManager.FinalizeClaim(c.Request().Context(), c.Param("id"), req.ExecutionID, req.LeaseExpiresUnix, record); err != nil {
+	if err := wc.finalizeScheduledJob(c, permit, record); err != nil {
 		return c.JSON(http.StatusConflict, map[string]string{"error": err.Error()})
 	}
 	return c.NoContent(http.StatusNoContent)
@@ -343,7 +349,7 @@ func workerSessionInfoFrom(session entities.Session) workerSessionInfo {
 }
 
 func NewWorkerControlController(manager repositories.SessionManager, token string, executionTokenKey string, teams workerTeamEnsurer, routes repositories.SessionRouteRepository) *WorkerControlController {
-	controller := &WorkerControlController{manager: manager, token: token, executionTokenKey: executionTokenKey}
+	controller := &WorkerControlController{leaseNamespace: "default", manager: manager, token: token, executionTokenKey: executionTokenKey}
 	controller.teams = teams
 	controller.routes = routes
 	return controller
@@ -360,72 +366,23 @@ type workerLeaseRequest struct {
 	DurationMS int64  `json:"duration_ms"`
 }
 
-func (wc *WorkerControlController) Lease(c echo.Context) error {
-	if !wc.authorized(c) {
-		return c.NoContent(http.StatusUnauthorized)
-	}
-	return wc.lease(c)
-}
-
-func (wc *WorkerControlController) SlackLease(c echo.Context) error { return wc.lease(c) }
-
-func (wc *WorkerControlController) lease(c echo.Context) error {
-	if wc.leases == nil {
-		return c.NoContent(http.StatusServiceUnavailable)
-	}
-	var req workerLeaseRequest
-	if err := c.Bind(&req); err != nil || req.Identity == "" {
-		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid lease request"})
-	}
-	if req.DurationMS <= 0 && req.Action != "release" {
-		return c.JSON(http.StatusBadRequest, map[string]string{"error": "duration_ms must be positive"})
-	}
-	key := c.Param("leaseName")
-	duration := time.Duration(req.DurationMS) * time.Millisecond
-	var acquired bool
-	var err error
-	switch req.Action {
-	case "acquire":
-		acquired, err = wc.leases.Acquire(c.Request().Context(), key, req.Identity, duration)
-	case "renew":
-		acquired, err = wc.leases.Renew(c.Request().Context(), key, req.Identity, duration)
-	case "release":
-		acquired, err = wc.leases.Release(c.Request().Context(), key, req.Identity)
-	default:
-		return c.JSON(http.StatusBadRequest, map[string]string{"error": "unsupported lease action"})
-	}
-	if err != nil {
-		return c.JSON(http.StatusBadGateway, map[string]string{"error": err.Error()})
-	}
-	return c.JSON(http.StatusOK, map[string]bool{"acquired": acquired})
-}
-
-func (wc *WorkerControlController) runtimeID(ctx context.Context, publicID string) string {
-	if wc.routes == nil {
-		return publicID
-	}
-	route, err := wc.routes.Get(ctx, publicID)
-	if err == nil && route != nil && route.ManagerID == "" && route.RemoteSessionID != "" {
+func localRuntimeID(publicID string, route *repositories.SessionRoute) string {
+	if route != nil && route.ManagerID == "" && route.RemoteSessionID != "" {
 		return route.RemoteSessionID
 	}
 	return publicID
 }
 
 func (wc *WorkerControlController) authorized(c echo.Context) bool {
-	if wc == nil || wc.manager == nil || wc.token == "" {
-		return false
-	}
-	return constantTimeBearer(c, wc.token)
+	return wc != nil && wc.manager != nil && wc.credentials().AcceptsControl(c.Request())
 }
 
 func (wc *WorkerControlController) slackBotForRequest(ctx context.Context, botID, workspaceID, memberID string) (*entities.SlackBot, error) {
-	if strings.HasPrefix(botID, slackHomeBotIDPrefix) {
-		return resolveSlackHomeBotForRequest(ctx, wc.settings, botID, workspaceID, memberID)
+	principal, ok := serviceauth.FromContext(ctx)
+	if !ok {
+		return nil, fmt.Errorf("slack worker required")
 	}
-	if wc.slackBots == nil || botID == "" || botID == "default" {
-		return nil, fmt.Errorf("registered slackbot_id is required")
-	}
-	return wc.slackBots.Get(ctx, botID)
+	return wc.lookupSlackBot(ctx, slackBotLookup{principal, wc, botID, workspaceID, memberID})
 }
 
 const slackHomeBotIDPrefix = "slack-home:"
@@ -460,13 +417,13 @@ func resolveSlackHomeSettingsForWorker(ctx context.Context, repo repositories.Se
 		owner = resolved
 	}
 	if owner != "" {
-		settings, err := repo.FindByName(ctx, owner)
+		settings, err := repo.FindByName(settingsaccess.Slack(ctx, owner), owner)
 		if err != nil || !validSlackHomeSettingsForWorker(settings, workspaceID, memberID) {
 			return nil, fmt.Errorf("Slack home channel is disabled")
 		}
 		return settings, nil
 	}
-	all, err := repo.List(ctx)
+	all, err := repo.List(settingsaccess.HomeIndex(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -494,24 +451,39 @@ func validSlackHomeSettingsForWorker(settings *entities.Settings, workspaceID, m
 }
 
 func (wc *WorkerControlController) slackIdentityAllowed(ctx context.Context, bot *entities.SlackBot, workspaceID, memberID string) bool {
+	if bot == nil {
+		return false
+	}
+	if bot.SettingsSecretID() == "" && bot.BotTokenSecretName() == "" && bot.BotToken() == "" {
+		if !workspaceAllowed[auth.ManagedWorkspaceDispatch](ctx, wc, auth.ManagedWorkspaceTarget{Workspace: workspaceID, Member: memberID, Bot: bot.ID()}) {
+			return false
+		}
+	}
 	return slackIdentityAllowed(ctx, wc.settings, bot, workspaceID, memberID)
 }
 
 // SlackCompleteIdentity accepts identity evidence only from the restricted
 // Slack worker credential. member_id is taken from Slack's authenticated event.
 func (wc *WorkerControlController) SlackCompleteIdentity(c echo.Context) error {
+	if p, ok := serviceauth.FromContext(c.Request().Context()); !ok || p.Kind() != serviceauth.SlackWorker {
+		return echo.ErrForbidden
+	}
 	if wc.settings == nil {
 		return c.NoContent(http.StatusServiceUnavailable)
 	}
 	var req struct {
-		WorkspaceID string `json:"workspace_id"`
-		MemberID    string `json:"member_id"`
-		ChannelType string `json:"channel_type"`
-		EventID     string `json:"event_id"`
-		Code        string `json:"code"`
+		ConnectionID string `json:"connection_id"`
+		WorkspaceID  string `json:"workspace_id"`
+		MemberID     string `json:"member_id"`
+		ChannelType  string `json:"channel_type"`
+		EventID      string `json:"event_id"`
+		Code         string `json:"code"`
 	}
-	if c.Bind(&req) != nil || req.ChannelType != "im" || req.WorkspaceID == "" || req.MemberID == "" || req.EventID == "" || req.Code == "" {
+	if c.Bind(&req) != nil || req.ChannelType != "im" || (req.ConnectionID != "" && req.ConnectionID != "managed") || !slackIdentifierPattern.MatchString(req.WorkspaceID) || !slackIdentifierPattern.MatchString(req.MemberID) || req.EventID == "" || req.Code == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "authenticated Slack DM evidence is required")
+	}
+	if !workspaceAllowed[auth.ManagedWorkspaceComplete](c.Request().Context(), wc, auth.ManagedWorkspaceTarget{Workspace: req.WorkspaceID, Member: req.MemberID, Event: req.EventID}) {
+		return echo.ErrConflict
 	}
 	if _, err := slackidentity.Complete(c.Request().Context(), wc.settings, req.WorkspaceID, req.MemberID, req.Code); err != nil {
 		// Never expose whether the code, CCPlant owner, or Slack identity caused
@@ -522,9 +494,19 @@ func (wc *WorkerControlController) SlackCompleteIdentity(c echo.Context) error {
 }
 
 func (wc *WorkerControlController) SlackResolveHome(c echo.Context) error {
+	if p, ok := serviceauth.FromContext(c.Request().Context()); !ok || p.Kind() != serviceauth.SlackWorker {
+		return echo.ErrForbidden
+	}
+	target := auth.ManagedWorkspaceTarget{Workspace: c.QueryParam("workspace_id"), Member: c.QueryParam("member_id")}
+	if !workspaceAllowed[auth.ManagedWorkspaceHome](c.Request().Context(), wc, target) {
+		return echo.ErrForbidden
+	}
 	settings, err := resolveSlackHomeSettingsForWorker(c.Request().Context(), wc.settings, c.QueryParam("workspace_id"), c.QueryParam("member_id"))
 	if err != nil {
 		return echo.NewHTTPError(http.StatusForbidden, "Slack home identity is not authorized")
+	}
+	if !workspaceAllowed[auth.ManagedWorkspaceHome](c.Request().Context(), wc, target) {
+		return echo.ErrForbidden
 	}
 	return c.JSON(http.StatusOK, map[string]string{"owner": settings.Name()})
 }
@@ -539,15 +521,11 @@ func slackIdentityAllowed(ctx context.Context, settingsRepo repositories.Setting
 	if settingsRepo == nil {
 		return false
 	}
-	settings, err := settingsRepo.FindByName(ctx, bot.UserID())
+	settings, err := settingsRepo.FindByName(settingsaccess.Slack(ctx, bot.UserID()), bot.UserID())
 	if err != nil || settings.SlackIdentity() == nil {
 		return false
 	}
-	identity := settings.SlackIdentity()
-	if identity.WorkspaceID != workspaceID || identity.MemberID != memberID {
-		return false
-	}
-	return identity.Assurance == "dm_verified" && identity.ConnectionID == "managed"
+	return slackidentity.ManagedMatches(ctx, settingsRepo, settings, workspaceID, memberID)
 }
 
 func (wc *WorkerControlController) slackSession(ctx context.Context, id string) (entities.Session, error) {
@@ -601,6 +579,9 @@ func (wc *WorkerControlController) sessionForSlackCommand(ctx context.Context, i
 
 // ValidateSlackRelay fences an event stream to one exact Slack assignment.
 func (wc *WorkerControlController) ValidateSlackRelay(c echo.Context) error {
+	if _, ok := grantWorker(c, serviceauth.SlackWorker, "ValidateSlackRelay"); !ok {
+		return echo.ErrUnauthorized
+	}
 	session, err := wc.slackSession(c.Request().Context(), c.Param("sessionId"))
 	if err != nil {
 		return err
@@ -609,7 +590,13 @@ func (wc *WorkerControlController) ValidateSlackRelay(c echo.Context) error {
 		SlackBotID: c.QueryParam("slackbot_id"), Channel: c.QueryParam("channel"), ThreadTS: c.QueryParam("thread_ts"),
 		WorkspaceID: c.QueryParam("workspace_id"), MemberID: c.QueryParam("member_id"),
 	}
-	return wc.authorizeSlackAssignment(c.Request().Context(), session, assignment)
+	if err := wc.authorizeSlackAssignment(c.Request().Context(), session, assignment); err != nil {
+		return err
+	}
+	g := c.Get(workerAuthorizedDeleteContextKey).(workerSessionGrant)
+	g.relay = true
+	c.Set(workerAuthorizedDeleteContextKey, g)
+	return nil
 }
 
 type slackAssignmentRequest struct {
@@ -648,6 +635,9 @@ func (wc *WorkerControlController) authorizeSlackAssignment(ctx context.Context,
 // SlackListSessions accepts only the exact routing dimensions used by a Slack
 // thread. Ownership is derived from the registered bot rather than caller input.
 func (wc *WorkerControlController) SlackListSessions(c echo.Context) error {
+	if _, ok := grantWorker(c, serviceauth.SlackWorker, "SlackListSessions"); !ok {
+		return c.NoContent(http.StatusUnauthorized)
+	}
 	botID := strings.TrimSpace(c.QueryParam("tag.slackbot_id"))
 	channel := strings.TrimSpace(c.QueryParam("tag.slack_channel"))
 	thread := strings.TrimSpace(c.QueryParam("tag.slack_thread_ts"))
@@ -827,6 +817,9 @@ func (wc *WorkerControlController) slackAttachableSessions(ctx context.Context, 
 // SlackListAttachableSessions lists only sessions owned by the Slack bot's
 // authoritative user/team principal.
 func (wc *WorkerControlController) SlackListAttachableSessions(c echo.Context) error {
+	if _, ok := grantWorker(c, serviceauth.SlackWorker, "SlackListAttachableSessions"); !ok {
+		return c.NoContent(http.StatusUnauthorized)
+	}
 	assignment := slackCommandAssignment(c)
 	if assignment.SlackBotID == "" || assignment.WorkspaceID == "" || assignment.MemberID == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "slackbot_id, workspace_id, and member_id are required")
@@ -848,6 +841,9 @@ func (wc *WorkerControlController) SlackListAttachableSessions(c echo.Context) e
 
 // SlackAttachSession binds one existing session to an exact Slack thread.
 func (wc *WorkerControlController) SlackAttachSession(c echo.Context) error {
+	if _, ok := grantWorker(c, serviceauth.SlackWorker, "SlackAttachSession"); !ok {
+		return c.NoContent(http.StatusUnauthorized)
+	}
 	var values map[string]string
 	if err := c.Bind(&values); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid Slack assignment")
@@ -865,6 +861,9 @@ func (wc *WorkerControlController) SlackAttachSession(c echo.Context) error {
 	session, err := wc.sessionForSlackCommand(c.Request().Context(), sessionID)
 	if err != nil {
 		return err
+	}
+	if len(bot.AllowedChannelNames()) > 0 && !bot.IsChannelNameAllowed(assignment.Channel) {
+		return echo.ErrForbidden
 	}
 	if !slackSessionOwnedByBot(session, bot) {
 		return echo.NewHTTPError(http.StatusForbidden, "Slack session owner mismatch")
@@ -914,6 +913,9 @@ func (wc *WorkerControlController) SlackAttachSession(c echo.Context) error {
 }
 
 func (wc *WorkerControlController) SlackCreateSession(c echo.Context) error {
+	if _, ok := grantWorker(c, serviceauth.SlackWorker, "SlackCreateSession"); !ok {
+		return c.NoContent(http.StatusUnauthorized)
+	}
 	var req entities.RunServerRequest
 	if err := c.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request")
@@ -925,7 +927,7 @@ func (wc *WorkerControlController) SlackCreateSession(c echo.Context) error {
 	if !wc.slackIdentityAllowed(c.Request().Context(), bot, req.Tags["slack_workspace_id"], req.Tags["slack_member_id"]) {
 		return echo.NewHTTPError(http.StatusForbidden, "Slack member identity is not authorized")
 	}
-	if req.UserID != bot.UserID() || req.Scope != bot.Scope() || req.TeamID != bot.TeamID() {
+	if !wc.checkBotLaunch(c.Request().Context(), bot, &req) || req.UserID != bot.UserID() || req.Scope != bot.Scope() || req.TeamID != bot.TeamID() {
 		return echo.NewHTTPError(http.StatusForbidden, "Slack assignment ownership mismatch")
 	}
 	if wc.teams != nil {
@@ -948,7 +950,7 @@ func (wc *WorkerControlController) SlackCreateSession(c echo.Context) error {
 	launcher := sessionuc.NewLaunchUseCase(wc.manager).WithSessionProfileRepository(wc.profiles).WithSettingsRepository(wc.settings)
 	result, err := launcher.Launch(c.Request().Context(), c.Param("sessionId"), sessionuc.LaunchRequest{
 		AutonomousLaunch: true,
-		UserID:           req.UserID, TriggeredUserID: req.TriggeredUserID, Scope: req.Scope, TeamID: req.TeamID, Teams: sessionuc.ResolveTeams(bot.Scope(), bot.TeamID(), bot.Teams()),
+		UserID:           req.UserID, TriggeredUserID: req.TriggeredUserID, Scope: req.Scope, TeamID: req.TeamID, Teams: req.Teams,
 		Environment: req.Environment, Tags: req.Tags, InitialMessage: req.InitialMessage, GithubToken: req.GithubToken,
 		AgentType: req.AgentType, Model: req.Model, ModelOptions: req.ModelOptions, Pool: req.Pool, ManagerID: req.ManagerID,
 		RepoInfo: req.RepoInfo, InitialMessageWaitSecond: req.InitialMessageWaitSecond, Sandbox: req.Sandbox, Docker: req.Docker, AuthProxy: req.AuthProxy,
@@ -964,6 +966,9 @@ func (wc *WorkerControlController) SlackCreateSession(c echo.Context) error {
 }
 
 func (wc *WorkerControlController) SlackSendMessage(c echo.Context) error {
+	if _, ok := grantWorker(c, serviceauth.SlackWorker, "SlackSendMessage"); !ok {
+		return c.NoContent(http.StatusUnauthorized)
+	}
 	session, err := wc.slackSession(c.Request().Context(), c.Param("sessionId"))
 	if err != nil {
 		return err
@@ -984,16 +989,21 @@ func (wc *WorkerControlController) SlackSendMessage(c echo.Context) error {
 }
 
 func (wc *WorkerControlController) sendMessage(ctx context.Context, publicID, message string) error {
+	var route *repositories.SessionRoute
 	if wc.routes != nil {
-		route, err := wc.routes.Get(ctx, publicID)
+		var err error
+		route, err = freshSessionRoute(ctx, wc.routes, publicID)
 		if err != nil {
 			return fmt.Errorf("session route lookup failed: %w", err)
 		}
-		if route != nil && route.ManagerID != "" && route.RemoteSessionID != "" {
+		if route != nil && route.ManagerID != "" {
+			if route.RemoteSessionID == "" {
+				return fmt.Errorf("missing remote runtime")
+			}
 			return wc.sendRemoteMessage(ctx, route, message)
 		}
 	}
-	return wc.manager.SendMessage(ctx, wc.runtimeID(ctx, publicID), message)
+	return wc.manager.SendMessage(ctx, localRuntimeID(publicID, route), message)
 }
 
 func (wc *WorkerControlController) sendRemoteMessage(ctx context.Context, route *repositories.SessionRoute, message string) error {
@@ -1067,6 +1077,9 @@ func (wc *WorkerControlController) doRemoteSessionRequest(ctx context.Context, r
 }
 
 func (wc *WorkerControlController) SlackStopAgent(c echo.Context) error {
+	if _, ok := grantWorker(c, serviceauth.SlackWorker, "SlackStopAgent"); !ok {
+		return c.NoContent(http.StatusUnauthorized)
+	}
 	session, err := wc.slackSession(c.Request().Context(), c.Param("sessionId"))
 	if err != nil {
 		return err
@@ -1087,12 +1100,17 @@ func (wc *WorkerControlController) SlackStopAgent(c echo.Context) error {
 }
 
 func (wc *WorkerControlController) stopAgent(ctx context.Context, publicID string) error {
+	var route *repositories.SessionRoute
 	if wc.routes != nil {
-		route, err := wc.routes.Get(ctx, publicID)
+		var err error
+		route, err = freshSessionRoute(ctx, wc.routes, publicID)
 		if err != nil {
 			return fmt.Errorf("session route lookup failed: %w", err)
 		}
-		if route != nil && route.ManagerID != "" && route.RemoteSessionID != "" {
+		if route != nil && route.ManagerID != "" {
+			if route.RemoteSessionID == "" {
+				return fmt.Errorf("missing remote runtime")
+			}
 			bridgeSessionID, err := wc.remoteBridgeSessionID(ctx, route)
 			if err != nil {
 				return err
@@ -1118,34 +1136,19 @@ func (wc *WorkerControlController) stopAgent(ctx context.Context, publicID strin
 			return nil
 		}
 	}
-	return wc.manager.StopAgent(ctx, wc.runtimeID(ctx, publicID))
+	return wc.manager.StopAgent(ctx, localRuntimeID(publicID, route))
 }
 
-func (wc *WorkerControlController) CreateSession(c echo.Context) error {
-	if !wc.authorized(c) {
-		return c.NoContent(http.StatusUnauthorized)
-	}
-	var req entities.RunServerRequest
-	if err := c.Bind(&req); err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
-	}
-	if req.Scope == entities.ScopeTeam && req.TeamID != "" && wc.teams != nil {
-		if err := wc.teams.EnsureTeamServiceAccount(c.Request().Context(), req.TeamID); err != nil {
-			return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		}
-	} else if wc.teams != nil {
-		if err := wc.teams.EnsurePersonalAPIKey(c.Request().Context(), req.UserID); err != nil {
-			return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		}
-	}
-	session, err := wc.manager.CreateSession(c.Request().Context(), c.Param("sessionId"), &req, nil)
-	if err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
-	}
-	return c.JSON(http.StatusCreated, workerSessionInfoFrom(session))
+// The control credential alone cannot establish a trigger, Slack assignment
+// or TTL reservation. Keep legacy paths closed even for authenticated workers.
+func (wc *WorkerControlController) RejectUnboundSessionMutation(c echo.Context) error {
+	return c.NoContent(http.StatusForbidden)
 }
 
 func (wc *WorkerControlController) ListSessions(c echo.Context) error {
+	if _, ok := grantWorker(c, serviceauth.Worker, "ListSessions"); !ok {
+		return c.NoContent(http.StatusUnauthorized)
+	}
 	if !wc.authorized(c) {
 		return c.NoContent(http.StatusUnauthorized)
 	}
@@ -1256,51 +1259,66 @@ func (wc *WorkerControlController) ListSessions(c echo.Context) error {
 	return c.JSON(http.StatusOK, result)
 }
 
-func (wc *WorkerControlController) DeleteSession(c echo.Context) error {
-	if !wc.authorized(c) {
-		return c.NoContent(http.StatusUnauthorized)
+func (wc *WorkerControlController) deleteDueSession(c echo.Context, target ttlTarget, reservation sessionttl.Deletion, route *repositories.SessionRoute) error {
+	worker, ok := grantWorker(c, serviceauth.Worker, "DeleteSession")
+	if !ok || !wc.authorized(c) {
+		return echo.ErrUnauthorized
 	}
-	publicID := c.Param("sessionId")
-	if wc.routes != nil {
-		route, err := wc.routes.Get(c.Request().Context(), publicID)
-		if err != nil {
-			return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	grant := ttlDeleteGrant{worker, target, reservation, wc}
+	c.Set(workerAuthorizedDeleteContextKey, grant)
+	if !grant.current(c) {
+		return echo.ErrForbidden
+	}
+	ctx := c.Request().Context()
+	if target.manager != "" {
+		if wc.sessionDeleter == nil {
+			return echo.ErrServiceUnavailable
 		}
-		if route != nil && route.ManagerID != "" && wc.sessionDeleter != nil {
-			// Direct runtimes are owned by an external session manager. Reuse the
-			// durable public deletion path so the workload is removed before its
-			// route alias is reconciled away.
-			if err := wc.sessionDeleter(c); err != nil {
-				return err
-			}
-			// Direct-runtime deletion may be accepted asynchronously. TTL cleanup
-			// will not issue another DELETE after a 2xx response, so remove the pool
-			// allocation here instead of relying on later route reconciliation.
-			if wc.allocationCleaner != nil {
-				if err := wc.allocationCleaner(c.Request().Context(), publicID); err != nil {
-					return err
-				}
-			}
-			return nil
+		if err := wc.sessionDeleter(c); err != nil {
+			return err
+		}
+	} else if target.local {
+		if err := wc.manager.DeleteSession(target.runtime); err != nil {
+			return err
 		}
 	}
-	if err := wc.manager.DeleteSession(wc.runtimeID(c.Request().Context(), publicID)); err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	// Deletion may have removed the runtime or marked its route terminating.
+	// Reject replacement identities before touching the allocation or alias.
+	if !target.routed && !target.local {
+		return c.NoContent(http.StatusNoContent)
 	}
-	// A pool route can still have no manager assigned when TTL cleanup observes
-	// it. This fallback path does not pass through SessionController's durable
-	// remote deletion, so explicitly remove its allocation after the workload.
-	if wc.allocationCleaner != nil {
-		if err := wc.allocationCleaner(c.Request().Context(), publicID); err != nil {
-			return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	current, _, ok := wc.ttlTarget(ctx, target.id)
+	if !ok || !worker.matches(c, "DeleteSession") || !wc.sessionTTLDeletes.Current(ctx, reservation, time.Now()) {
+		return echo.ErrForbidden
+	}
+	if !current.local && !current.routed && !target.routed {
+		return c.NoContent(http.StatusNoContent)
+	}
+	if !current.local {
+		target.local = false
+		target.localStarted = time.Time{}
+	}
+	current.status, current.deletion = target.status, target.deletion
+	if (current.local || current.routed) && current != target {
+		return echo.ErrForbidden
+	}
+	if wc.allocationCleaner != nil && route != nil {
+		if err := wc.allocationCleaner(ctx, target.id, route); err != nil {
+			return err
 		}
 	}
-	// Pool-backed sessions use a public route alias for the adopted runtime ID.
-	// TTL cleanup must remove that alias after the runtime deletion succeeds or
-	// /search continues to expose a session whose workload no longer exists.
-	if wc.routes != nil {
-		if err := wc.routes.Delete(c.Request().Context(), publicID); err != nil {
-			return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	if target.manager != "" {
+		return nil
+	}
+	if route != nil {
+		store, ok := wc.routes.(interface {
+			DeleteRunnerRoute(context.Context, *repositories.SessionRoute) error
+		})
+		if !ok {
+			return echo.ErrServiceUnavailable
+		}
+		if err := store.DeleteRunnerRoute(ctx, route); err != nil {
+			return err
 		}
 	}
 	return c.NoContent(http.StatusNoContent)
@@ -1310,6 +1328,10 @@ func (wc *WorkerControlController) DeleteSession(c echo.Context) error {
 // reservations whose session deletion completed successfully. Failed requests
 // remain durable and will be retried by the next worker trigger.
 func (wc *WorkerControlController) ExecuteSessionTTLDeletions(c echo.Context) error {
+	execution, ok := grantWorker(c, serviceauth.Worker, "ExecuteSessionTTLDeletions")
+	if !ok {
+		return c.NoContent(http.StatusUnauthorized)
+	}
 	if !wc.authorized(c) {
 		return c.NoContent(http.StatusUnauthorized)
 	}
@@ -1322,8 +1344,14 @@ func (wc *WorkerControlController) ExecuteSessionTTLDeletions(c echo.Context) er
 	}
 	succeeded, failed, deferred := 0, 0, 0
 	for _, deletion := range due {
+		reservation := deletion
+		target, route, valid := wc.ttlTarget(c.Request().Context(), deletion.SessionID)
+		if !valid || !execution.matches(c, "ExecuteSessionTTLDeletions") {
+			failed++
+			continue
+		}
 		status, ttl, exists, stateErr := wc.sessionTTLDeletionState(c.Request().Context(), deletion)
-		if stateErr != nil {
+		if stateErr != nil || exists != (target.local || target.routed) || target.status != "" && status != target.status {
 			failed++
 			continue
 		}
@@ -1352,7 +1380,7 @@ func (wc *WorkerControlController) ExecuteSessionTTLDeletions(c echo.Context) er
 		child := c.Echo().NewContext(c.Request().Clone(c.Request().Context()), recorder)
 		child.SetParamNames("sessionId")
 		child.SetParamValues(deletion.SessionID)
-		if err := wc.DeleteSession(child); err != nil || recorder.Code < 200 || recorder.Code >= 300 {
+		if err := wc.deleteDueSession(child, target, reservation, route); err != nil || recorder.Code < 200 || recorder.Code >= 300 {
 			failed++
 			continue
 		}
@@ -1374,7 +1402,7 @@ func (wc *WorkerControlController) sessionTTLDeletionState(ctx context.Context, 
 	var route *repositories.SessionRoute
 	if wc.routes != nil {
 		var err error
-		route, err = wc.routes.Get(ctx, publicID)
+		route, err = freshSessionRoute(ctx, wc.routes, publicID)
 		if err != nil {
 			return "", 0, false, err
 		}
@@ -1393,7 +1421,7 @@ func (wc *WorkerControlController) sessionTTLDeletionState(ctx context.Context, 
 			}
 		}
 	}
-	session := wc.manager.GetSession(wc.runtimeID(ctx, publicID))
+	session := wc.manager.GetSession(localRuntimeID(publicID, route))
 	if session == nil {
 		if route != nil {
 			return entities.SessionStatusUnknown, ttl, true, nil
@@ -1433,32 +1461,6 @@ func sessionTTLDeletionBusy(status string) bool {
 	default:
 		return false
 	}
-}
-
-func (wc *WorkerControlController) SendMessage(c echo.Context) error {
-	if !wc.authorized(c) {
-		return c.NoContent(http.StatusUnauthorized)
-	}
-	var req struct {
-		Message string `json:"message"`
-	}
-	if err := c.Bind(&req); err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
-	}
-	if err := wc.manager.SendMessage(c.Request().Context(), wc.runtimeID(c.Request().Context(), c.Param("sessionId")), req.Message); err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
-	}
-	return c.NoContent(http.StatusNoContent)
-}
-
-func (wc *WorkerControlController) StopAgent(c echo.Context) error {
-	if !wc.authorized(c) {
-		return c.NoContent(http.StatusUnauthorized)
-	}
-	if err := wc.manager.StopAgent(c.Request().Context(), wc.runtimeID(c.Request().Context(), c.Param("sessionId"))); err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
-	}
-	return c.NoContent(http.StatusNoContent)
 }
 
 type workerAliasSession struct {
@@ -1515,33 +1517,74 @@ func (s *workerAliasSession) Request() *entities.RunServerRequest {
 	return request
 }
 
-func (wc *WorkerControlController) Stock(c echo.Context) error {
-	if !wc.authorized(c) {
+type claimSchedules struct{}
+type finalizeSchedule struct{}
+type scheduleWorkerGrant[Op claimSchedules | finalizeSchedule] struct {
+	principal              serviceauth.Principal
+	request                *http.Request
+	id, execution, session string
+	expires                int64
+}
+
+func workerPermit[Op claimSchedules | finalizeSchedule](c echo.Context) scheduleWorkerGrant[Op] {
+	p, _ := serviceauth.FromContext(c.Request().Context())
+	return scheduleWorkerGrant[Op]{principal: p, request: c.Request(), id: c.Param("id")}
+}
+func (g scheduleWorkerGrant[Op]) matches(c echo.Context) bool {
+	return g.principal.Kind() == serviceauth.Worker && g.principal.Matches(c.Request().Context()) && g.request == c.Request() && g.id == c.Param("id")
+}
+
+func (wc *WorkerControlController) claimScheduledJobs(c echo.Context, g scheduleWorkerGrant[claimSchedules]) ([]*schedule.Schedule, error) {
+	if !g.matches(c) || g.id != "" {
+		return nil, echo.ErrForbidden
+	}
+	return wc.scheduleManager.ClaimDueSchedules(c.Request().Context(), time.Now(), schedule.ExecutionLeaseDuration)
+}
+
+func (wc *WorkerControlController) finalizeScheduledJob(c echo.Context, g scheduleWorkerGrant[finalizeSchedule], result schedule.ExecutionRecord) error {
+	if !g.matches(c) || g.id == "" || g.execution == "" || g.execution != result.ExecutionID || g.session != result.SessionID || g.expires <= 0 {
+		return echo.ErrForbidden
+	}
+	return wc.scheduleManager.FinalizeClaim(c.Request().Context(), g.id, g.execution, g.expires, result)
+}
+
+// DeleteSession supports the legacy single-session worker call, but only for
+// the same due reservation accepted by the batch executor.
+func (wc *WorkerControlController) DeleteSession(c echo.Context) error {
+	if _, ok := grantWorker(c, serviceauth.Worker, "DeleteSession"); !ok || !wc.authorized(c) {
 		return c.NoContent(http.StatusUnauthorized)
 	}
-	stock, ok := wc.manager.(workerStockManager)
-	if !ok {
-		return c.NoContent(http.StatusNotImplemented)
+	if wc.sessionTTLDeletes == nil {
+		return c.NoContent(http.StatusForbidden)
 	}
-	dind := c.QueryParam("dind") == "true"
-	switch c.Request().Method {
-	case http.MethodGet:
-		count, err := stock.CountStockSessions(c.Request().Context(), dind)
-		if err != nil {
-			return c.JSON(http.StatusBadGateway, map[string]string{"error": err.Error()})
-		}
-		return c.JSON(http.StatusOK, map[string]int{"count": count})
-	case http.MethodPost:
-		if err := stock.CreateStockSession(c.Request().Context(), dind); err != nil {
-			return c.JSON(http.StatusBadGateway, map[string]string{"error": err.Error()})
-		}
-		return c.NoContent(http.StatusCreated)
-	case http.MethodDelete:
-		if err := stock.PurgeStaleStockSessions(c.Request().Context()); err != nil {
-			return c.JSON(http.StatusBadGateway, map[string]string{"error": err.Error()})
-		}
-		return c.NoContent(http.StatusNoContent)
-	default:
-		return c.NoContent(http.StatusMethodNotAllowed)
+	ctx := c.Request().Context()
+	due, err := wc.sessionTTLDeletes.ListDue(ctx, time.Now())
+	if err != nil {
+		return c.NoContent(http.StatusServiceUnavailable)
 	}
+	for _, d := range due {
+		if d.SessionID != c.Param("sessionId") || d.Phase != sessionttl.PhaseScheduled {
+			continue
+		}
+		target, route, ok := wc.ttlTarget(ctx, d.SessionID)
+		if !ok || (!target.local && !target.routed) || sessionTTLDeletionBusy(target.status) {
+			break
+		}
+		if err := wc.deleteDueSession(c, target, d, route); err != nil {
+			c.Error(err)
+		}
+		return nil
+	}
+	return c.NoContent(http.StatusForbidden)
+}
+
+func workspaceAllowed[Op interface {
+	auth.ManagedWorkspaceComplete | auth.ManagedWorkspaceHome | auth.ManagedWorkspaceDispatch
+}](ctx context.Context, wc *WorkerControlController, t auth.ManagedWorkspaceTarget) bool {
+	grant, ok := auth.AuthorizeManagedWorkspace[Op](ctx, t)
+	if !ok || wc.managedSlack == nil {
+		return false
+	}
+	current, err := wc.managedSlack.ManagedSlackWorkspaceID(ctx)
+	return err == nil && current == t.Workspace && grant.Matches(ctx, t)
 }

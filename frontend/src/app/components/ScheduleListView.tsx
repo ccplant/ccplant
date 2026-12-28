@@ -72,7 +72,7 @@ export default function ScheduleListView({
     try {
       const client = createAgentAPIProxyClientFromStorage()
       const newStatus: ScheduleStatus = currentStatus === 'paused' ? 'active' : 'paused'
-      const updated = await client.updateSchedule(scheduleId, { status: newStatus })
+      const updated = await client.updateSchedule(scheduleId, { status: newStatus, expected_version: schedules.find(s => s.id === scheduleId)?.config_version })
       setSchedules((prev) =>
         prev.map((s) => (s.id === scheduleId ? updated : s))
       )

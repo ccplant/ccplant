@@ -1,16 +1,35 @@
 # ccplant E2E
 
+`api.auth.session-manager-permissions` は一時チーム、短期トークン、未配備の専用 Manager だけを作成し、登録、越境、接続先、Runner 分離と失効を確認します。既存 Manager の設定は変更しません。
+
+`api.auth.local-user-permissions` と `api.auth.user-state-machine` は管理者認証が必要です。専用 Preview で一時ユーザーと短期トークンを作り、本人・他者・管理者の境界、プロフィール更新、停止・再開、競合と失効を検証します。変更・削除対象はテストが作成した UUID に限定し、削除済み UUID は再認証防止のため残ります。
+
+`api.integration.notification-permissions` は一時利用者間の配信・設定・履歴・購読の隔離、再登録と失効を検証します。
+`api.settings.user-file-permissions` は一時ファイル、チーム、トークンを作成し、個人 CRUD、チームからの越境拒否、値の非開示、版競合、失効を検証します。
+
+`api.session.user-file-use` は `E2E_PARAM_LIVE_SESSION=true` と専用 Preview の `E2E_PARAM_POOL` が必要です。個人プロファイルと codex-acp セッションを2組起動し、利用権限がある場合のみファイル内容が一致することを一時 Secret の消費で確認します。両シナリオとも作成したリソースを終了時に削除します。
+
+`api.session.secret-permissions` は専用 Preview の `E2E_PARAM_POOL` と `E2E_PARAM_LIVE_SESSION=true` を使い、個人セッションで登録、一覧、再認可の分離と、チームトークン・旧権限だけの新規トークン・失効後の拒否を確認します。一時チーム、トークン、プロファイル、セッションは終了時に削除します。一時 Secret はランダム生成し有効期間は 300 秒です。
+
 `api.auth.github-user-admin` は `E2E_PROXY_SERVER_BINARY` に指定した実 API を一時 SQLite、Redis、ローカルの GitHub API fixture で起動します。PATH に `redis-server` が必要です。preview の検証では対象 PR の preview image に含まれる `ccplant-server` の絶対パスを指定します。指定された数値 ID のユーザーはチーム所属なしで管理者専用 API を利用でき、通常のチームメンバーと設定外のユーザーには管理者権限が付かないことを確認します。GitHub への接続や実アカウントの認証は不要です。
 
 `api.session.runner-go-bin` は専用 preview の起動済み runner Pod で、`GOPATH` と `GOBIN` の既定値、および `GOBIN` が `PATH` に含まれることを確認します。`E2E_PARAM_MANAGER_NAMESPACE` と `E2E_PARAM_RUNNER_POD` を指定します。`E2E_KUBECTL` には pods/exec が可能なコマンドを指定できます。Pod 内の設定やファイルは変更しません。
 
+`api.session.share-grant` は `E2E_PARAM_LIVE_SESSION=true` と専用の `E2E_PARAM_POOL` を指定して実セッションを作成し、共有先チームの閲覧、読み取り専用時の送信拒否、設定更新と取消、API トークン失効を確認します。セッション、共有、チーム、一時トークンは終了時に削除します。
+
 実backendを検証するGo APIシナリオと、実frontendを検証するPlaywrightシナリオを、共通のAPI・worker・操作画面で実行します。
-`api.integration.slackbot-scope-authorization` は一時チームとチームトークンを作り、チーム SlackBot に対する所属内の操作と別チームからの拒否を確認します。Slack へ接続せず、作成したリソースは終了時に削除します。
-`api.session.profile-write-grant` は本人の一時トークンに `session:create` と `session_profile:read` だけを付与し、個人 Profile の取得は成功して更新と削除は拒否されることを確認します。別スコープのチームトークンによる変更の拒否と、Profile の明示的な権限によるコピー先チームでの操作も確認します。作成したリソースは終了時に削除します。
+`api.integration.slackbot-scope-authorization` は一時チームとチームトークンを作り、チーム SlackBot に対する所属内の操作と別チームからの拒否を確認します。Slack へ接続せず、作成したリソースは終了時に削除します。 また、停止中の個人 Bot を一時チームへ移譲し、API トークン失効と Slack ID・接続情報の独立した認可を確認する。
+`api.integration.storage-grant` は一時チーム、API トークン、個人・チームの object_snapshot を作成し、操作別権限、越境拒否、添付拒否、失効、削除済みファイルの再保存拒否を検証します。終了時に作成物を削除します。
+
+`api.session.profile-write-grant` は汎用権限のみでの一覧・詳細・履歴・プレビュー拒否、失効済みトークンの拒否も検証します。本人の一時トークンに `session:create` と `session_profile:read` だけを付与し、個人 Profile の取得は成功して更新と削除は拒否されることを確認します。別スコープのチームトークンによる変更の拒否と、Profile の明示的な権限によるコピー先チームでの操作も確認します。作成したリソースは終了時に削除します。
 `api.auth.personal-api-key-permissions` は一時個人トークンで個人 API キーのメタデータ取得と発行の権限が分かれていること、キー本体がメタデータに含まれないこと、トークン削除後は認証が拒否されることを確認します。個人 API キー自体は発行しません。
 `api.auth.personal-api-key-lifecycle` は個人キーの並行発行、チーム越境の拒否、失効、再発行を確認します。個人キーがコピー済みの専用 PR Preview では、破棄予定の環境の完全なリリースバージョンを `E2E_PARAM_DISPOSABLE_PREVIEW_VERSION` で指定します。API の PR 番号と稼働中のバージョンを照合してからコピーを失効させます。テスト用キー・トークン・チームは終了時に削除または失効します。
 
-`api.settings.profile-secret-detach` は個人 Settings Secret の削除で、Session Profile の通常の Secret、互換 API、Slack 投稿の参照が解除され、別の Secret を保持したまま編集できることを確認します。検証用の Secret とプロファイルは終了時に削除し、外部サービスには接続しません。
+`api.settings.permissions` は Manager 一覧に `settings:list` と `session_manager:available` の両方が必要なことを確認する。本人・基底設定を参照し、一時チームの設定のみを保存・削除して、専用権限、越境拒否、失効、古い ETag の拒否を検証する。
+
+`api.settings.secret-permissions` は個人・チームの一時トークン、プロファイルと Secret を作成し、操作別権限、越境拒否、更新競合、トークン失効、削除と参照解除の両権限を確認します。終了時に作成した Secret、プロファイル、トークン、チームを削除します。
+
+`api.settings.profile-secret-detach` は一時トークンの settings_secret:delete のみでは削除が拒否され、session_profile:secret_detach を加えると個人 Settings Secret の削除で、Session Profile の通常の Secret、互換 API、Slack 投稿の参照が解除され、別の Secret を保持したまま編集できることを確認します。検証用の Secret とプロファイルは終了時に削除し、外部サービスには接続しません。
 
 `api.integration.canceled-schedule-trigger` は起動を遅延させた実セッションで、有効な予約中の日時変更が 409 になり、手動実行を切断しても単発スケジュールの終了と履歴保存が完了することを確認します。`E2E_PARAM_LIVE_SESSION=true` と preview 専用の `E2E_PARAM_POOL` が必要です。作成したプロファイル、スケジュール、セッションは終了時に削除します。
  `api.session.profile-slack-posting-credentials` はプロファイルに既定 Bot とトークン Secret を順に保存し、無効な参照と複数指定の拒否を確認します。検証用プロファイルと Secret は終了時に削除し、Slack へは接続しません。
@@ -23,6 +42,8 @@
 
 `api.integration.scheduled-personal-authentication` は、チームプロファイルが Anthropic 互換モードを指定し、チーム設定の接続先が空の場合に、個人認証で手動起動でき、チーム認証では設定元を示して失敗することを検証します。専用 preview の個人スコープで利用できる `E2E_PARAM_POOL`、プロファイルを書き込める `E2E_PARAM_TEAM_ID`、`E2E_PARAM_LIVE_SESSION=true` を指定します。チームの Claude 接続設定は `base_url` を空にするか、未設定にしてください。個人またはチームに設定が存在しない場合は、テストが OAuth 設定を一時作成します。テストはモデルにメッセージを送信せず、作成したリソースを削除してプロファイルの個人設定を復元します。
 
+`api.integration.scheduled-workload-identity` と `api.session.workload-identity-profiles` は他の操作と並行せず、専用のテストチームで実行してください。個人セッションがチームプロファイルを継承するために必要なチーム設定がない場合、テストが空の設定を作成し、終了時に削除します。既存のチーム設定は変更しません。
+
 `api.integration.scheduled-workload-identity` は個人・チームのスケジュールからチームプロファイルを手動実行し、継承した WIF と通常タグ、および同じ WIF を個人スケジュールに直接指定した場合の拒否を検証します。専用 Manager に `analytics` を構成し、`allowedTeams` に `E2E_PARAM_TEAM_ID` のチームを指定し、`allowedUsers` は空にします。両スコープで使える `E2E_PARAM_POOL` と `E2E_PARAM_LIVE_SESSION=true` が必要です。外部クラウド API は呼び出しません。テストはスケジュール、プロファイル、起動したセッションを削除し、個人向けプロファイル設定を復元します。
 
 `api.integration.concurrent-scheduled-triggers` は繰り返しスケジュールを同時に手動実行し、別々のセッションと成功履歴を確認します。専用 pool で同時に 2 セッションを起動できるようにし、`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` を指定してください。スケジュール、プロファイル、セッションはシナリオが削除します。
@@ -30,7 +51,11 @@
 
 `api.integration.pprof-internal-only` は `E2E_PARAM_PPROF_URL` に指定した IPv4 ループバック URL でヒーププロファイルを取得します。Fly.io preview では API Machine 内で実行し、Kubernetes では Pod 内またはポートフォワード経由で実行できます。`E2E_TARGET_API_URL` には公開 API の URL、`E2E_PARAM_BACKEND_IP` にはテスト実行元から到達可能なバックエンドの非ループバック IP を指定します。`E2E_TARGET_FRONTEND_URL` を指定するとフロントの経路も検証します。Kubernetes で Pod IP からの取得も検証する場合は `E2E_PARAM_EXPECT_POD_PPROF=true` を指定します。HTTP リクエストは認証情報を送信せず、シナリオはリソースを作成しません。
 
-`api.settings.team-creator-access` は実行ユーザーの権限を `session:read`、`session:create`、`session:delete` に絞った一時個人トークンを発行し、同じ非管理者トークンでチーム作成直後の所属と admin ロール、チーム名の変更、チームの Session Profile の作成・削除、Settings と Credentials の保存・取得・削除、チーム削除後の所属解除と Settings・Credentials の読み書き拒否を確認します。検証用のリソースは終了時に削除します。
+`api.auth.api-token-permissions` は一時チームと短期トークンを作成し、発行時の権限上限、スコープ分離、管理者要件、メタデータの機密性、失効を検証します。チームとトークンは終了時に削除します。
+
+`api.settings.team-permissions` は一時チームを2件作り、所有者の操作、チーム限定トークンの一覧・参照範囲、旧権限のみの拒否、GitHub 連携拒否とトークン失効を検証します。終了時に一時トークンとチームを削除します。
+
+`api.settings.team-creator-access` はチーム、Session Profile、Credentials の操作権限を明示した一時個人トークンを発行し、同じ非管理者トークンでチーム作成直後の所属と admin ロール、チーム名の変更、チームの Session Profile の作成・削除、Settings と Credentials の保存・取得・削除、チーム削除後の所属解除と Settings・Credentials の読み書き拒否を確認します。検証用のリソースは終了時に削除します。
 `api.integration.heartbeat-admission` は、認証済みの Manager heartbeat が本文を待つ間、同じ Manager の重複要求が 503 になり、切断後に再送できることを確認します。`E2E_TARGET_API_URL` には、本文をストリーミングできる単一の preview API インスタンスの URL を指定します。GitHub Bearer 認証で一時 Manager を作成し、終了時に削除します。
 
 `api.integration.runner-liveness-writes` は管理者認証で一時 Manager、Pool、runner 登録を作成します。Manager をオフラインのままにし、runner がポーリングで認証された後に割り当てを拒まれる場合も、連続ポーリングで生存時刻が変わらず、1 分後には更新されることを確認します。作成したリソースは終了時に削除します。セッションや Pod は起動しません。
@@ -50,7 +75,13 @@
 
 `frontend.auth.github-app-user-organizations` は GitHub App user Connection の作成・編集画面で、入力欄に残った org が保存リクエストに含まれ、既存割り当てとの競合時に API のメッセージが表示されることを確認します。テストログインの完了がログイン画面に表示され、ログイン Cookie が作成されないことも検証します。API の応答はブラウザー内で差し替えます。
 
-`api.auth.sandbox-domain-permissions` は、一時ポリシーと個人トークンで観測結果の読み取りと除外リストの更新の分離、旧権限だけの新規トークンの拒否、失効を確認します。作成したポリシーとトークンは削除します。`api.auth.sandbox-domain-team-scope` は一時チームとチームトークンを作成し、所属チームからの取得・更新と、別チームからの拒否を確認します。`api.auth.sandbox-domain-policy-transfer` は個人ポリシーの集計をチーム移譲の前後で照合し、dry-run で移譲されないことと親ポリシー削除後の取得拒否を検証します。
+`api.auth.audit-permissions` は専用 Preview に限り、一時チーム・トークンを作成後に削除します。保持日数を変えずに設定の版を進め、同じ旧版による変更の拒否を検証します。
+
+`api.auth.addon-permissions` は専用 Preview の API origin（https://ccplant-api-pr-番号.fly.dev） を addon_manifest_origin に指定し、一時チームとトークンで承認・実行・失効と越境拒否を検証します。同一 origin を使うシステム Addon テストは順番に実行してください。
+
+`api.auth.sandbox-domain-permissions` は、一時ポリシーと個人トークンで観測結果の読み取りと除外リストの更新の分離、旧権限だけの新規トークンの拒否、失効を確認します。失効済みトークンと有効な主体で同時に置換し、有効な一方の一覧だけが残ることも確認します。作成したポリシーとトークンは削除します。`api.auth.sandbox-domain-team-scope` は一時チームとチームトークンを作成し、所属チームからの取得・更新と、別チームからの拒否を確認します。`api.auth.sandbox-domain-policy-transfer` は個人ポリシーの集計をチーム移譲の前後で照合し、dry-run で移譲されないことと親ポリシー削除後の取得拒否を検証します。
+
+`api.auth.github-connection-grant` は `E2E_PARAM_POOL` に指定した専用 pool で一時的なテスト接続を作り、管理・利用の分離、dry-run、失効を確認します。外部認証は行いません。
 
 `api.auth.github-connection-permissions` は管理者の認証で一時個人トークンを発行し、操作別の一覧権限、新規トークンでの旧権限の拒否、管理者専用操作の拒否、トークン失効を確認します。GitHub への接続は行わず、一時トークンは削除します。
 
@@ -91,7 +122,7 @@ ACP v2 runtime のブラウザーは `/messages?view=browser` と `/sse?view=bro
 
 `frontend.session.acp-v2-terminal-live` は `E2E_PARAM_POOL` で指定した Preview pool に一時セッションとプロファイルを作ります。模擬 ACP v2 adapter を同梱の `ccplant acp-server --negotiate-protocol` で起動し、実際のセッションの HTTP ルートとチャット画面を通じて表示、出力の置換と追記、破棄、カーソル再接続、履歴復元を検証します。モデル API は使用しません。作成したセッションとプロファイルは終了時に削除します。
 
-`api.session.acp-plan-operations` は専用 Pool で Codex、Claude、Pi の実セッションを起動し、Codex の Plan モードから識別子付き Markdown、Claude から識別子付きチェックリスト、Pi から通常応答が得られることを履歴 API で検証します。Claude の既定 Profile にモデル認証がない環境では、認証済みの Claude Session Profile を `E2E_PARAM_CLAUDE_SESSION_PROFILE_ID` に指定できます。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要です。シナリオが作成したセッションは終了時に削除します。
+`api.session.acp-plan-operations` は専用 Pool で Codex、Claude、Pi の実セッションを起動し、Codex の Plan モードから識別子付き Markdown、Claude から識別子付きチェックリスト、Pi から通常応答が得られることを履歴 API で検証します。Claude は `E2E_PARAM_CLAUDE_SESSION_PROFILE_ID` を指定すると、対話用の `plan` を有効にした認証済み Profile を使用します。未指定時は一時的な個人 Profile を作成し、セッション内のループバックで認証付き Messages API の応答を再現します。チェックリストの操作と plan イベントの生成は実際の Claude ACP アダプターで行い、一時 Profile はセッション終了後に削除します。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要です。シナリオが作成したセッションは終了時に削除します。
 
 `api.session.github-broker-repository-routing` は preview の実 Session Pod で、`gh pr list --repo` と `gh api` の引数による追加リポジトリの選択、wrapper と Git credential helper の HTTP 403 診断、origin の拒否後に既定の broker リクエストを送る挙動を検証します。管理者認証と `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。GitHub には接続せず、一時テスト接続、プロファイル、セッションは終了時に削除します。
 
@@ -203,12 +234,13 @@ APIシナリオは`scenarios/api/*_test.go`、画面シナリオは`scenarios/fr
 
 APIシナリオは、認証済みユーザー・未認証拒否、セッション検索と作成dry-run、設定マネージャー一覧、プロファイル／スケジュール／Webhook／SlackBot一覧、プロファイル／スケジュール／WebhookのCRUD、不正プロファイル／cron式の拒否、healthを検証します。`api.integration.slackbot-state-machine`は専用SlackBotをpausedで作成し、event side effectがないこと、resume後のDM `help` がmentionなしで認識され、表示されないephemeralではなく通常メッセージで返信されること、`channel_type` が欠落したD-prefixのDMでも `link` が未登録チャンネル警告へフォールスルーしないこと、未登録DMには設定警告を返信しないこと、チャンネルのmentionなし `help` はproduction ingressで拒否されること、default接続がbot自身のmessageへ警告返信して再帰しないこと、app_mentionだけをadmitすること、再pauseとdelete後に復活しないことを検証して、作成した設定を自身で削除します。
 
-`api.integration.slackbot-offline-delivery`はpausedのSlackBotへ`assume_active`付きsynthetic eventを注入し、Socket Mode workerを起動せずにproductionのSlackBot event handlerからSession Profileだけで指定したPR専用poolへ実sessionを作成します。runner inventoryでも同じpoolへの配置を確認し、同じSlack threadへの2件目が同じsessionを再利用すること、route経由の会話履歴にagent返信が現れることまで検証します。Slack workspace、Slack API、実tokenは使用しません。内部Slack worker relayのroute-only認可境界はcontroller回帰テストで検証します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必要で、`E2E_PARAM_AGENT_TYPE`の既定値は`pi`です。作成したSession Profile、SlackBot、sessionは成功・失敗にかかわらず削除します。手動確認ではpaused Botに対して`ccplant client slackbot simulate <id> --assume-active`でdry-runし、さらに`--execute`を付けると同じSlack非依存経路で実sessionを作成できます。
+`api.integration.slackbot-offline-delivery`はpausedのSlackBotへ`assume_active`付きsynthetic eventを注入し、Socket Mode workerを起動せずにproductionのSlackBot event handlerからSession Profileだけで指定したPR専用poolへ実sessionを作成します。runner inventoryでも同じpoolへの配置を確認し、同じSlack threadへの2件目が同じsessionを再利用すること、route経由の会話履歴に初回と再利用時それぞれの固有マーカーを含むagent返信が現れることまで検証します。Slack workspace、Slack API、実tokenは使用しません。内部Slack worker relayのroute-only認可境界はcontroller回帰テストで検証します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必要で、`E2E_PARAM_AGENT_TYPE`の既定値は`pi`です。作成したSession Profile、SlackBot、sessionは成功・失敗にかかわらず削除します。手動確認ではpaused Botに対して`ccplant client slackbot simulate <id> --assume-active`でdry-runし、さらに`--execute`を付けると同じSlack非依存経路で実sessionを作成できます。
 
 `api.integration.slackbot-shared-credential-thread-reuse` は、Settings Secret を参照する paused SlackBot に synthetic event を送り、起動中を含め、起動者とは別の利用許可済みメンバーによる同じスレッドのメンションなし返信が既存セッションにルーティングされ、セッションが1件のままであることを確認します。実セッションを作成するため `E2E_PARAM_LIVE_SESSION=true` と PR 専用の `E2E_PARAM_POOL` が必要です。Slack API、管理者向けランナー一覧、モデルへのメッセージ送信は使用しません。一時的な Settings Secret、SlackBot、Session Profile、セッションはシナリオが削除します。
 
-`api.integration.slackbot-initial-reply-replay` は同じ offline fixture を使い、初回返信が履歴に現れた後に内部 Slack worker SSE を購読します。synthetic event の relay cursor で初回返信を取得し、同じスレッドの再利用時には履歴を要求しないことを確認します。既存の offline delivery のパラメータに加え、対象環境の `E2E_SLACK_WORKER_TOKEN` を実行プロセスの環境変数に渡してください。実 Slack 投稿は行わず、一時リソースはシナリオが削除します。
+`api.integration.slackbot-initial-reply-replay` はApp Token を持たない専用 Bot を使います。初回返信が履歴に現れた後、停止中の内部 Slack worker SSE の拒否を確認し、購読時だけ Bot を有効化します。再停止後にも拒否を確認します。synthetic event の relay cursor で初回返信を取得し、同じスレッドの再利用時には履歴を要求しないことを確認します。既存の offline delivery のパラメータに加え、対象環境の `E2E_SLACK_WORKER_TOKEN` を実行プロセスの環境変数に渡してください。実 Slack 投稿は行わず、一時リソースはシナリオが削除します。
 両シナリオで、対象環境の既定設定にモデル認証がない場合は、認証設定済みの参照元 Session Profile の ID を `E2E_PARAM_SOURCE_SESSION_PROFILE_ID` に指定してください。シナリオは参照元を継承した一時プロファイルを作成して削除します。
+両シナリオで、本人のトークンに Runner 一覧の閲覧権限がない場合は、同じ Preview の管理者 Bearer を実行プロセスの環境変数 `E2E_RUNNER_ADMIN_BEARER` に渡してください。`/admin/session-runners` で指定 Pool に running の担当が 1 件だけあることを確認する際に限って使用します。未指定時は本人の認証で同じ検証を行います。Bot の操作と会話履歴は本人、内部 SSE は Slack Worker の認証を使用します。
 
 `api.integration.slackbot-workspace-selector`はworkspaceへ任意タグを保存し、SlackBotにworkspaceの名前・タグselectorを保存して、起動dry-runで両方に一致するworkspaceが選ばれることを確認します。そのworkspaceを削除して同名・同タグのworkspaceへ入れ替えた後、SlackBot設定を更新しなくても新しいworkspaceへ解決されることまで検証し、作成したSlackBotとworkspaceを自身で削除します。previewでは認可済みのPR専用poolを`E2E_PARAM_POOL`へ指定してください。
 
@@ -236,9 +268,13 @@ APIシナリオは、認証済みユーザー・未認証拒否、セッショ�
 
 `api.integration.slackbot-shared-routing-validation`はdefault Slack credentialを共有する複数Botについて、同一channelでもuser allowlistが非重複なら同時にactive化できることと、create・update・resumeで複数Botが同時一致する設定を`409 Conflict`で拒否することを検証します。実Slack eventの配送は行わず、作成した設定を自身で削除します。
 
+`api.auth.delivery-permissions` は管理者と一時個人トークンの配送 API 拒否を確認し、トークンを削除する。専用配備の `TestSlackWorkerAuthorizationBoundary` は Worker 資格で trace 読み取りと架空リース拒否を確認する。専用 pool が見える場合は一時 Bot と session を使って宛先違い、停止、再有効化後の配送失効を検証し、両方を削除する。Preview に実 Slack 資格情報は不要。
+
 `api.integration.slack-worker-authorization`は通常のuser認証がSlack worker内部APIに使えないこと、`auth.test`で確認したmanaged workspaceの登録を模したworker専用リクエストが冪等であること、challenge開始時にmemberを入力せず、`E2E_SLACK_WORKER_TOKEN`で認証したSlack workerだけがDMイベント由来のworkspace/memberを確定できることを検証します。DM本人確認の完了だけで個人セッション操作が自動的に有効になり、検証済みidentityを解決できること、unlink直後に解決不能となること、challenge hash・salt・試行回数がsettings応答へ出ないことも確認します。workspaceは`E2E_PARAM_SLACK_WORKSPACE_ID`（既定`T-E2E`）で指定します。previewでは専用principalを使用し、Slack worker Secretの値はcatalog parameterへ保存せず、直接実行プロセスの環境変数として渡してください。実Slack DMは送信しません。
 
 `api.integration.slack-session-attach`はDM確認済みの個人Slack identityで、永続SlackBot行を持たない`slack-home:<owner>`が署名付き`/start`のdry-runを認可できることと、live attachmentのない個人DM thread返信が新規session作成へフォールスルーせず再接続案内を返すことを検証します。さらにpreview pool上の実sessionがDMの`sessions`操作で「新しいスレッドで接続」Block Kit actionとして提示され、選択時にbotの新規root投稿が作られてその返却`ts`へsessionが永続的に割り当てられることをoffline simulatorで直接検証します。割当後はbot IDをまだ知らないproduction default workerと同じ検索条件でも、保存済みbot ID・session所有者・workspace/member本人確認をAPI側で再検証してexact attachmentだけを解決できることを確認します。DMに`thread_ts`のないトップレベル投稿が来た場合も、同じworkspace/member/channelのlive attachmentが一意なら保存済みthreadへ配送し、新規session作成へフォールスルーしないことをproduction simulator経路で確認します。異なるchannelからの直接配送を拒否し、個別secretを持たずdefault資格情報を明示選択する永続SlackBotへ再attachして、agent deliveryがAPIのoutboxへ`pending`で永続化された後、trace観測APIから連番に欠落のない`queued`・`claimed`・`delivered`イベント列を取得します。`E2E_EXPECT_DEFAULT_SLACK_CREDENTIAL_UNAVAILABLE=true`のpreviewではSlack deliveryも追加し、個別credential endpoint由来の空tokenではなく、明示したdefault credential経路で「default credential未設定」になることを検証します。この追加検証は実Slack APIを呼びません。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SLACK_WORKER_TOKEN`が必要で、session、検証用SlackBot、Slack identityは成功・失敗時ともcleanupします。
+
+短命の個人 API トークンで実行する場合、DM のセッション選択には `slackbot:simulate` に加え `slackbot:identities` が必要です。既定接続の Bot を有効化するときは専用 DM と確認済みメンバーに対象を限定するため、`slackbot:connection` も必要です。同じ接続上に全イベントを受け取る Bot が存在すると 409 になるため、経路が重ならない専用環境を使用してください。連携の確認だけでは選択ボタンは表示されません。実起動時の認証情報の利用には `credentials:use`、テスト終了時の Session 削除には `session:terminate` が必要です。
 
 ```bash
 cd e2e
@@ -258,6 +294,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.integration.notification-state-machine` は一時 Web Push subscription を作成し、決定的に失敗する鍵で2回配送を要求します。各要求が別 attempt として履歴に残る明示的 at-least-once 契約と、failed が delivered/clicked と同時に成立しないことを確認し、subscription を削除します。
 
+`api.auth.webhook-permissions` は一時チームと個人・チーム API トークン、Custom Webhook を作成する。セッションを起動しない条件で受信、鍵の再生成、移譲と失効を確認し、作成したリソースを削除する。
+
 `api.integration.webhook-config-state-machine` は一時 custom Webhook を paused で作成し、有効署名のイベントでもsessionが作られないこと、resume後だけPi sessionが1件永続化されること、再pause完了後のイベントが新しいsessionを作らないことを検証します。Webhook設定の検証をSession lifecycleから分離するためruntimeのactive到達は待ちません。`E2E_PARAM_LIVE_SESSION=true` と専用Session Manager poolを指す `E2E_PARAM_POOL` が必要です。Webhookとタグ付きsessionは成功・失敗を問わず削除します。
 
 `api.session.persistence-suspend-resume`も実セッションを起動する永続化E2Eです。Session Managerが2 replica以上、`sessionPersistence.backend: volume`、指定したACP agentが利用可能な環境を対象にします。実セッションを起動して課金されるチャットを1回行い、同時suspend、resume、会話履歴の復元を検証します。E2Eコンソールから単独実行すると自動的に有効になります。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定してください。`agent_type`の既定値は`claude-acp`です。
@@ -270,17 +308,21 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.claude-workspace-import-resume`は、手元のClaude Codeが生成したJSONLを公開import APIへ送り、所有権付きWorkspaceから`claude-acp` sessionを開始して以前の会話markerを回答できることを検証します。`E2E_PARAM_LIVE_SESSION=true`、preview専用の`E2E_PARAM_POOL`、ローカルJSONLを指す`E2E_PARAM_CLAUDE_TRANSCRIPT_PATH`、その会話だけが知る非秘匿markerを`E2E_PARAM_CLAUDE_RESUME_MARKER`へ指定してください。必要ならClaude credentialを投影する一時profileを`E2E_PARAM_SESSION_PROFILE_ID`、既存connectionを`E2E_PARAM_CONNECTION_ID`で選べます。JSONL本文はログへ出力しません。作成したsessionとWorkspaceは成功・失敗にかかわらず削除します。
 
-`api.session.workspace-authorization` は、個人・チームの Workspace を小さな JSONL から作成し、操作別トークンによる一覧・取得、別スコープと未付与操作の拒否、API トークン失効を確認します。作成したチーム、Workspace、トークンを削除し、実セッションは起動しません。
+`api.session.workspace-authorization` は、個人・チームの Workspace を小さな JSONL から作成し、操作別トークンによる一覧・取得、別スコープと未付与操作の拒否、旧 API 別名での権限分離、selector の越境拒否・同名競合、起動用 API トークン失効を確認します。作成したチーム、Workspace、トークンを削除し、実セッションは起動しません。
 
 `api.session.claude-workspace-import-infers-id`は、`sessionId`を含まないJSONLを`<claude-session-id>.jsonl`という名前で公開import APIへ送り、別の`session_id`指定なしでWorkspace名と復元用snapshotへIDが反映される経路を検証します。作成したWorkspaceは成功・失敗にかかわらず削除します。
 
-`api.session.route-state-machine` は XSM-03/XSM-09 専用シナリオとして外部 Session Manager に実セッションを作ります。dry-runで選択poolのtransportが`direct_session_runtime`であることを先に確認し、検索でactiveが観測された直後に公開routeのstatusがruntimeの準備完了を返すことを起動時と再開時に確認します。manager controlによるsuspend中はstatusがsuspendedを返し、読み取りのmessagesリクエストは転送されず再開中の応答になります。同じ公開IDの検索結果が一件であること、manager controlによるdelete後に検索とproxyの反復観測の両方からrouteが消えたままであることも確認します。チャットを送信せず、失敗時もセッションを削除します。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要です。previewではPR専用poolを指定してください。既定の`pi`はこのsuspend経路で会話のcheckpointを要求しません。`E2E_PARAM_AGENT_TYPE`で上書きできます。
+`api.session.mcp-permissions` は /mcp の tools/call で個人 Session を作成し、検索・状態取得・履歴取得・送信・削除の許可と旧権限・別人・失効後の拒否を確認します。管理者認証、専用 E2E_PARAM_POOL と E2E_PARAM_LIVE_SESSION=true が必要です。pi に課金対象になり得る短いメッセージを1件送り、作成した一時ユーザー、トークン、セッションを終了時に削除します。
+
+`api.session.grant` は専用 pool で個人セッションを開始し、操作別トークンの分離、旧汎用権限のみの拒否、チームからの越境拒否、失効を確認します。E2E_PARAM_LIVE_SESSION=true と E2E_PARAM_POOL が必要です。
+
+`api.session.route-state-machine` は XSM-03/XSM-09 専用シナリオとして外部 Session Manager に実セッションを作ります。dry-runで選択poolのtransportが`direct_session_runtime`であることを先に確認し、検索でactiveが観測された直後に公開routeのstatusがruntimeの準備完了を返すことを起動時と再開時に確認します。割当先 Runner によるsuspend中はstatusがsuspendedを返し、読み取りのmessagesリクエストは転送されず再開中の応答になります。同じ公開IDの検索結果が一件であること、manager controlによるdelete後に検索とproxyの反復観測の両方からrouteが消えたままであることも確認します。チャットを送信せず、失敗時もセッションを削除します。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要です。previewではPR専用poolを指定してください。既定の`pi`はこのsuspend経路で会話のcheckpointを要求しません。`E2E_PARAM_AGENT_TYPE`で上書きできます。
 
 `api.session.pool-weighted-routing` は `E2E_PARAM_MANAGER_ID` の online Session Manager に、一意な allocator labelを共有する一時poolを2つ作成します。既定profileのpool指定を隔離する一時profileを使い、各creator bindingをweight 1と9へ更新し、weight 0が拒否されること、poolを明示しないdry-run 100回で両poolが選ばれ、weight 9側の選択回数がweight 1側を上回ることを確認します。厳密な比率は要求しません。実Sessionや課金チャットは作成せず、Profile、Supplier、Poolは失敗時も削除します。
 
 `api.session.pool-supplier-weighted-routing` は同じ一時poolへ `E2E_PARAM_MANAGER_ID` と `E2E_PARAM_MANAGER_ID_2` の online Session Manager 2台をsupplierとして登録します。supplier weightを1と9へ設定し、weight 0が拒否されること、明示poolのdry-run 100回で両managerが選ばれ、weight 9側が多いことを確認します。厳密な比率は要求せず、実Sessionは作成しません。
 
-`api.session.team-pool` は、`E2E_PARAM_MANAGER_ID` で指定したインストール済み Session Manager が `E2E_PARAM_TEAM_ID` のteam所有であることを確認します。team IDを省略した場合は認証ユーザーの先頭teamを使います。一時的なteam manager登録と、同じteamへ`manage_and_use` bindingを持つPool、既存ManagerのSupplierを作成し、`available-session-pools` の選択team向け候補にそのPoolが現れることと、そのPoolを明示したteam scopeのPi Sessionがactive/runningになることを確認します。`E2E_PARAM_LIVE_SESSION=true`が必要です。Session、Supplier、Pool、一時Managerは失敗時も削除します。
+`api.session.team-pool` は、`E2E_PARAM_MANAGER_ID` で指定したインストール済み Session Manager が `E2E_PARAM_TEAM_ID` のteam所有であることを確認します。専用のteam IDを必ず指定します。Pi の起動には個人認証を継承しない一時的なチームプロファイルを使い、終了時に削除します。一時的なteam manager登録と、同じteamへ`manage_and_use` bindingを持つPool、既存ManagerのSupplierを作成し、`available-session-pools` の選択team向け候補にそのPoolが現れることと、そのPoolを明示したteam scopeのPi Sessionがactive/runningになることを確認します。`E2E_PARAM_LIVE_SESSION=true`が必要です。Session、Supplier、Pool、一時Managerは失敗時も削除します。
 
 `api.session.secret-authorized-routing` は XSM-06 専用シナリオです。一時profileが選択した settings Secret だけを実runtimeがroute capability経由で取得し、env/fileへ投影されることをone-time Secretとの照合で証明します。同じシナリオ内の独立したplain routeをsuspendして通常転送が拒否されること、resume後に同じ公開IDへ収束すること、delete後に検索とproxyから消えることを確認します。agent credentialの有無がroute guardの判定へ混ざらないよう2つのsessionを分離します。`E2E_PARAM_LIVE_SESSION=true` とpreview専用の `E2E_PARAM_POOL` が必要です。profile、settings Secret、sessionは成功・失敗を問わず削除します。
 
@@ -293,6 +335,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 `api.session.allocation-request-handoff` は XSM-02 専用シナリオです。公開要求を PR 専用 pool へ投入し、SM-01 runner claim を経て同じ公開 ID の runtime が active/running へ収束することと、検索結果に target が一件だけ現れることを確認します。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必須で、作成した session は失敗時も削除します。
 
 `api.session.runner-allocation-coordination` は XSM-01 専用です。`E2E_PARAM_LIVE_SESSION=true` と preview 専用の `E2E_PARAM_POOL` を指定して実 session を開始し、admin runner inventory 上で同じ session を所有する runner が常に高々1台で、allocation と runner がともに `running` へ収束すること、session 削除後に ownership 関連が消えることを確認します。失敗時も作成した session を cleanup します。
+
+`api.session.allocation-grant-boundary` は専用 Preview の `E2E_PARAM_POOL` と `E2E_PARAM_LIVE_SESSION=true` を指定し、実 Runner の確定後に汎用トークン・別 Pool の Runner・Manager による取得や結果送信を拒否し、現担当が変化しないことを検証します。テスト専用の登録と Session を終了時に削除します。 別の Runner 登録・Manager 接続・汎用 API トークンによる managed-files と template-snapshots の保存・取得の拒否も確認する。
 
 `api.session.missing-runner-recovery` は、接続中の preview Session Manager に一時 pool と fake runner を登録し、その runner が allocation を acknowledge したまま manager inventory に一度も現れない障害を決定論的に作ります。lease 期限後に allocation が再キューされ、旧 runner が admin inventory から `draining` tombstone として除外されることを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_MANAGER_ID`、同じ manager の接続 Secret から安全に渡した `E2E_SESSION_MANAGER_CONNECTION_TOKEN` が必要です。token はログへ出力しません。session、runner、専用 pool／supplier は成功・失敗時とも cleanup します。
 
@@ -311,7 +355,7 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 `api.session.s3-global-keyless-config` は preview の Session Manager Deployment と ServiceAccount を直接検査し、`s3` の共有 bucketを継承してWorkspaceだけが有効、session persistenceは無効、機能専用 bucketと静的AWS credentialがなく、ServiceAccount tokenと`eks.amazonaws.com/role-arn`が設定されていることを確認します。`E2E_SESSION_MANAGER_NAMESPACE`、`E2E_PARAM_S3_BUCKET`、`E2E_PARAM_S3_ROLE_ARN` が必要です。
 `api.session.workload-identity-chart` はローカルで Helm を実行し、Manager と Session Pod の AWS ロール、Google Cloud 認証設定、トークンの audience が独立してレンダリングされることを検証します。Session Pod 専用 ServiceAccount の必須条件と既存 Pod テンプレートとの併用も検証します。`E2E_HELM` で Helm 実行ファイルを指定できます。クラスタやクラウド認証情報は不要です。
 
-`api.session.workload-identity-profiles-chart` はローカル Helm で複数のプロファイル、専用 ServiceAccount の既定・明示作成と既存アカウントの参照 を検証します。`api.session.workload-identity-profiles` は同じ preview Manager の `artifacts`（実行者の個人 ID、ServiceAccount `wif-artifacts`、`stock: 2`）と `analytics`（テストのチーム ID、ServiceAccount `wif-analytics`）を使用します。テスト実行者には対象チームのプロファイルとワークスペースを作成・削除する権限が必要です。チーム所有の各リソースから WIF を継承する個人セッションも検証します。両スコープで使える専用 pool を用意し、Manager の AGENTAPI_SESSION_MANAGER_RUNNER_POOL にその pool を設定してください。検証中はこの pool を他のセッションで使用しないでください。セッション・待機 Pod を同時に起動できる容量、Pod を参照できる `E2E_KUBECTL` を用意してください。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE`、`E2E_PARAM_TEAM_ID` を指定します。テストは起動したセッションを削除します。
+`api.session.workload-identity-profiles-chart` はローカル Helm で複数のプロファイル、専用 ServiceAccount の既定・明示作成と既存アカウントの参照 を検証します。`api.session.workload-identity-profiles` は同じ preview Manager の `artifacts`（実行者の個人 ID、ServiceAccount `wif-artifacts`、`stock: 2`）と `analytics`（テストのチーム ID、ServiceAccount `wif-analytics`）を使用します。テスト実行者には対象チームのプロファイルとワークスペースを作成・削除する権限が必要です。チーム所有の各リソースから WIF を継承する個人セッションも検証します。両スコープで使える専用 pool を用意し、Manager の AGENTAPI_SESSION_MANAGER_RUNNER_POOL にその pool を設定してください。検証中はこの pool を他のセッションで使用しないでください。セッション・待機 Pod を同時に起動できる容量、Pod と Service の参照および `wait --for=delete service/...` が可能な `E2E_KUBECTL` を用意してください。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE`、`E2E_PARAM_TEAM_ID` を指定します。テストは起動したセッションを削除します。
 
 
 `api.session.s3-projected-web-identity` は `awsWebIdentity.roleArn` を設定した preview Manager の実 Pod で、SDK の環境変数と投影トークンの audience・ServiceAccount subject を照合します。`E2E_SESSION_MANAGER_NAMESPACE`、`E2E_PARAM_S3_ROLE_ARN`、必要に応じて `E2E_PARAM_TOKEN_AUDIENCE`（既定 `sts.amazonaws.com`）を指定します。IAM がその ServiceAccount を信頼している場合は `E2E_PARAM_VERIFY_STS=true` で実際の AWS STS 交換も検証します。kubectl には Pod の読み取りと pods/exec が必要です。JWT 全体と STS の応答はログに出力しません。Kubernetes リソースは作成しません。
@@ -339,7 +383,7 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.acp-cancel`はPR専用pool上の実ACPセッションでbash toolと同じ`executor-client`経路からTERMを無視するbash親子を起動し、さらにCodexへ実際の`sleep 300` terminalを開始させます。実ACP turnへの`session/cancel`後20秒以内にexecutor内のbash親子と`sleep 300`の全PIDが消滅し、tool call（adapterがasync taskを通知した場合はそのtaskも）が`cancelled`へ収束してbridgeが`stable`へ戻ることを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE`が必須で、`E2E_PARAM_AGENT_TYPE`の既定値は`codex-acp`です。作成したsessionは失敗時も削除を試みます。
 
-`api.session.acp-gateway-auth` は専用 pool の Codex、Claude、Pi セッションで gateway 認証の対応差、再接続後の状態取得、取消、期限、完了、応答・SSE・履歴・Pod ログへの資格情報の非露出を検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` が必要です。専用のダミー資格情報を使い、モデルへの prompt は送信しません。
+`api.session.acp-gateway-auth` は専用 pool の Codex、Claude、Pi セッションで gateway 認証の対応差、再接続後の状態取得、取消、期限、完了、応答・SSE・履歴・Pod ログへの資格情報の非露出を検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` が必要です。対話用の能力として `auth.gateway` のみを指定した一時プロファイルで、各アダプターの初期化時の提示内容も確認します。専用のダミー資格情報を使い、モデルへの prompt は送信しません。
 
 `api.session.acp-profile-launch-capabilities` は一時プロファイルを使って Pi を手動起動し、同じプロファイルのスケジュールも実行します。それぞれの ACP initialize に選択した capability が反映され、Pi 非対応の capability が送信されないことを確認します。`E2E_PARAM_LIVE_SESSION=true` と preview 専用の `E2E_PARAM_POOL` が必要です。作成したセッション、スケジュール、プロファイルは終了時に削除します。
 `api.session.acp-launch-capability-defaults` は ACP 設定を省略した一時プロファイルで Codex を起動し、手動起動の initialize が質問機能だけを通知し、同じプロファイルのスケジュール実行ではすべて無効になることを確認します。同じ preview 専用 Pool と live session の設定が必要です。作成したリソースは終了時に削除します。
@@ -368,7 +412,7 @@ negotiation と Pi v1 の両シナリオを preview で実行する場合は `E2
 
 `api.session.acp-compaction-visibility`はPR専用の永続化pool上で実Codex ACP sessionに`/compact`を送り、標準`compaction_update`が記録される一方、compaction summaryが`user_message_chunk`（画面上のYou）や`Compact conversation` synthetic tool callへフォールバックしないことを確認します。さらにsessionをsuspend/resumeし、復元後のtranscriptにも compaction の ID・状態・イベント内容と同じ表示境界が維持されることを検証します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必須で、課金turnを使用し、作成したsessionは失敗時も削除します。
 
-`api.session.storage-tag-namespace`は、一時StorageとProfileを作成し、同じStorageがrepositoryタグごとに別のnamespaceへ解決されることをdry-runと実セッションのファイル同期で検証します。さらに最初のrepositoryでセッションを再作成し、以前のファイルが復元されることと、別repositoryのnamespaceが維持されることを確認します。チャットメッセージは送信しません。既定では`fly-dev` pool、`codex-acp`、公開repositoryの`ccplant/ccplant`と`ccplant/ccplant-deploy`を使います。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定し、必要に応じて`E2E_PARAM_POOL`、`E2E_PARAM_AGENT_TYPE`、`E2E_PARAM_REPOSITORY_A`、`E2E_PARAM_REPOSITORY_B`を上書きしてください。
+`api.session.storage-tag-namespace`は、一時StorageとProfileを作成し、同じStorageがrepositoryタグごとに別のnamespaceへ解決されることをdry-runと実セッションのファイル同期で検証します。さらに最初のrepositoryでセッションを再作成し、以前のファイルが復元されることと、別repositoryのnamespaceが維持されることを確認します。チャットメッセージは送信しません。既定では`fly-dev` pool、`codex-acp`、公開repositoryの`ccplant/ccplant`と`ccplant/addons`を使います。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定し、必要に応じて`E2E_PARAM_POOL`、`E2E_PARAM_AGENT_TYPE`、`E2E_PARAM_REPOSITORY_A`、`E2E_PARAM_REPOSITORY_B`を上書きしてください。
 
 `api.integration.storage-state-machine`は、一時Storageがready時だけdry-run attachとfile writeを許し、削除後はattach・writeを拒否してmetadataが復活しないことを直接検証します。実セッションやSession Managerは使用せず、作成したStorageは成功・失敗時とも削除します。
 
@@ -404,7 +448,8 @@ ccplant session-manager install \
 
 `frontend.session.source-clone-ui` は active session の操作メニューから「このセッションから新しく開始」を選び、複製元を残す案内が表示され、開始リクエストへ `src_session_id` が設定されることをブラウザUIで確認します。API応答はブラウザ内で固定し、実sessionは作成しません。復元処理とsource保持のlive確認は `api.session.source-clone` が担当します。
 
-`api.auth.attempt-state-machine` は `E2E_PARAM_MANAGER_ID` で指定した PR 専用 Kubernetes Session Manager で Codex と Antigravity の認証 worker を起動し、challenge、同一資格情報に対する競合開始の拒否、キャンセル、別 ID での再試行、旧試行を再キャンセルしても新試行が維持されることを確認します。対象 API には worker から到達可能な callback base URL が必要です。テストは外部プロバイダーにログインせず、作成した試行は失敗時もキャンセルします。preview のストアに残る終端試行レコードは環境の後片付けで確認してください。
+`api.auth.attempt-state-machine` は一時チームと操作別の短期トークンを作り、両プロバイダーの旧汎用権限・チーム専用トークンの拒否、失効、Manager 指定を確認します。Antigravity は入力専用トークンでテスト文字列を送り、取消後に拒否されることも検証します。 `E2E_PARAM_MANAGER_ID` で指定した PR 専用 Kubernetes Session Manager で Codex と Antigravity の認証 worker を起動し、challenge、同一資格情報に対する競合開始の拒否、キャンセル、別 ID での再試行、旧試行を再キャンセルしても新試行が維持されることを確認します。対象 API には worker から到達可能な callback base URL が必要です。テストは外部プロバイダーにログインせず、作成した試行は失敗時もキャンセルします。preview のストアに残る終端試行レコードは環境の後片付けで確認してください。
+`E2E_PARAM_AUTH_CHALLENGE_FIXTURE=true` の場合は `E2E_PARAM_MANAGER_NAMESPACE=ccplant-pr-<PR番号>` を指定し、当該試行の Pod 内でテスト用 challenge を通知します。worker の資格は Pod 外に取り出しません。
 
 `api.auth.token-state-machine` は personal API tokenを短い期限付きで作成し、期限前だけ認証できること、期限到達後は拒否されること、別tokenを明示revoke/deleteした後に反復しても再受理されないことを検証します。実sessionやSession Manager poolは使用せず、作成したtokenは成功・失敗時とも削除します。
 
@@ -469,3 +514,20 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 リソース作成は不要です。
 
 `api.session.slack-web-api-proxy` は preview の Session Pod から Slack の `auth.test` を Unix ソケット経由で呼び出し（curl の GET とフォーム POST、Node の GET）、ダミーの Bot トークンに対する Slack の応答が返ることを確認します。続いてプロファイルから汎用転送の許可を外し、同じセッションで 403 を確認します。Slack への投稿は発生しません。 `E2E_PARAM_LIVE_SESSION=true`、専用の `E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。作成したセッション、プロファイル、シークレットは終了時に削除します。
+
+`api.auth.credential-permissions` は本人の資格情報のメタデータ取得と一時チームの資格情報の作成・取得・削除、個人への越境拒否、旧権限だけの新規トークンの拒否、失効を確認します。作成した資格情報・トークン・チームは終了時に削除します。
+`api.auth.sandbox-policy-permissions` は個人ポリシーで作成・一覧・取得・更新・Profile 割当を個別に許可し、汎用権限、Domain 参照、失効済みトークンを拒否することを確認します。一時 Profile、Policy とトークンを削除します。`api.auth.sandbox-domain-team-scope` は Policy のチーム越境も検証します。
+
+`api.auth.slack-identity-permissions` は未連携の専用 Preview 主体で一時カスタム連携を作成し、操作別トークンの許可・拒否、Settings の非開示、ワークスペース・メンバー・接続の変更競合、解除と失効を確認します。既存連携があれば中断し、自分で作成した連携とトークンを削除します。実 Slack への送信、Worker 資格情報、セッション起動は不要です。
+
+`api.session.one-time-secret` は専用 Preview の pool と live_session=true で実行します。使い捨ての個人セッションで自動生成した値だけを消費し、v19 の権限分離、越境拒否、再認可時の有効期限上限と二重更新、トークン失効を確認します。
+
+### api.auth.google-connection-permissions
+
+専用 Preview で一時的な管理者・一般ユーザー、各トークン、ログイン画面に表示しない架空の Google 接続を作成する。旧権限の拒否、管理者要件、本人の連携開始、接続無効化、state の再利用拒否、トークン削除後の拒否を検証する。実在ユーザーは連携しない。無効化後にダミーのコードで callback を呼び、外部交換前に拒否されることを確認する。作成した主体、接続、トークン、ユーザーは終了時に削除する。
+
+`api.settings.memory-grant` は一意なテスト用データを個人・チーム別に保存し、検索・参照、他チームの拒否、更新・削除時の版競合、トークン取消後の拒否を確認します。検索はテストのマーカーに限定し、作成した ID のみを削除します。
+
+`api.settings.team-membership` は管理者認証でテスト専用ユーザーとチーム、短期トークンを作成し、直接付与、ロール変更、競合、解除時のチームスコープとトークン失効を確認します。GitHub の所属や外部サービスを変更せず、テスト後に作成データを削除します。
+
+`api.settings.system-settings-grant` は専用 Preview の管理者で一時トークンを発行し、参照・履歴一覧・更新の分離、失効、版競合を確認します。実環境の設定を保存しないよう更新には一致しない基底版を使用します。

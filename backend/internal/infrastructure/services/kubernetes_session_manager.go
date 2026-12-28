@@ -29,9 +29,12 @@ import (
 	coreRunner "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	infrasessionallocation "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/sessionallocation"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	personalapikey "github.com/takutakahashi/agentapi-proxy/internal/usecases/personal_api_key"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"github.com/takutakahashi/agentapi-proxy/pkg/logger"
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
@@ -627,7 +630,7 @@ func (m *KubernetesSessionManager) resolveAutoSuspendPolicy(ctx context.Context,
 		if req.Scope == entities.ScopeTeam && req.TeamID != "" {
 			settingsName = req.TeamID
 		}
-		settings, err := m.settingsRepo.FindByName(ctx, settingsName)
+		settings, err := m.settingsRepo.FindByName(settingsaccess.Launch(ctx, settingsName), settingsName)
 		if err == nil && settings.AutoSuspend() != nil {
 			policy := settings.AutoSuspend()
 			if !policy.Enabled {
@@ -967,8 +970,14 @@ func requestParentSessionCheckpoint(ctx context.Context, runtime *sessionsetting
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+runtime.Token)
-	resp, err := http.DefaultClient.Do(req)
+	if runtime.CheckpointToken != "" {
+		req.Header.Set("X-Checkpoint-Token", runtime.CheckpointToken)
+	} else {
+		req.Header.Set("Authorization", "Bearer "+runtime.Token)
+	}
+	client := *http.DefaultClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -1795,11 +1804,12 @@ func (m *KubernetesSessionManager) PurgeStaleStockSessions(ctx context.Context) 
 // source of truth because every session workload owns one, and removing the
 // marker keeps active runners out of all stock selectors across manager restarts.
 func (m *KubernetesSessionManager) ClaimPoolStockSession(ctx context.Context, sessionID, runnerToken string, settings *sessionsettings.SessionSettings) error {
+	settings = settings.StockMetadata()
 	var parentRuntime *sessionsettings.ParentRuntimeConfig
 	if settings != nil {
 		parentRuntime = settings.ParentRuntime
 	}
-	if parentRuntime == nil || !parentRuntime.Enabled || parentRuntime.Endpoint == "" || parentRuntime.SessionID == "" || parentRuntime.ManagerID == "" || parentRuntime.Token == "" || parentRuntime.Generation <= 0 {
+	if parentRuntime == nil || !parentRuntime.Enabled || parentRuntime.Endpoint == "" || parentRuntime.SessionID == "" || parentRuntime.ManagerID == "" || parentRuntime.CheckpointToken == "" || parentRuntime.Generation <= 0 {
 		return fmt.Errorf("invalid parent runtime")
 	}
 	credential, err := m.client.CoreV1().Secrets(m.namespace).Get(ctx, runnerCredentialSecretName(sessionID), metav1.GetOptions{})
@@ -1832,7 +1842,7 @@ func (m *KubernetesSessionManager) ClaimPoolStockSession(ctx context.Context, se
 			}
 			if stored.ParentRuntime == nil || stored.ParentRuntime.SessionID != parentRuntime.SessionID ||
 				stored.ParentRuntime.Generation != parentRuntime.Generation ||
-				subtle.ConstantTimeCompare([]byte(stored.ParentRuntime.Token), []byte(parentRuntime.Token)) != 1 ||
+				subtle.ConstantTimeCompare([]byte(stored.ParentRuntime.CheckpointToken), []byte(parentRuntime.CheckpointToken)) != 1 ||
 				stored.Session.UserID != settings.Session.UserID || stored.Session.Scope != settings.Session.Scope ||
 				stored.Session.TeamID != settings.Session.TeamID ||
 				stored.Session.WorkloadIdentityTeamID != settings.Session.WorkloadIdentityTeamID {
@@ -4102,7 +4112,7 @@ func (m *KubernetesSessionManager) defaultAgentTypeForRequest(ctx context.Contex
 		settingsName = req.UserID
 	}
 	if settingsName != "" && m.settingsRepo != nil {
-		settings, err := m.settingsRepo.FindByName(ctx, settingsName)
+		settings, err := m.settingsRepo.FindByName(settingsaccess.Launch(ctx, settingsName), settingsName)
 		if err != nil {
 			log.Printf("[K8S_SESSION] Warning: failed to read default agent type for %s: %v", settingsName, err)
 		} else if agentType := settings.DefaultAgentType(); agentType != "" {
@@ -5137,6 +5147,9 @@ func (m *KubernetesSessionManager) resolveSandboxParams(ctx context.Context, req
 	policy, err := m.sandboxPolicyRepo.GetByID(ctx, req.Sandbox.PolicyID)
 	if err != nil {
 		log.Printf("[K8S_SESSION] sandbox policy %s unavailable; enforcing deny-all: %v", req.Sandbox.PolicyID, err)
+		return &entities.SandboxParams{Enabled: true}
+	}
+	if policy == nil || policy.ID() != req.Sandbox.PolicyID || !policy.MatchesDestination(req.Scope, req.UserID, req.TeamID) {
 		return &entities.SandboxParams{Enabled: true}
 	}
 	effective.PolicyVersion = policy.DomainVersion()
@@ -6747,6 +6760,10 @@ func (m *KubernetesSessionManager) SetUserFileRepository(repo portrepos.UserFile
 // Kubernetes Secret, so that pre-KV credentials are not lost during the
 // transition. Files already present from the KV store take precedence.
 func (m *KubernetesSessionManager) loadCredentialFiles(ctx context.Context, owner string) ([]sessionsettings.ManagedFile, string) {
+	ctx = auth.CredentialRuntimeContext(ctx, owner)
+	if !auth.CredentialGranted(ctx, owner, entities.PermissionCredentialsUse) {
+		return nil, ""
+	}
 	secretName := fmt.Sprintf("agentapi-agent-files-%s", sanitizeLabelValue(owner))
 	var files []sessionsettings.ManagedFile
 
@@ -6757,6 +6774,9 @@ func (m *KubernetesSessionManager) loadCredentialFiles(ctx context.Context, owne
 	}
 
 	if secret, err := m.client.CoreV1().Secrets(m.namespace).Get(ctx, secretName, metav1.GetOptions{}); err == nil && len(secret.Data) > 0 {
+		if !auth.CredentialOwnerMatches(owner, secret.Annotations, secret.Labels) {
+			return files, secretName
+		}
 		legacy := sessionsettings.SecretDataToFiles(secret.Data)
 		if len(legacy) > 0 {
 			seen := make(map[string]bool, len(files))
@@ -8366,8 +8386,8 @@ fi`,
 	// credential selector above controls authentication files only. The
 	// repository is backed by the application KV store so the API and execution
 	// plane always read the same source of truth.
-	if (req.Scope == entities.ScopeUser || req.Scope == "") && req.UserID != "" && m.userFileRepo != nil {
-		userFiles, userFilesErr := m.userFileRepo.List(ctx, req.UserID)
+	if grant, ok := auth.AuthorizeUserFileUse(ctx, session.id, req); ok && m.userFileRepo != nil {
+		userFiles, userFilesErr := m.userFileRepo.ForSession(ctx, session.id, req.UserID, grant)
 		if userFilesErr != nil {
 			log.Printf("[K8S_SESSION] Warning: failed to load user files for %s: %v", req.UserID, userFilesErr)
 		} else {
@@ -8407,7 +8427,8 @@ fi`,
 	// The profile IDs and SettingsTeamID are server-resolved launch capabilities,
 	// so this keeps both environment and file projections scoped to the same
 	// immutable selection used by the session-local settings-secret API.
-	m.applyProfileSecretProjections(ctx, session.id, req, settings)
+	grant := authorizeProfileProjection(session.id, req, settings)
+	m.applyProfileSecretProjections(ctx, session.id, req, settings, grant)
 
 	// When CycleMessage is set, write the message into /tmp/check/CYCLE_ENABLED so
 	// the provisioner creates it on startup.  The cycle command reads the message
@@ -8462,15 +8483,17 @@ fi`,
 	return settings
 }
 
-func (m *KubernetesSessionManager) applyProfileSecretProjections(
-	ctx context.Context,
-	sessionID string,
-	req *entities.RunServerRequest,
-	settings *sessionsettings.SessionSettings,
-) {
-	if m.settingsRepo == nil || req == nil || settings == nil || (len(req.ProfileSecretReferences) == 0 && len(req.ProfileSecretIDs) == 0) {
-		return
-	}
+// A launch request is internal. Its references were resolved from each
+// profile in the inheritance chain, never from the runtime's query.
+type profileProjectionGrant struct {
+	request                     *entities.RunServerRequest
+	destination                 *sessionsettings.SessionSettings
+	session, owner, team, scope string
+	generation                  int64
+	refs                        []entities.ProfileSecretReference
+}
+
+func authorizeProfileProjection(sessionID string, req *entities.RunServerRequest, settings *sessionsettings.SessionSettings) profileProjectionGrant {
 	refs := append([]entities.ProfileSecretReference(nil), req.ProfileSecretReferences...)
 	if len(refs) == 0 {
 		settingsName := settingsNameForRequest(req)
@@ -8478,26 +8501,53 @@ func (m *KubernetesSessionManager) applyProfileSecretProjections(
 			refs = append(refs, entities.ProfileSecretReference{SettingsName: settingsName, SecretID: id})
 		}
 	}
+	g := profileProjectionGrant{request: req, destination: settings, session: sessionID, owner: req.UserID, team: req.TeamID, scope: string(req.Scope), refs: refs}
+	if req.ParentRuntime != nil {
+		g.generation = req.ParentRuntime.Generation
+	}
+	return g
+}
+
+func (g profileProjectionGrant) allows(id string, req *entities.RunServerRequest, settings *sessionsettings.SessionSettings) bool {
+	if id == "" || g.session != id || g.request != req || req == nil || g.destination != settings || settings == nil || settings.Session.ID != id || req.UserID != g.owner || req.TeamID != g.team || string(req.Scope) != g.scope {
+		return false
+	}
+	if req.ParentRuntime != nil {
+		return req.ParentRuntime.SessionID == id && req.ParentRuntime.Generation == g.generation
+	}
+	return g.generation == 0
+}
+
+func (m *KubernetesSessionManager) applyProfileSecretProjections(
+	ctx context.Context,
+	sessionID string,
+	req *entities.RunServerRequest,
+	settings *sessionsettings.SessionSettings,
+	grant profileProjectionGrant,
+) {
+	if m.settingsRepo == nil || !grant.allows(sessionID, req, settings) || len(grant.refs) == 0 {
+		return
+	}
 	occupiedPaths := make(map[string]struct{}, len(settings.Files))
 	for _, file := range settings.Files {
 		occupiedPaths[file.Path] = struct{}{}
 	}
 	envCount, fileCount := 0, 0
 	settingsCache := make(map[string]*entities.Settings)
-	for _, ref := range refs {
+	for _, ref := range grant.refs {
 		if ref.SettingsName == "" || ref.SecretID == "" {
 			continue
 		}
 		stored, loaded := settingsCache[ref.SettingsName]
 		if !loaded {
 			var err error
-			stored, err = m.settingsRepo.FindByName(ctx, ref.SettingsName)
+			stored, err = m.settingsRepo.FindByName(settingsaccess.Launch(ctx, ref.SettingsName), ref.SettingsName)
 			if err != nil {
 				log.Printf("[K8S_SESSION] Warning: failed to resolve profile Secret projections for session %s: %v", sessionID, err)
 			}
 			settingsCache[ref.SettingsName] = stored
 		}
-		if stored == nil {
+		if stored == nil || stored.Name() != ref.SettingsName || !grant.allows(sessionID, req, settings) {
 			continue
 		}
 		for _, secret := range stored.SecretSettings() {
@@ -8615,7 +8665,7 @@ func (m *KubernetesSessionManager) setTeamGitHubInstallationToken(
 		return
 	}
 
-	teamSettings, err := m.settingsRepo.FindByName(ctx, req.TeamID)
+	teamSettings, err := m.settingsRepo.FindByName(settingsaccess.Launch(ctx, req.TeamID), req.TeamID)
 	if err != nil {
 		return
 	}
@@ -8860,10 +8910,16 @@ func (m *KubernetesSessionManager) deleteOneshotSettingsSecret(ctx context.Conte
 
 // readSettingsPatch reads the settings.json from an agentapi-settings-* Secret
 // and returns it as a SettingsPatch. Returns nil if the secret does not exist or cannot be parsed.
-func (m *KubernetesSessionManager) readSettingsPatch(ctx context.Context, secretName string) *settingspatch.SettingsPatch {
+func (m *KubernetesSessionManager) readSettingsPatch(ctx context.Context, secretName, owner string) *settingspatch.SettingsPatch {
 	client, namespace := m.client, m.namespace
 	if m.settingsSecretClient != nil {
 		client, namespace = m.settingsSecretClient, m.settingsSecretNamespace
+	}
+	if !settingsaccess.Allows(ctx, owner) {
+		return nil
+	}
+	if owner == "base" {
+		ctx = authzscope.WithBaseSettingsRead(ctx, namespace, secretName)
 	}
 	secret, err := client.CoreV1().Secrets(namespace).Get(ctx, secretName, metav1.GetOptions{})
 	if err != nil {
@@ -8874,6 +8930,25 @@ func (m *KubernetesSessionManager) readSettingsPatch(ctx context.Context, secret
 	}
 	data, ok := secret.Data["settings.json"]
 	if !ok {
+		return nil
+	}
+	var doc struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(data, &doc) != nil {
+		return nil
+	}
+	label := secret.Labels["agentapi.proxy/settings-name"]
+	// Unmanaged launch patches predate JSON ownership. A selected org/slug
+	// was stored as org-slug. Never use this compatibility path for managed
+	// Settings or to override explicit ownership.
+	if doc.Name == "" && label == "" && secret.Labels["agentapi.proxy/settings"] != "true" {
+		legacyKey := strings.Replace(owner, "/", "-", 1)
+		if owner == "base" || (legacyKey == sanitizeSecretName(owner) && secret.Name == "agentapi-settings-"+legacyKey) {
+			doc.Name = owner
+		}
+	}
+	if settingsaccess.StoredName(doc.Name, label, secret.Annotations) != owner || label != "" && label != sanitizeLabelValue(owner) {
 		return nil
 	}
 	patch, err := settingspatch.FromJSON(data)
@@ -8923,11 +8998,14 @@ func (m *KubernetesSessionManager) readLegacyBaseMCPPatch(ctx context.Context, s
 // The repository is responsible for storage details such as encrypted_env_vars, so
 // session startup receives plaintext values before merge/materialize.
 func (m *KubernetesSessionManager) readSettingsPatchByName(ctx context.Context, settingsName string) *settingspatch.SettingsPatch {
-	if settingsName == "" {
+	if settingsName != "base" {
+		ctx = settingsaccess.Launch(ctx, settingsName)
+	}
+	if !settingsaccess.Allows(ctx, settingsName) {
 		return nil
 	}
 	secretName := fmt.Sprintf("agentapi-settings-%s", sanitizeSecretName(settingsName))
-	rawPatch := m.readSettingsPatch(ctx, secretName)
+	rawPatch := m.readSettingsPatch(ctx, secretName, settingsName)
 	if m.settingsRepo == nil {
 		return rawPatch
 	}
@@ -9035,9 +9113,9 @@ func (m *KubernetesSessionManager) resolveSettings(
 	if m.k8sConfig.SettingsBaseSecret != "" {
 		var base *settingspatch.SettingsPatch
 		if m.k8sConfig.SettingsBaseSecret == "agentapi-settings-base" {
-			base = m.readSettingsPatchByName(ctx, "base")
+			base = m.readSettingsPatchByName(settingsaccess.Base(ctx), "base")
 		} else {
-			base = m.readSettingsPatch(ctx, m.k8sConfig.SettingsBaseSecret)
+			base = m.readSettingsPatch(settingsaccess.Base(ctx), m.k8sConfig.SettingsBaseSecret, "base")
 		}
 		if base != nil {
 			layers = append(layers, *base)
@@ -9140,7 +9218,7 @@ func (m *KubernetesSessionManager) resolvePreferredTeamID(ctx context.Context, r
 	userPatch := m.readSettingsPatchByName(ctx, req.UserID)
 	if userPatch == nil {
 		userSecretName := fmt.Sprintf("agentapi-settings-%s", sanitizeSecretName(req.UserID))
-		userPatch = m.readSettingsPatch(ctx, userSecretName)
+		userPatch = m.readSettingsPatch(settingsaccess.Launch(ctx, req.UserID), userSecretName, req.UserID)
 	}
 	if userPatch == nil || userPatch.PreferredTeamID == "" {
 		return ""

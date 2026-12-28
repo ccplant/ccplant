@@ -105,6 +105,7 @@ func restartContext(t *testing.T, user, body, key string) (echo.Context, *httpte
 	ctx.SetParamNames("sessionId")
 	ctx.SetParamValues("one")
 	ctx.Set("authz_context", &auth.AuthorizationContext{User: entities.NewUser(entities.UserID(user), entities.UserTypeAPIKey, user), PersonalScope: auth.PersonalScopeAuth{UserID: user, CanRead: true, CanCreate: true}})
+	authenticateSessionFixture(ctx)
 	return ctx, w
 }
 func TestRestartReloadsWholeSettingsAfterStopping(t *testing.T) {
@@ -216,7 +217,7 @@ func TestRestartHoldAndOwnerAuthorization(t *testing.T) {
 		t.Fatalf("hold not enforced: %v", err)
 	}
 	other, _ := restartContext(t, "bob", `{}`, "id")
-	if _, _, err := c.restartConfiguration(other); err == nil || err.(*echo.HTTPError).Code != 403 {
+	if _, _, err := c.restartConfiguration(other, entities.PermissionSessionRestartStatus); err == nil || err.(*echo.HTTPError).Code != 403 {
 		t.Fatalf("owner check failed: %v", err)
 	}
 }
@@ -225,7 +226,7 @@ func TestRestartHoldAllowsAuthenticatedWorkerDeletion(t *testing.T) {
 	store := &restartStoreStub{cfg: core.Configuration{SessionID: "one", UserID: "alice", Scope: "user", Phase: "paused"}}
 	c := NewSessionController(nil, nil, WithSessionRunnerStore(store))
 	ctx, _ := restartContext(t, "bob", `{}`, "id")
-	ctx.Set(workerAuthorizedDeleteContextKey, true)
+	ctx.Set(workerAuthorizedDeleteContextKey, workerSessionGrant{req: ctx.Request(), id: ctx.Param("sessionId"), op: "DeleteSession", reconciler: true})
 	if err := c.checkRestartHold(ctx); err != nil {
 		t.Fatalf("worker deletion must bypass restart hold and owner check: %v", err)
 	}

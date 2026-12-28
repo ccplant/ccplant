@@ -12,7 +12,7 @@
 | セッションの templateize・Workspace 保存、起動時のソースセッションからの保存 | Create | 新規 ID と保存先。ソースセッションを使う場合は、その操作の Session 認可も要求 |
 | Claude import | Import | 新規 ID と保存先、インポートするスナップショット |
 | セッション起動時の ID 指定、Workspace selector、dry-run、SlackBot 経由の起動 | Use | 解決済み ID、版、ready 状態、スナップショット、起動先スコープ。selector の候補取得も Use の可視範囲で制限 |
-| テンプレート化済みセッションの案内で行う検索 | List | 現在のリクエストで参照できるテンプレートだけを返す |
+| テンプレート化済みセッションの案内で行う検索 | Read（ID 指定）、List（検索） | 現在のリクエストで参照できるテンプレートだけを返す |
 | preparing の確定・復旧、失敗時の後始末、利用回数の記録 | 操作ごとの内部許可証 | 対象の世代・版、元の処理を識別する情報、許された状態遷移または更新フィールド |
 
 ## 許可証の発行と消費
@@ -35,5 +35,21 @@
 
 1. 実装の最初に、現在のルート、認証ミドルウェア、起動・委任経路を通した実効権限を操作別に確定する。旧形式の API トークンを復元する境界でのみ、その表に従ってテンプレート権限を継承する。新規トークンには操作別の権限を明示する。セッション自体を操作する経路では、その Session 権限も引き続き照合する。
 2. Go テストで許可証のゼロ値、別リクエスト・操作・対象・起動先への転用、旧トークンの実効権限、新規トークンの明示権限、版競合と削除・再作成を確認する。復旧と利用回数更新では、対象と更新可能なフィールドをテストする。
-3. `verification/session_context_template/verify.sh` で既存のライフサイクルモデルと WorkspaceGrant モデルを実行する。後者は WorkspaceGrant.Matches と WorkspaceLaunchGrant.Matches、および DB の版照合に対応する。認証・所属判定が成功した後の許可証を起点に、別リクエスト、別操作、別対象、古い版、別起動先の拒否を各 2 値で確認する。所属判定と復旧本体は Go テストで確認する。
+3. `verification/session_context_template/verify.sh` で既存のライフサイクルモデルと WorkspaceGrant モデルを実行する。後者は WorkspaceGrant.Matches と WorkspaceLaunchGrant.Matches、および DB の版照合に対応する。認証・所属判定が成功した後の許可証を起点に、別リクエスト、別操作、別対象、状態、世代、スコープ、古い版、別起動先の拒否を各 2 値で確認する。所属判定と復旧本体は Go テストで確認する。
 4. 実装後に専用 Preview を作り、`e2e/scenarios/api/session_context_template_state_machine_test.go` の状態遷移に加えて、本人・チーム内の成功、個別 GET と一覧・selector の越境拒否、所属解除後の起動拒否、明示的な個人復元、旧・新トークンの差を検証する。競合は Go テストで確定順序を制御し、Preview では競合時の API 応答も確認する。
+
+## 実装と検証の対応
+
+`internal/app/router.go` と `SessionController.RegisterRoutes` の両 API 別名を照合した。個人は本人、チームは所属チームで判定する。チーム専用トークンには発行者の個人スコープを渡さない。管理者専用操作はない。管理者の個別チーム参照例外は維持し、名前付きトークンには操作の明示付与を要求する。空の scope は所有者 ID が一致し team_id が空の場合だけ個人として扱う。
+
+| 入口と主体 | 移行前の判定 | 発行と消費 | 回帰テスト |
+|---|---|---|---|
+| 個人・チームの両 API での一覧、取得、編集、削除 | 認証と所有範囲 | AuthorizeWorkspaceList → Scope/Allows、AuthorizeWorkspace → Matches、更新・削除時の UID と版の条件 | TestWorkspaceAuthorization、TestUpdateWorkspaceReplacesTags、TestKubernetesSessionContextTemplateRepositoryCRUD |
+| 本人・所属チームの templateize、workspace 保存、復旧 | 元セッションの変更権限 | Create → createWorkspace、finalizeWorkspaceReservation、rollbackWorkspaceReservation | TestRecoverPendingContextTemplatePublishesRouteBeforeReady |
+| Claude import、src_session_id | セッション作成、所有範囲、元セッションの参照 | Import または Create と Use → 保存、起動 | TestWorkspaceAuthorization、TestResolveStartWorkspaceRejectsConflictingSources |
+| /start と dry-run、委任起動 | セッション作成と復元先 | selector が選んだ Use の版を Get と照合し、LaunchGrant を checkWorkspaceLaunch と recordContextTemplateUse で照合 | TestWorkspaceSelectorRejectsChangedVersion、TestWorkspaceLaunchGrantBindsRequestDestinationAndVersion |
+| Manager の template-snapshots PUT / GET | Manager 認証と runtime route | authorizeManagerSnapshot → saveTemplateSnapshot / loadTemplateSnapshot。PUT は preparing の元セッション、GET は割当済み ready のみ | TestManagerTemplateSnapshotBindsWorkspaceToSessionRoute、TestManagerSnapshotGrantBinding |
+
+Workspace 権限の旧形式判定は保存済み permission_version が 3 未満の場合に限る。旧 CRUD と一覧は認証済み主体の所有範囲に限定し、Import と Use は旧作成権限を必要とする。TestAPITokenProfilePermissionVersion と TestWorkspacePermissionsRequireExplicitGrant で復元境界と実効権限を確認する。Preview の TestWorkspaceAuthorization は新規トークンと旧 API 別名を検証する。公開 API から旧形式のトークンは発行できない。
+
+WorkspaceGrant.tla の request は認証スナップショット、operation は Go の型引数、target は ID と snapshot、generation は StorageUID と作成日時、scope は所有者・チーム、status は保存状態、version は ResourceVersion、destination は復元先に対応する。各照合を一つずつ無効化し GrantBinding の反例を確認する。

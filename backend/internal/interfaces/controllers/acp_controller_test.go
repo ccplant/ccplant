@@ -194,6 +194,7 @@ func setupEchoContext(e *echo.Echo, method, path, body string, userID string) (e
 		},
 	}
 	c.Set("authz_context", authzCtx)
+	authenticateSessionFixture(c)
 	return c, rec
 }
 
@@ -630,6 +631,7 @@ func TestACPController_DirectRuntimeSSEUsesOutboundTunnel(t *testing.T) {
 	e := echo.New()
 	e.GET("/acp", func(c echo.Context) error {
 		c.Set("authz_context", &auth.AuthorizationContext{PersonalScope: auth.PersonalScopeAuth{UserID: "user1", CanRead: true}})
+		authenticateSessionFixture(c)
 		return ctrl.HandleSessionSSE(c)
 	})
 	proxy := httptest.NewServer(e)
@@ -708,8 +710,9 @@ func TestACPController_GatewayAuthRequiresOwnerWithUpdatePermission(t *testing.T
 		t.Run(test.name, func(t *testing.T) {
 			c, rec := setupEchoContext(e, http.MethodPost, "/acp", rpcBody(method, map[string]string{"sessionId": session.id}), test.user)
 			authz := auth.GetAuthorizationContext(c)
-			authz.PersonalScope.CanUpdate = test.update
 			authz.TeamScope.Teams = []string{session.teamID}
+			authenticateSessionFixture(c)
+			auth.GetAuthorizationContext(c).PersonalScope.CanUpdate = test.update
 			if err := ctrl.HandleRPC(c); err != nil {
 				t.Fatal(err)
 			}

@@ -3,7 +3,10 @@ package services
 import (
 	"context"
 	"errors"
+	"github.com/stretchr/testify/require"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 )
@@ -17,7 +20,7 @@ func (r localUserRepoStub) GetByUsername(_ context.Context, username string) (*e
 	}
 	return r.user, nil
 }
-func (r localUserRepoStub) GetByID(_ context.Context, id entities.UserID) (*entities.LocalUser, error) {
+func (r localUserRepoStub) LookupForAuthentication(_ context.Context, id entities.UserID) (*entities.LocalUser, error) {
 	if r.user == nil || r.user.ID != id {
 		return nil, entities.ErrLocalUserNotFound
 	}
@@ -72,5 +75,107 @@ func TestSimpleAuthServiceRejectsSuspendedPersistedLocalUser(t *testing.T) {
 	_ = svc.LoadAPIToken(context.Background(), token)
 	if _, err := svc.ValidateAPIKey(context.Background(), "apt_suspended"); err == nil {
 		t.Fatal("suspended user's existing token authenticated")
+	}
+}
+
+func TestAPITokenShareAdminCompatibility(t *testing.T) {
+	local, err := entities.NewLocalUser("operator", "Operator", "", entities.RoleAdmin, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, legacy := range []bool{false, true} {
+		svc := NewSimpleAuthService()
+		svc.SetLocalUserRepository(localUserRepoStub{user: local})
+		token := entities.NewAPIToken("tok", "apt_share", "apt_shar", "test", entities.APITokenScopeUser, local.ID, "", []entities.Permission{entities.PermissionAdmin}, nil, "admin")
+		if legacy {
+			token.MarkLegacySharePermissions()
+		}
+		if err := svc.LoadAPIToken(context.Background(), token); err != nil {
+			t.Fatal(err)
+		}
+		got, err := svc.ValidateAPIKey(context.Background(), "apt_share")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, op := range entities.SharePermissions() {
+			if got.HasPermission(op) != legacy {
+				t.Fatalf("legacy=%v, unexpected permission %s", legacy, op)
+			}
+		}
+	}
+}
+
+func TestLocalUserLegacyAdminOperations(t *testing.T) {
+	for _, role := range []entities.Role{entities.RoleAdmin, entities.RoleUser} {
+		u, err := entities.NewLocalUser("fixture", "", "", role, "admin")
+		require.NoError(t, err)
+		for _, legacy := range []bool{false, true} {
+			rec := &apiTokenRecord{scope: entities.APITokenScopeUser, userID: u.ID, permissions: []entities.Permission{entities.PermissionAdmin}, legacyLocalUserPermissions: legacy}
+			actor, err := validateAPITokenRecord(context.Background(), rec, localUserRepoStub{user: u}, time.Now())
+			require.NoError(t, err)
+			for _, p := range entities.LocalUserPermissions() {
+				require.Equal(t, legacy && role == entities.RoleAdmin && slices.Contains(entities.LegacyLocalUserAdminPermissions(), p), actor.HasPermission(p), string(p))
+			}
+		}
+	}
+}
+
+func TestAPITokenManagementLegacyAdmin(t *testing.T) {
+	local, err := entities.NewLocalUser("operator", "Operator", "", entities.RoleAdmin, "admin")
+	require.NoError(t, err)
+	for _, legacy := range []bool{true, false} {
+		svc := NewSimpleAuthService()
+		svc.SetLocalUserRepository(localUserRepoStub{user: local})
+		token := entities.NewAPIToken("tok", "fixture-token", "fixture", "management", entities.APITokenScopeUser, local.ID, "", []entities.Permission{entities.PermissionAdmin, entities.PermissionAPITokenList}, nil, "admin")
+		if legacy {
+			token.MarkLegacyAPITokenPermissions()
+		}
+		require.NoError(t, svc.LoadAPIToken(context.Background(), token))
+		user, err := svc.ValidateAPIKey(context.Background(), token.Secret())
+		require.NoError(t, err)
+		require.True(t, user.IsAdmin())
+		for _, op := range entities.APITokenPermissions() {
+			require.Equal(t, legacy || op == entities.PermissionAPITokenList, user.HasPermission(op), string(op))
+		}
+	}
+}
+
+func TestAPITokenSettingsLegacyAdmin(t *testing.T) {
+	local, err := entities.NewLocalUser("operator", "Operator", "", entities.RoleAdmin, "admin")
+	require.NoError(t, err)
+	for _, legacy := range []bool{true, false} {
+		svc := NewSimpleAuthService()
+		svc.SetLocalUserRepository(localUserRepoStub{user: local})
+		token := entities.NewAPIToken("tok", "fixture-token", "fixture", "settings", entities.APITokenScopeUser, local.ID, "", []entities.Permission{entities.PermissionAdmin, entities.PermissionSettingsRead}, nil, "admin")
+		if legacy {
+			token.MarkLegacySettingsPermissions()
+		}
+		require.NoError(t, svc.LoadAPIToken(context.Background(), token))
+		user, err := svc.ValidateAPIKey(context.Background(), token.Secret())
+		require.NoError(t, err)
+		require.True(t, user.IsAdmin())
+		for _, op := range entities.SettingsPermissions() {
+			require.Equal(t, legacy || op == entities.PermissionSettingsRead, user.HasPermission(op), string(op))
+		}
+	}
+}
+
+func TestSessionPoolLegacyAdmin(t *testing.T) {
+	local, err := entities.NewLocalUser("operator", "Operator", "", entities.RoleAdmin, "admin")
+	require.NoError(t, err)
+	for _, legacy := range []bool{true, false} {
+		svc := NewSimpleAuthService()
+		svc.SetLocalUserRepository(localUserRepoStub{user: local})
+		token := entities.NewAPIToken("tok", "fixture-token", "fixture", "management", entities.APITokenScopeUser, local.ID, "", []entities.Permission{entities.PermissionAdmin, entities.PermissionSessionPoolList}, nil, "admin")
+		if legacy {
+			token.MarkLegacySessionPoolPermissions()
+		}
+		require.NoError(t, svc.LoadAPIToken(context.Background(), token))
+		user, err := svc.ValidateAPIKey(context.Background(), token.Secret())
+		require.NoError(t, err)
+		require.True(t, user.IsAdmin())
+		for _, op := range entities.SessionPoolPermissions() {
+			require.Equal(t, legacy || op == entities.PermissionSessionPoolList, user.HasPermission(op), string(op))
+		}
 	}
 }
