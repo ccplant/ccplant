@@ -147,4 +147,40 @@ func TestPackConversationPreservesACPForkState(t *testing.T) {
 	for path, content := range files {
 		assertFile(t, filepath.Join(destination, path), content)
 	}
+	var promoted bytes.Buffer
+	if err := PromoteFork(&promoted, bytes.NewReader(archive.Bytes()), forkID); err != nil {
+		t.Fatal(err)
+	}
+	forkHome, forkCWD := t.TempDir(), t.TempDir()
+	if err := Unpack(&promoted, forkHome, forkCWD); err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, filepath.Join(forkCWD, ".acp-session-id"), childID)
+	assertFile(t, filepath.Join(forkHome, ".session/acp-history.jsonl"), "fork history")
+	assertFile(t, filepath.Join(forkHome, ".session/acp-history.jsonl.cursors.json"), "fork cursor state")
+}
+
+func TestPromoteForkKeepsCodexParentRollout(t *testing.T) {
+	home, cwd, source := conversationWorkspace(t)
+	const forkID = "5f0bef2d-481d-4698-b4bf-a04a226a721f"
+	const childID = "99999999-9999-4999-8999-999999999999"
+	mustWrite(t, filepath.Join(home, ".session/acp-history.jsonl.forks", forkID+".id"), childID)
+	rollout := func(id string) string { return filepath.Join(".codex/sessions", "rollout-"+id+".jsonl") }
+	for _, id := range []string{source, childID} {
+		mustWrite(t, filepath.Join(home, rollout(id)), id)
+	}
+	var snapshot, promoted bytes.Buffer
+	if err := PackConversation(&snapshot, "codex-acp", source, home, cwd); err != nil {
+		t.Fatal(err)
+	}
+	if err := PromoteFork(&promoted, &snapshot, forkID); err != nil {
+		t.Fatal(err)
+	}
+	dstHome, dstCWD := t.TempDir(), t.TempDir()
+	if err := Unpack(&promoted, dstHome, dstCWD); err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, filepath.Join(dstCWD, ".acp-session-id"), childID)
+	assertFile(t, filepath.Join(dstHome, rollout(source)), source)
+	assertFile(t, filepath.Join(dstHome, rollout(childID)), childID)
 }

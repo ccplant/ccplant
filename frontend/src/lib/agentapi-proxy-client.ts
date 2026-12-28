@@ -3072,8 +3072,8 @@ export class AgentAPIProxyClient {
     return `${path}${path.includes('?') ? '&' : '?'}acpFork=${encodeURIComponent(this.acpForkId)}`;
   }
 
-  async forkACPSession(sessionId: string, acpSessionId: string, cursorId: string): Promise<string> {
-    const response = await this.makeRequest<{ result?: { forkId: string }; error?: { message: string } }>(
+  async forkACPSession(sessionId: string, acpSessionId: string, cursorId: string) {
+    const response = await this.makeRequest<{ result?: { forkId: string; sessionId: string }; error?: { message: string } }>(
       this.withACPFork(`/${sessionId}/rpc`),
       {
         method: 'POST',
@@ -3083,10 +3083,36 @@ export class AgentAPIProxyClient {
       }
     );
     const forkId = response.result?.forkId;
-    if (!forkId || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(forkId)) {
+    if (!response.result?.sessionId || !forkId || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(forkId)) {
       throw new Error(response.error?.message || 'ACP fork ID is missing or invalid');
     }
-    return forkId;
+    return response.result;
+  }
+
+  // A newly forked adapter can take time to release its session. Retry
+  // only the child lookup, never the mutation that created the fork.
+  async waitForACPFork(sessionId: string, signal: AbortSignal): Promise<ACPSessionInfo> {
+    if (!this.acpForkId) throw new Error('Missing fork ID');
+    const deadline = Date.now() + 120_000;
+    let delay = 1000;
+    for (;;) {
+      signal.throwIfAborted();
+      try {
+        return await this.makeRequest<ACPSessionInfo>(this.withACPFork(`/${sessionId}/session`), { signal });
+      } catch (error) {
+        if (!(error instanceof AgentAPIProxyError) || error.status !== 503 || Date.now() + delay >= deadline) {
+          throw error;
+        }
+        await new Promise(resolve => setTimeout(resolve, delay));
+        delay = Math.min(delay * 2, 10_000);
+      }
+    }
+  }
+
+  async saveForkAsWorkspace(sessionId: string, forkId: string, name: string): Promise<Workspace> {
+    return this.makeRequest(`/sessions/${encodeURIComponent(sessionId)}/forks/${encodeURIComponent(forkId)}/workspace`, {
+      method: 'POST', body: JSON.stringify({ name }),
+    });
   }
 
   /**

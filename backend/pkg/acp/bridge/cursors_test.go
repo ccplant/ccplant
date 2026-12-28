@@ -49,6 +49,13 @@ func TestCursorForkRoundTrip(t *testing.T) {
 		send(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"` + owner +
 			`","update":{"sessionUpdate":"cursor_update","cursorId":"` + id + `","capabilities":` + capabilities + `}}}`)
 	}
+	initialized := make(chan error, 1)
+	go func() { initialized <- client.Initialize(ctx) }()
+	initRequest := read("initialize")
+	send(`{"jsonrpc":"2.0","id":` + string(initRequest["id"]) + `,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"close":{}}},"authMethods":[]}}`)
+	if err := <-initialized; err != nil {
+		t.Fatal(err)
+	}
 	workspace := t.TempDir()
 	cursorFile := filepath.Join(workspace, "cursors.json")
 	b := New(client, "source", false, "", false)
@@ -126,6 +133,11 @@ func TestCursorForkRoundTrip(t *testing.T) {
 	go func() { forked <- post("source", "fresh") }()
 	fork = read("session/fork")
 	send(`{"jsonrpc":"2.0","id":` + string(fork["id"]) + `,"result":{"sessionId":"child"}}`)
+	release := read("session/close")
+	if string(release["params"]) != `{"sessionId":"child"}` {
+		t.Fatalf("released wrong session: %s", release["params"])
+	}
+	send(`{"jsonrpc":"2.0","id":` + string(release["id"]) + `,"result":{}}`)
 	rec := <-forked
 	var response struct {
 		Result struct {
