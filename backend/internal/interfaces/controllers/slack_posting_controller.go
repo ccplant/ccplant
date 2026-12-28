@@ -88,7 +88,7 @@ func (s *SlackPostingController) bind(ctx context.Context, id, principal string,
 	if policy.SecretID != "" {
 		grant.SettingsOwner = entities.SlackPostingSettingsOwner(profile, profile.Config())
 	}
-	if policy.SecretID != "" || policy.SlackBotID == entities.DefaultSlackPostingBotID {
+	if policy.SecretID != "" || policy.EffectiveBotID() == entities.DefaultSlackPostingBotID {
 		if _, err := s.profileToken(ctx, grant, profile); err != nil {
 			return err
 		}
@@ -226,7 +226,7 @@ func (s *SlackPostingController) handleAPI(c echo.Context, method string) error 
 		return echo.ErrForbidden
 	}
 	policy := current.Config().SlackPosting()
-	if policy == nil || policy.SlackBotID != grant.Policy.SlackBotID || policy.SecretID != grant.Policy.SecretID {
+	if policy == nil || policy.EffectiveBotID() != grant.Policy.EffectiveBotID() || policy.SecretID != grant.Policy.SecretID {
 		return echo.ErrForbidden
 	}
 	if grant.Policy.AllowWebAPI && policy.AllowWebAPI && policy.SecretID != "" {
@@ -255,7 +255,7 @@ func (s *SlackPostingController) handleAPI(c echo.Context, method string) error 
 	}
 	var token string
 	var bot *entities.SlackBot
-	if policy.SecretID != "" || policy.SlackBotID == entities.DefaultSlackPostingBotID {
+	if policy.SecretID != "" || policy.EffectiveBotID() == entities.DefaultSlackPostingBotID {
 		token, err = s.profileToken(ctx, grant, current)
 		if err != nil {
 			return err
@@ -269,7 +269,7 @@ func (s *SlackPostingController) handleAPI(c echo.Context, method string) error 
 			return echo.ErrForbidden
 		}
 	}
-	delivery := slackPostingDelivery{ID: uuid.NewString(), SessionID: id, SlackBotID: policy.SlackBotID, SecretID: policy.SecretID, Channel: channel,
+	delivery := slackPostingDelivery{ID: uuid.NewString(), SessionID: id, SlackBotID: policy.EffectiveBotID(), SecretID: policy.SecretID, Channel: channel,
 		CreatedAt: time.Now().UTC(), Status: "pending", DryRun: len(dryRuns) == 1 && dryRuns[0] == "true"}
 	if delivery.DryRun {
 		delivery.Status = "dry_run"

@@ -1,7 +1,8 @@
 # Slack posting from a session
 
 In a Session Profile, open 認証・API 接続 → Slack 投稿 and choose a
-credential source. Enter one allowed Slack channel ID per line.
+credential source. Enter one allowed Slack channel ID per line, or leave the
+list empty to use any channel the bot can post to.
 
 ```json
 {
@@ -21,7 +22,8 @@ To use the server-configured Slackbot, include `default` in the API server's
 comma-separated `AGENTAPI_SLACK_POSTING_MANAGED_BOT_IDS` and configure the
 server's Slack bot token. This grants profiles access to the default bot's
 Slack posting capability for their configured channels. Select サーバーのデフォルト Slackbot
-in the editor, or set `slackbot_id` to `default` in the API.
+in the editor. In the API, set `slackbot_id` to `default`, or omit both
+`slackbot_id` and `secret_id` from the `slack_posting` object.
 
 To use a dedicated token, create a Slackbot token Secret in the editor. The
 Settings Secret uses the `slack-bot-token` tag and the `bot_token` key. The

@@ -79,11 +79,55 @@ func TestSlackPostingDryRunRecordsAndEnforcesProfile(t *testing.T) {
 		_, err := post("dry_run=true", payload)
 		require.ErrorIs(t, err, echo.ErrForbidden)
 	}
+
+	config.SetSlackPosting(&entities.SlackPostingPolicy{SlackBotID: bot.ID()})
+	profile.SetConfig(config)
+	_, err = post("dry_run=true", `{"channel":"C9999"}`)
+	require.ErrorIs(t, err, echo.ErrForbidden)
 }
 
 type slackPostingProfileRepo struct {
 	repositories.SessionProfileRepository
 	profile *entities.SessionProfile
+}
+
+func TestSlackPostingOmittedBotAndChannels(t *testing.T) {
+	profile := entities.NewSessionProfile("profile", "Test", "alice")
+	cfg := profile.Config()
+	policy := &entities.SlackPostingPolicy{}
+	require.NoError(t, policy.Validate())
+	cfg.SetSlackPosting(policy)
+	profile.SetConfig(cfg)
+	routes := &runtimeRouteRepo{route: &repositories.SessionRoute{
+		SessionID: "session", Generation: 1, RuntimeTokenHash: fmt.Sprintf("%x", sha256.Sum256([]byte("test-runtime-token"))),
+		Transport: repositories.SessionRouteTransportDirectRuntime, Status: entities.SessionStatusActive,
+	}}
+	controller := NewSlackPostingController(fake.NewSimpleClientset().CoreV1().ConfigMaps("test"),
+		&slackPostingProfileRepo{profile: profile}, nil, routes, nil,
+		func(_ context.Context, bot *entities.SlackBot) (string, error) {
+			require.Nil(t, bot)
+			return "xoxb-fixture-token", nil
+		}, nil, nil)
+	require.NoError(t, controller.bind(t.Context(), "session", "alice", entities.StartRequest{Scope: entities.ScopeUser}, profile))
+
+	e := echo.New()
+	post := func(channel string) error {
+		req := httptest.NewRequest(http.MethodPost, "/slack?generation=1&dry_run=true", strings.NewReader(fmt.Sprintf(`{"channel":%q}`, channel)))
+		req.Header.Set("Authorization", "Bearer test-runtime-token")
+		c := e.NewContext(req, httptest.NewRecorder())
+		c.SetParamNames("sessionId")
+		c.SetParamValues("session")
+		return controller.Post(c)
+	}
+	require.NoError(t, post("C0123"))
+	require.NoError(t, post("C9999"))
+
+	policy.SlackBotID = entities.DefaultSlackPostingBotID
+	policy.AllowedChannelIDs = []string{"C0123"}
+	cfg.SetSlackPosting(policy)
+	profile.SetConfig(cfg)
+	require.NoError(t, post("C0123"))
+	require.ErrorIs(t, post("C9999"), echo.ErrForbidden)
 }
 
 func (r *slackPostingProfileRepo) Get(_ context.Context, id string) (*entities.SessionProfile, error) {
