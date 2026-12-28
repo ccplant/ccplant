@@ -32,6 +32,8 @@ test('creation progress and SSE ordering remain monotonic @session-progress-stat
     })
   })
 
+  await page.route('**/api/user/info', route => route.fulfill({ json: { proxy: { teams: [], team_principals: [], repositories: [] } } }))
+  await page.route('**/api/v1/addon-catalog', route => route.fulfill({ json: { addons: [] } }))
   await page.route('**/api/v1/available-session-pools', route => route.fulfill({ json: { session_pools: [] } }))
   await page.route('**/api/v1/users/me/github-identities', route => route.fulfill({ json: { identities: [], principal_id: 'sm22' } }))
   await page.route('**/api/v1/start', async route => {

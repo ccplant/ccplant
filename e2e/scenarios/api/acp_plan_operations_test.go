@@ -4,6 +4,8 @@ package api_test
 
 import (
 	"context"
+	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -33,8 +35,10 @@ func TestACPPlanOperations(t *testing.T) {
 			var prompt string
 			switch agent {
 			case "codex-acp":
-				prompt = "Produce a short Markdown plan for a fictional documentation cleanup. " +
-					"Include steps named Review checklist and Finish checklist. The task is planning only."
+				// Codex emits a plan item only for a proposed_plan block in Plan mode.
+				prompt = "Plan only. No tools or questions. Return exactly this proposed plan, " +
+					"including both delimiter lines, without a code fence:\n" +
+					"<proposed_plan>\n# Documentation cleanup\n1. Review checklist\n2. Finish checklist\n</proposed_plan>"
 			case "claude-acp":
 				prompt = "Invoke only built-in checklist tools (TodoWrite, or TaskCreate and TaskUpdate). " +
 					"Create two items named Review checklist and Finish checklist, then mark both items " +
@@ -59,9 +63,11 @@ func TestACPPlanOperations(t *testing.T) {
 				"params": params,
 			}
 			if agent == "claude-acp" {
-				if profile := strings.TrimSpace(os.Getenv("E2E_PARAM_CLAUDE_SESSION_PROFILE_ID")); profile != "" {
-					start["session_profile_id"] = profile
+				profile := strings.TrimSpace(os.Getenv("E2E_PARAM_CLAUDE_SESSION_PROFILE_ID"))
+				if profile == "" {
+					profile = createClaudePlanProfile(t, c, pool, tag)
 				}
+				start["session_profile_id"] = profile
 			}
 			request(t, c, http.MethodPost, "/start", start, &created, http.StatusOK, http.StatusCreated, http.StatusAccepted)
 			if created.SessionID == "" {
@@ -78,6 +84,37 @@ func TestACPPlanOperations(t *testing.T) {
 			waitForACPPlanTranscript(t, c, sessionID, reply, agent)
 		})
 	}
+}
+
+//go:embed testdata/acp_plan_model.cjs
+var claudePlanModel string
+
+// Keep the adapter, tools, credential provisioning and ACP history real. Only
+// the upstream Messages endpoint is local to this session's network namespace.
+func createClaudePlanProfile(t *testing.T, c *apitest.Client, pool, tag string) string {
+	t.Helper()
+	var profile struct {
+		ID string `json:"id"`
+	}
+	// Keep the script outside the command wrapper template syntax.
+	wrapper := "echo " + base64.StdEncoding.EncodeToString([]byte(claudePlanModel)) + " | base64 -d | node &\nexec {{ .Command }}"
+	request(t, c, http.MethodPost, "/session-profiles", map[string]any{
+		"name": tag, "scope": "user", "is_default": false,
+		"config": map[string]any{
+			"pool": pool, "command_wrapper_template": wrapper,
+			"params": map[string]string{"agent_type": "claude-acp", "claude_auth_mode": "anthropic_compatible"},
+			"claude_connection": map[string]string{
+				"mode": "anthropic_compatible", "authentication": "api_key",
+				"api_key": "acp-plan-loopback-fixture", "model": "claude-sonnet-4-5",
+				"base_url": "http://127.0.0.1:19678", "endpoint_path": "/v1/messages",
+			},
+		},
+	}, &profile, http.StatusCreated)
+	if profile.ID == "" {
+		t.Fatal("missing Claude plan profile ID")
+	}
+	cleanupAuthorizationResource(t, c, "/session-profiles/"+url.PathEscape(profile.ID))
+	return profile.ID
 }
 
 func promptCodexInPlanMode(t *testing.T, c *apitest.Client, sessionID, prompt string) {
@@ -167,7 +204,7 @@ func waitForACPPlanTranscript(t *testing.T, c *apitest.Client, sessionID, reply,
 					if json.Unmarshal(update.Content, &content) == nil {
 						answer.WriteString(content.Text)
 					}
-				case "plan_removed":
+				case "plan", "plan_removed":
 					hasPlan = true
 				case "plan_update":
 					hasPlan = true

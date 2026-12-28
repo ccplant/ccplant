@@ -56,7 +56,9 @@ func TestACPCompactionIsNotUserMessage(t *testing.T) {
 	})
 
 	waitForConversationMarker(t, c, created.SessionID, marker, 4*time.Minute)
-	sendACPTextPrompt(t, c, created.SessionID, 2, "/compact")
+	if _, err := c.SendACPTextPrompt(t.Context(), created.SessionID, 2, "/compact"); err != nil {
+		t.Fatal(err)
+	}
 	beforeResume := waitForNativeCompaction(t, c, created.SessionID, 3*time.Minute)
 	before := assertCompactionIsNotConversationContent(t, beforeResume, initialPrompt, "/compact")
 
@@ -74,18 +76,6 @@ func TestACPCompactionIsNotUserMessage(t *testing.T) {
 	if !reflect.DeepEqual(before, after) {
 		t.Fatalf("compaction history changed across resume: before=%s after=%s", before, after)
 	}
-}
-
-func sendACPTextPrompt(t *testing.T, c *apitest.Client, sessionID string, requestID int, text string) {
-	t.Helper()
-	body := map[string]any{
-		"jsonrpc": "2.0", "id": requestID, "method": "session/prompt",
-		"params": map[string]any{
-			"sessionId": sessionID,
-			"prompt":    []map[string]string{{"type": "text", "text": text}},
-		},
-	}
-	request(t, c, http.MethodPost, "/"+url.PathEscape(sessionID)+"/rpc", body, nil, http.StatusOK, http.StatusAccepted)
 }
 
 func waitForNativeCompaction(t *testing.T, c *apitest.Client, sessionID string, timeout time.Duration) []byte {

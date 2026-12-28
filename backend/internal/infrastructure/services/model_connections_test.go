@@ -598,3 +598,31 @@ func TestScheduledPoolProvisionUsesSelectedAuthenticationSettings(t *testing.T) 
 		})
 	}
 }
+
+func TestTeamPoolPiProfileWithoutManagedCredentials(t *testing.T) {
+	profile := entities.NewSessionProfile("profile", "Pi", "user")
+	profile.SetScope(entities.ScopeTeam)
+	profile.SetTeamID("org/team")
+	cfg := profile.Config()
+	cfg.SetPiConnection(&modelprovider.Connection{
+		Mode: "openai_compatible", Authentication: "none",
+		BaseURL: "http://127.0.0.1:19677/v1", Model: "team-pool-fixture",
+	})
+	profile.SetConfig(cfg)
+	manager := &KubernetesSessionManager{sessionProfileRepo: profileConnectionRepository{profile: profile}}
+	for _, source := range []string{"", "none"} {
+		req := &entities.RunServerRequest{
+			UserID: "user", Scope: entities.ScopeTeam, TeamID: "org/team", AgentType: "pi",
+			ResolvedSessionProfileID: "profile", CredentialSource: source,
+		}
+		require.NoError(t, manager.prepareModelConnections(context.Background(), req))
+		require.Empty(t, credentialOwnersForRequest(req))
+		if source == "none" {
+			require.Nil(t, req.PiConnection)
+			continue
+		}
+		require.NotNil(t, req.PiConnection)
+		require.Empty(t, req.PiConnection.APIKey)
+		require.Equal(t, "team-pool-fixture", buildPiConfig(req.PiConnection).SettingsJSON["defaultModel"])
+	}
+}
