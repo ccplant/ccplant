@@ -8274,6 +8274,10 @@ fi`,
 	settings.AuthorizedTeamCapabilityToken = req.ProfileAPIRoleCapability
 	if settings.AuthorizedTeamCapabilityToken == "" {
 		settings.AuthorizedTeamCapabilityToken = deriveSessionTeamCapability(m.k8sConfig.ProvisionerToken, session.id, settings.AuthorizedTeamIDs)
+	} else if m.k8sConfig.ProvisionerProxyURL != "" {
+		// The provisioner uses this value for broker traffic. Its bootstrap URL
+		// can point at an isolated manager that does not serve resource APIs.
+		settings.Env[sessionsettings.ProxyEndpointEnv] = m.k8sConfig.ProvisionerProxyURL
 	}
 
 	// Slack integration: embed SlackParams so the provisioner can launch
