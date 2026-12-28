@@ -3,6 +3,7 @@
 package api_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"os"
@@ -15,6 +16,18 @@ import (
 )
 
 func TestACPProfileLaunchCapabilities(t *testing.T) {
+	selection := map[string][]string{"interactive": {"fs.readTextFile", "plan"}, "autonomous": {}}
+	testACPProfileLaunchCapabilities(t, "pi", selection,
+		`{"fs":{"readTextFile":true,"writeTextFile":false},"terminal":false}`)
+}
+
+func TestACPLaunchCapabilityDefaults(t *testing.T) {
+	testACPProfileLaunchCapabilities(t, "codex-acp", nil,
+		`{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false,"elicitation":{"form":{},"url":{}}}`)
+}
+
+func testACPProfileLaunchCapabilities(t *testing.T, agentType string, selection map[string][]string, interactiveOffer string) {
+	t.Helper()
 	if os.Getenv("E2E_PARAM_LIVE_SESSION") != "true" {
 		t.Skip("set E2E_PARAM_LIVE_SESSION=true to allocate real ACP sessions")
 	}
@@ -26,9 +39,11 @@ func TestACPProfileLaunchCapabilities(t *testing.T) {
 	name := apitest.UniqueName()
 	tag := map[string]string{"e2e_run": name}
 	searchPath := "/search?scope=user&tag.e2e_run=" + url.QueryEscape(name)
-	params := map[string]any{"pool": pool, "agent_type": "pi", "session_ttl": "10m", "docker": map[string]bool{"enabled": false}}
-	selection := map[string][]string{"interactive": {"fs.readTextFile", "plan"}, "autonomous": {}}
-	config := map[string]any{"acp_capabilities": selection, "params": params}
+	params := map[string]any{"pool": pool, "agent_type": agentType, "session_ttl": "10m", "docker": map[string]bool{"enabled": false}}
+	config := map[string]any{"params": params}
+	if selection != nil {
+		config["acp_capabilities"] = selection
+	}
 	var profile struct {
 		ID     string `json:"id"`
 		Config struct {
@@ -55,7 +70,7 @@ func TestACPProfileLaunchCapabilities(t *testing.T) {
 		t.Fatal("interactive start returned no session ID")
 	}
 	waitForSessionStatus(t, c, name, interactive.SessionID, 4*time.Minute, "active", "running", "stable")
-	assertACPClientOffer(t, c, interactive.SessionID, true)
+	assertACPClientOffer(t, c, interactive.SessionID, interactiveOffer)
 	deleteAndWaitForNoRunnerOwner(t, c, "/sessions/"+url.PathEscape(interactive.SessionID), interactive.SessionID, 2*time.Minute)
 
 	var schedule scheduleState
@@ -72,25 +87,23 @@ func TestACPProfileLaunchCapabilities(t *testing.T) {
 	if autonomous.SessionID == "" {
 		t.Fatal("scheduled start returned no session ID")
 	}
-	assertACPClientOffer(t, c, autonomous.SessionID, false)
+	assertACPClientOffer(t, c, autonomous.SessionID,
+		`{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}`)
 }
 
-func assertACPClientOffer(t *testing.T, c *apitest.Client, sessionID string, wantRead bool) {
+func assertACPClientOffer(t *testing.T, c *apitest.Client, sessionID, expected string) {
 	t.Helper()
 	var result struct {
 		Negotiated struct {
-			Client *struct {
-				FS struct {
-					Read  bool `json:"readTextFile"`
-					Write bool `json:"writeTextFile"`
-				} `json:"fs"`
-				Plan *struct{} `json:"plan"`
-			} `json:"clientCapabilities"`
+			Client map[string]any `json:"clientCapabilities"`
 		} `json:"negotiatedCapabilities"`
 	}
 	request(t, c, http.MethodGet, "/"+url.PathEscape(sessionID)+"/session", nil, &result, http.StatusOK)
-	offer := result.Negotiated.Client
-	if offer == nil || offer.FS.Read != wantRead || offer.FS.Write || offer.Plan != nil {
-		t.Fatalf("unexpected Pi initialize offer (want readTextFile=%v): %+v", wantRead, offer)
+	var want map[string]any
+	if err := json.Unmarshal([]byte(expected), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(result.Negotiated.Client, want) {
+		t.Fatalf("ACP initialize offer = %+v, want %+v", result.Negotiated.Client, want)
 	}
 }

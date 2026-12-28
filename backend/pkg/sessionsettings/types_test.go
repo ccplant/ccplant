@@ -10,6 +10,25 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+func TestACPCapabilityArgs(t *testing.T) {
+	empty := []string{}
+	optIn := []string{"plan", "elicitation.form"}
+	for _, tc := range []struct {
+		name    string
+		startup StartupConfig
+		want    string
+	}{
+		{"interactive default", StartupConfig{}, "elicitation.form,elicitation.url"},
+		{"autonomous default", StartupConfig{AutonomousLaunch: true}, ""},
+		{"interactive explicit empty", StartupConfig{ACPCapabilities: &empty}, ""},
+		{"autonomous opt-in", StartupConfig{AutonomousLaunch: true, ACPCapabilities: &optIn}, "plan,elicitation.form"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, []string{"--client-capabilities=" + tc.want}, tc.startup.ACPCapabilityArgs())
+		})
+	}
+}
+
 func TestMarshalYAML_FullSettings(t *testing.T) {
 	settings := &SessionSettings{
 		Session: SessionMeta{

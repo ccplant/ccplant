@@ -64,6 +64,11 @@ const acpCapabilityOptions = [
   ['backgroundSubagents', 'バックグラウンドのサブエージェント（Claude）'],
 ] as const
 
+const acpCapabilityDefaults = {
+  interactive: ['elicitation.form', 'elicitation.url'],
+  autonomous: [],
+}
+
 const acpLaunchModes = [
   ['interactive', 'インタラクティブ起動'],
   ['autonomous', '自律起動'],
@@ -1223,7 +1228,7 @@ export default function SessionProfileEditor({
                 <div>
                   <h3 className="text-sm font-medium">ACP capability</h3>
                   <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                    エージェントが対応している機能を有効にします。スケジュール、Webhook、SlackBot、単発起動には自律起動の設定が適用されます。
+                    既定では、インタラクティブ起動でエージェントが対応する質問機能のみを有効にし、自律起動ではすべてオフにします。スケジュール、Webhook、SlackBot、単発起動には自律起動の設定が適用されます。
                   </p>
                 </div>
                 {acpLaunchModes.map(([mode, label]) => {
@@ -1236,11 +1241,11 @@ export default function SessionProfileEditor({
                           type="checkbox"
                           checked={selection === undefined}
                           onChange={e => {
-                            setACPCapabilities({ ...acpCapabilities, [mode]: e.target.checked ? undefined : acpCapabilityOptions.map(([id]) => id) })
+                            setACPCapabilities({ ...acpCapabilities, [mode]: e.target.checked ? undefined : acpCapabilityDefaults[mode] })
                             setDirty(true)
                           }}
                         />
-                        継承した設定・エージェントの既定値を使う
+                        継承した設定・起動モードの既定値を使う
                       </label>
                       {selection !== undefined && (
                         <div className="grid gap-x-4 sm:grid-cols-2">
