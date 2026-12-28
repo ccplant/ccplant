@@ -52,6 +52,14 @@ rules:
     # Keep the inherited session service account permissions synchronized with
     # the runtime profile advertised by the parent API.
     verbs: ["get", "create", "update"]
+  {{- if eq (dig "dind" "mode" "privileged" $k8s) "dink" }}
+  - apiGroups: [""]
+    resources: ["pods/exec", "pods/attach", "pods/portforward"]
+    verbs: ["create"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "create", "update", "delete"]
+  {{- end }}
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     # Remote replicas elect exactly one upstream allocation/control worker.

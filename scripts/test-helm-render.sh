@@ -161,17 +161,16 @@ assert_env_value 'AGENTAPI_K8S_SESSION_MCP_SERVERS_BASE_FILE' '/etc/legacy-mcp-b
 assert_contains 'name: legacy-mcp-base' "$TMP_DIR/backend-default.yaml"
 assert_contains 'secretName: "mcp-servers-base"' "$TMP_DIR/backend-default.yaml"
 
-# Executor isolation is opt-in for built-in, bundled external, and standalone
-# session managers. Explicitly enabling it must still render true.
+# Executor isolation defaults to enabled. Verify the explicit opt-out too.
 "$HELM_BIN" template executor-builtin "$REPO_ROOT/backend/helm/agentapi-proxy" \
   --show-only templates/deployment.yaml \
   --set kubernetesSession.enabled=true >"$TMP_DIR/executor-builtin-default.yaml"
-assert_env_value AGENTAPI_K8S_SESSION_EXECUTOR_ENABLED false "$TMP_DIR/executor-builtin-default.yaml"
+assert_env_value AGENTAPI_K8S_SESSION_EXECUTOR_ENABLED true "$TMP_DIR/executor-builtin-default.yaml"
 "$HELM_BIN" template executor-builtin "$REPO_ROOT/backend/helm/agentapi-proxy" \
   --show-only templates/deployment.yaml \
   --set kubernetesSession.enabled=true \
-  --set kubernetesSession.executor.enabled=true >"$TMP_DIR/executor-builtin-enabled.yaml"
-assert_env_value AGENTAPI_K8S_SESSION_EXECUTOR_ENABLED true "$TMP_DIR/executor-builtin-enabled.yaml"
+  --set kubernetesSession.executor.enabled=false >"$TMP_DIR/executor-builtin-disabled.yaml"
+assert_env_value AGENTAPI_K8S_SESSION_EXECUTOR_ENABLED false "$TMP_DIR/executor-builtin-disabled.yaml"
 assert_env_value AGENTAPI_K8S_SESSION_MOLI_LAYOUT true "$TMP_DIR/executor-builtin-default.yaml"
 
 "$HELM_BIN" template executor-manager "$REPO_ROOT/backend/helm/agentapi-proxy" \
@@ -183,7 +182,7 @@ assert_env_value AGENTAPI_K8S_SESSION_MOLI_LAYOUT true "$TMP_DIR/executor-builti
   --set sessionManager.kubernetesSession.provisioner.tokenSecretRef.name=provisioner \
   --set sessionManager.kvStore.databaseUrl=file:///tmp/session-manager.db \
   >"$TMP_DIR/executor-manager-default.yaml"
-assert_env_value AGENTAPI_K8S_SESSION_EXECUTOR_ENABLED false "$TMP_DIR/executor-manager-default.yaml"
+assert_env_value AGENTAPI_K8S_SESSION_EXECUTOR_ENABLED true "$TMP_DIR/executor-manager-default.yaml"
 "$HELM_BIN" template executor-manager "$REPO_ROOT/backend/helm/agentapi-proxy" \
   --show-only templates/session-manager-deployment.yaml \
   --set sessionManager.enabled=true \
@@ -192,27 +191,31 @@ assert_env_value AGENTAPI_K8S_SESSION_EXECUTOR_ENABLED false "$TMP_DIR/executor-
   --set sessionManager.internalApi.tokenSecretRef.name=internal-api \
   --set sessionManager.kubernetesSession.provisioner.tokenSecretRef.name=provisioner \
   --set sessionManager.kvStore.databaseUrl=file:///tmp/session-manager.db \
-  --set sessionManager.kubernetesSession.executor.enabled=true \
-  >"$TMP_DIR/executor-manager-enabled.yaml"
-assert_env_value AGENTAPI_K8S_SESSION_EXECUTOR_ENABLED true "$TMP_DIR/executor-manager-enabled.yaml"
+  --set sessionManager.kubernetesSession.executor.enabled=false \
+  >"$TMP_DIR/executor-manager-disabled.yaml"
+assert_env_value AGENTAPI_K8S_SESSION_EXECUTOR_ENABLED false "$TMP_DIR/executor-manager-disabled.yaml"
 assert_env_value AGENTAPI_K8S_SESSION_MOLI_LAYOUT true "$TMP_DIR/executor-manager-default.yaml"
 
 "$HELM_BIN" template executor-standalone "$REPO_ROOT/chart/session-manager" \
   >"$TMP_DIR/executor-standalone-default.yaml"
-assert_env_value AGENTAPI_K8S_SESSION_EXECUTOR_ENABLED false "$TMP_DIR/executor-standalone-default.yaml"
+assert_env_value AGENTAPI_K8S_SESSION_EXECUTOR_ENABLED true "$TMP_DIR/executor-standalone-default.yaml"
 "$HELM_BIN" template executor-standalone "$REPO_ROOT/chart/session-manager" \
-  --set session.executor.enabled=true >"$TMP_DIR/executor-standalone-enabled.yaml"
-assert_env_value AGENTAPI_K8S_SESSION_EXECUTOR_ENABLED true "$TMP_DIR/executor-standalone-enabled.yaml"
+  --set session.executor.enabled=false >"$TMP_DIR/executor-standalone-disabled.yaml"
+assert_env_value AGENTAPI_K8S_SESSION_EXECUTOR_ENABLED false "$TMP_DIR/executor-standalone-disabled.yaml"
 assert_env_value AGENTAPI_K8S_SESSION_MOLI_LAYOUT true "$TMP_DIR/executor-standalone-default.yaml"
 
-# DinD sidecar resources keep the previous 2 CPU / 2Gi defaults unless set.
+# Standalone DinD resources are opt-in. The bundled charts set defaults.
+"$HELM_BIN" template dink "$REPO_ROOT/chart/session-manager" --set session.dind.mode=dink --set session.dind.slots=3 >"$TMP_DIR/dink.yaml"
+assert_env_value AGENTAPI_K8S_SESSION_DIND_MODE dink "$TMP_DIR/dink.yaml"
+assert_env_value AGENTAPI_K8S_SESSION_DINK_SLOTS 3 "$TMP_DIR/dink.yaml"
+grep -q '^kind: ValidatingAdmissionPolicyBinding' "$TMP_DIR/dink.yaml"
 assert_env_value AGENTAPI_K8S_SESSION_DIND_MODE privileged "$TMP_DIR/executor-builtin-default.yaml"
 assert_env_value AGENTAPI_K8S_SESSION_DIND_MODE privileged "$TMP_DIR/executor-manager-default.yaml"
 assert_env_value AGENTAPI_K8S_SESSION_DIND_MODE privileged "$TMP_DIR/executor-standalone-default.yaml"
 assert_env_value AGENTAPI_K8S_SESSION_DIND_CPU_REQUEST 2 "$TMP_DIR/executor-builtin-default.yaml"
 assert_env_value AGENTAPI_K8S_SESSION_DIND_MEMORY_LIMIT 2Gi "$TMP_DIR/executor-manager-default.yaml"
-assert_env_value AGENTAPI_K8S_SESSION_DIND_CPU_REQUEST 2 "$TMP_DIR/executor-standalone-default.yaml"
-assert_env_value AGENTAPI_K8S_SESSION_DIND_MEMORY_REQUEST 2Gi "$TMP_DIR/executor-standalone-default.yaml"
+assert_env_value AGENTAPI_K8S_SESSION_DIND_CPU_REQUEST "" "$TMP_DIR/executor-standalone-default.yaml"
+assert_env_value AGENTAPI_K8S_SESSION_DIND_MEMORY_REQUEST "" "$TMP_DIR/executor-standalone-default.yaml"
 "$HELM_BIN" template dind-standalone "$REPO_ROOT/chart/session-manager" \
   --set session.dind.mode=pod-userns \
   --set session.dind.resources.requests.cpu=250m \

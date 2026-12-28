@@ -304,6 +304,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.sandbox-count-mode-domain-discovery` は preview 専用 pool の実 Pod に count mode の allowlist policy を適用し、拒否判定先への通信が継続すること、session の live domain API が拒否判定と count mode metadata を返すこと、remote Session Manager 越しの collector が同じ判定を application datastore の policy 集約へ永続化することを検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` が必要で、作成した session、profile、sandbox policy は成功・失敗時とも cleanup します。
 
+`api.session.dink` は `session.dind.mode=dink` の専用 Manager で実セッションを作成し、Docker CLI で子 Pod を起動して exec と再利用を確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` と ServiceAccount の impersonation が可能な `E2E_KUBECTL` が必要です。終了時にセッションを削除します。
+
 `api.session.dind-unprivileged` は `session.dind.mode=pod-userns` の Session Manager で、Docker を有効にした実 session が Kubernetes の Pod user namespace (`hostUsers: false`) で隔離され、`docker-dind` container に `privileged: true` がないことを確認します。その Pod の共有 workdir に fixture を作り、実際に Docker image を build し、通常の bridge network 上で nested container 間通信を行うため、非 privileged 化後も Docker が機能するところまで検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` が必須です。kubectl は `E2E_KUBECTL` で差し替えられ、作成した session は成功・失敗を問わず削除します。
 
 `api.session.s3-global-keyless-config` は preview の Session Manager Deployment と ServiceAccount を直接検査し、`s3` の共有 bucketを継承してWorkspaceだけが有効、session persistenceは無効、機能専用 bucketと静的AWS credentialがなく、ServiceAccount tokenと`eks.amazonaws.com/role-arn`が設定されていることを確認します。`E2E_SESSION_MANAGER_NAMESPACE`、`E2E_PARAM_S3_BUCKET`、`E2E_PARAM_S3_ROLE_ARN` が必要です。

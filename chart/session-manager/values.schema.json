@@ -122,7 +122,8 @@
         "dind": {
           "type": "object",
           "properties": {
-            "mode": {"type": "string", "enum": ["privileged", "pod-userns"], "description": "DinD isolation mode. pod-userns uses a rootful daemon confined by a Kubernetes Pod user namespace."},
+            "mode": {"type": "string", "enum": ["privileged", "pod-userns", "dink"], "description": "DinD isolation mode. pod-userns uses a rootful daemon confined by a Kubernetes Pod user namespace."},
+            "slots": {"type": "integer", "minimum": 1, "maximum": 256},
             "rootless": {"type": "boolean", "description": "Deprecated compatibility alias. true maps to mode=pod-userns and false maps to mode=privileged."},
             "image": {"type": "string", "minLength": 1, "description": "Container image for the DinD sidecar. Pin a version tag or digest."},
             "resources": {"$ref": "#/$defs/resourceRequirements"}

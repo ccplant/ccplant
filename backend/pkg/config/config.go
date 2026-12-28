@@ -296,16 +296,17 @@ const DefaultKubernetesSessionImage = "ghcr.io/ccplant/ccplant-agent:assets-52a4
 const DefaultMoliImage = "ghcr.io/ccplant/ccplant-browser:moli-1.1.24-r1"
 
 const (
+	KubernetesSessionDinDModeDink             = "dink"
 	KubernetesSessionDinDModePrivileged       = "privileged"
 	KubernetesSessionDinDModePodUserNamespace = "pod-userns"
 )
 
 func validateKubernetesSessionDinDMode(mode string) error {
 	switch mode {
-	case KubernetesSessionDinDModePrivileged, KubernetesSessionDinDModePodUserNamespace:
+	case KubernetesSessionDinDModeDink, KubernetesSessionDinDModePrivileged, KubernetesSessionDinDModePodUserNamespace:
 		return nil
 	default:
-		return fmt.Errorf("invalid kubernetes_session.dind_mode %q: must be %q or %q", mode, KubernetesSessionDinDModePrivileged, KubernetesSessionDinDModePodUserNamespace)
+		return fmt.Errorf("invalid kubernetes_session.dind_mode %q: must be %q, %q or \"dink\"", mode, KubernetesSessionDinDModePrivileged, KubernetesSessionDinDModePodUserNamespace)
 	}
 }
 
@@ -476,9 +477,10 @@ type KubernetesSessionConfig struct {
 	// DinD (Docker in Docker) sidecar configuration.
 	// Sessions with docker.enabled=true get DOCKER_HOST for docker commands.
 	// DinDMode selects how the DinD sidecar is isolated. Supported values are
-	// "privileged" and "pod-userns". The latter runs a rootful Docker daemon
-	// inside a Kubernetes Pod user namespace without privileged=true.
+	// "privileged", "pod-userns" and "dink" (Kubernetes-backed Docker API).
 	DinDMode string `json:"dind_mode" mapstructure:"dind_mode"`
+
+	DinkSlots int `json:"dink_slots" mapstructure:"dink_slots"`
 
 	// DinDImage is the container image for the DinD sidecar.
 	// Defaults to "docker:dind" if not specified.
@@ -1054,6 +1056,9 @@ func LoadConfig(filename string) (*Config, error) {
 	}
 	if config.KubernetesSession.DinDMode == "" {
 		config.KubernetesSession.DinDMode = KubernetesSessionDinDModePrivileged
+	}
+	if config.KubernetesSession.DinDMode == KubernetesSessionDinDModeDink && (config.KubernetesSession.DinkSlots < 1 || config.KubernetesSession.DinkSlots > 256) {
+		return nil, fmt.Errorf("dink_slots must be between 1 and 256")
 	}
 	if err := validateKubernetesSessionDinDMode(config.KubernetesSession.DinDMode); err != nil {
 		return nil, err
@@ -1646,6 +1651,7 @@ func bindEnvVars(v *viper.Viper) {
 	_ = v.BindEnv("kubernetes_session.moli_memory_request", "AGENTAPI_K8S_SESSION_MOLI_MEMORY_REQUEST")
 	_ = v.BindEnv("kubernetes_session.moli_memory_limit", "AGENTAPI_K8S_SESSION_MOLI_MEMORY_LIMIT")
 	_ = v.BindEnv("kubernetes_session.dind_mode", "AGENTAPI_K8S_SESSION_DIND_MODE")
+	_ = v.BindEnv("kubernetes_session.dink_slots", "AGENTAPI_K8S_SESSION_DINK_SLOTS")
 	_ = v.BindEnv("kubernetes_session.dind_image", "AGENTAPI_K8S_SESSION_DIND_IMAGE")
 	_ = v.BindEnv("kubernetes_session.dind_cpu_request", "AGENTAPI_K8S_SESSION_DIND_CPU_REQUEST")
 	_ = v.BindEnv("kubernetes_session.dind_cpu_limit", "AGENTAPI_K8S_SESSION_DIND_CPU_LIMIT")
@@ -1889,6 +1895,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("kubernetes_session.moli_memory_request", "128Mi")
 	v.SetDefault("kubernetes_session.moli_memory_limit", "512Mi")
 	v.SetDefault("kubernetes_session.dind_mode", KubernetesSessionDinDModePrivileged)
+	v.SetDefault("kubernetes_session.dink_slots", 20)
 	v.SetDefault("kubernetes_session.dind_image", "docker:dind")
 	v.SetDefault("kubernetes_session.dind_cpu_request", "2")
 	v.SetDefault("kubernetes_session.dind_cpu_limit", "2")
