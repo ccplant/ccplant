@@ -372,7 +372,7 @@ export default function SessionProfileEditor({
       setAuthorizedTeamIds((cfg?.authorized_team_ids ?? []).join('\n'))
       setSlackCredential(cfg?.slack_posting?.secret_id
         ? SLACK_SECRET_PREFIX + cfg.slack_posting.secret_id
-        : cfg?.slack_posting?.slackbot_id ?? '')
+        : cfg?.slack_posting ? cfg.slack_posting.slackbot_id || 'default' : '')
       setSlackWebAPI(cfg?.slack_posting?.allow_web_api ?? false)
       setSlackChannels((cfg?.slack_posting?.allowed_channel_ids ?? []).join('\n'))
       setGitHubRepositories((cfg?.github_repositories ?? []).join('\n'))
@@ -738,9 +738,6 @@ export default function SessionProfileEditor({
       for (const key of ['settings_team_id', 'compatible_api_secret_id', 'compatible_api_secret_ids', 'codex_connection', 'claude_connection', 'pi_connection', 'environment', 'tags', 'pool', 'mcp_servers', 'params', 'sandbox_policy_id', 'session_ttl', 'unsynced_file_paths', 'source_session_profile_id', 'secret_ids', 'authorized_team_ids', 'github_repositories', 'slack_posting', 'skills', 'pi_packages', 'files', 'repositories', 'command_wrapper_template', 'system_prompt', 'system_prompt_mode', 'session_state', 'acp_capabilities', 'policy_yaml'] as const) delete extraConfig[key]
       const allowedSlackChannels = slackChannels.split('\n').map(value => value.trim()).filter(Boolean)
       const allowSlackWebAPI = slackWebAPI && slackCredential.startsWith(SLACK_SECRET_PREFIX)
-      if (slackCredential && !allowSlackWebAPI && allowedSlackChannels.length === 0) {
-        throw new Error('Slack 投稿を許可するチャンネル ID を入力してください')
-      }
       const parsedGitHubRepositories = githubRepositories.split('\n').map(value => value.trim()).filter(Boolean)
       const parsedAuthorizedTeamIds = authorizedTeamIds.split('\n').map(value => value.trim()).filter(Boolean)
       const compatibleSecrets: Partial<Record<CompatibleAPIProvider, string>> = {}
@@ -1176,8 +1173,8 @@ export default function SessionProfileEditor({
                 Slack Web API 全体を許可する（Bot トークンのスコープに従い、チャンネル制限なし）
               </label>}
               {slackCredential && !slackWebAPI && <div>
-                <label htmlFor="profile-slack-channels" className="block text-sm mb-1">投稿を許可するチャンネル ID（1 行に 1 つ）</label>
-                <textarea id="profile-slack-channels" value={slackChannels} disabled={isSubmitting} rows={3} required
+                <label htmlFor="profile-slack-channels" className="block text-sm mb-1">投稿を許可するチャンネル ID（1 行に 1 つ、空欄なら全チャンネル）</label>
+                <textarea id="profile-slack-channels" value={slackChannels} disabled={isSubmitting} rows={3}
                   onChange={event => { setSlackChannels(event.target.value); setDirty(true) }}
                   className="w-full rounded-md border bg-white p-2 font-mono text-xs dark:bg-gray-800" />
               </div>}

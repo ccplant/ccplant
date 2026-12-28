@@ -1347,7 +1347,7 @@ func (c *SessionProfileController) authorizePostingChange(ec echo.Context, profi
 	current := func(context.Context) bool { return true }
 	if policy.SecretID != "" {
 		current = func(check context.Context) bool { return auth.AuthorizeProfileSettingsSecrets(check, profile, next) }
-	} else if policy.SlackBotID != entities.DefaultSlackPostingBotID {
+	} else if policy.EffectiveBotID() != entities.DefaultSlackPostingBotID {
 		if c.postingBots == nil {
 			return echo.ErrForbidden
 		}

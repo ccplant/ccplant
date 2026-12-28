@@ -122,7 +122,7 @@ func (s *SlackPostingController) bind(ctx context.Context, id, principal string,
 		}
 		grant.SettingsVersion = settings.UpdatedAt().UnixNano()
 	}
-	if policy.SecretID != "" || policy.SlackBotID == entities.DefaultSlackPostingBotID {
+	if policy.SecretID != "" || policy.EffectiveBotID() == entities.DefaultSlackPostingBotID {
 		if _, err := s.profileToken(ctx, grant, profile); err != nil {
 			return err
 		}
@@ -285,7 +285,7 @@ func (s *SlackPostingController) handleAPI(c echo.Context, method string) error 
 	if len(query["channel"]) > 0 || query.Has("token") {
 		return echo.ErrBadRequest
 	}
-	delivery := slackPostingDelivery{BindingID: grant.BindingID, Generation: c.QueryParam("generation"), ID: uuid.NewString(), SessionID: id, SlackBotID: policy.SlackBotID, SecretID: policy.SecretID, Channel: channel,
+	delivery := slackPostingDelivery{BindingID: grant.BindingID, Generation: c.QueryParam("generation"), ID: uuid.NewString(), SessionID: id, SlackBotID: policy.EffectiveBotID(), SecretID: policy.SecretID, Channel: channel,
 		CreatedAt: time.Now().UTC(), Status: "pending", DryRun: len(dryRuns) == 1 && dryRuns[0] == "true"}
 	if delivery.DryRun {
 		delivery.Status = "dry_run"
@@ -305,7 +305,7 @@ func (s *SlackPostingController) handleAPI(c echo.Context, method string) error 
 	}
 
 	var token string
-	if policy.SecretID != "" || policy.SlackBotID == entities.DefaultSlackPostingBotID {
+	if policy.SecretID != "" || policy.EffectiveBotID() == entities.DefaultSlackPostingBotID {
 		token, err = s.profileToken(ctx, grant, current)
 	} else {
 		var bot *entities.SlackBot
@@ -507,7 +507,7 @@ func (s *SlackPostingController) postingAccess(c echo.Context, method string) (p
 	if g.ProfileScope == entities.ScopeTeam && (s.teamMember == nil || !s.teamMember(ctx, g.Principal, g.ProfileTeam)) {
 		return denied, echo.ErrForbidden
 	}
-	if g.Policy.SecretID != "" || g.Policy.SlackBotID == entities.DefaultSlackPostingBotID {
+	if g.Policy.SecretID != "" || g.Policy.EffectiveBotID() == entities.DefaultSlackPostingBotID {
 		if _, err := s.profileToken(ctx, g, profile); err != nil {
 			return denied, err
 		}
@@ -530,7 +530,7 @@ func (a postingPermit) matches(c echo.Context, method string) bool {
 }
 func (a postingPermit) allowsDelivery(c echo.Context, d slackPostingDelivery) bool {
 	g := a.binding
-	if g.Policy == nil || g.Policy.AllowWebAPI || d.BindingID != g.BindingID || d.SessionID != g.SessionID || d.Generation != c.QueryParam("generation") || d.SlackBotID != g.Policy.SlackBotID || d.SecretID != g.Policy.SecretID || !g.Policy.Allows(d.Channel) {
+	if g.Policy == nil || g.Policy.AllowWebAPI || d.BindingID != g.BindingID || d.SessionID != g.SessionID || d.Generation != c.QueryParam("generation") || d.SlackBotID != g.Policy.EffectiveBotID() || d.SecretID != g.Policy.SecretID || !g.Policy.Allows(d.Channel) {
 		return false
 	}
 	if a.method == "history" {

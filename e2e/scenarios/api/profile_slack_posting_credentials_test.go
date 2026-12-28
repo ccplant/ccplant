@@ -66,13 +66,13 @@ func TestProfileSlackPostingCredentials(t *testing.T) {
 		request(t, c, http.MethodGet, profilePath, nil, &raw, http.StatusOK)
 		var saved struct {
 			Config struct {
-				Posting struct {
+				Posting *struct {
 					BotID    string `json:"slackbot_id"`
 					SecretID string `json:"secret_id"`
 				} `json:"slack_posting"`
 			} `json:"config"`
 		}
-		if err := json.Unmarshal(raw, &saved); err != nil || saved.Config.Posting.BotID != botID ||
+		if err := json.Unmarshal(raw, &saved); err != nil || saved.Config.Posting == nil || saved.Config.Posting.BotID != botID ||
 			saved.Config.Posting.SecretID != secretID || strings.Contains(string(raw), token) {
 			t.Fatal("profile did not preserve the selected credential reference or exposed the token")
 		}
@@ -93,6 +93,11 @@ func TestProfileSlackPostingCredentials(t *testing.T) {
 	}
 	limited := issue("session_profile:read", "session_profile:update", "session:create")
 	configured := issue("session_profile:read", "session_profile:update", "slack_posting:configure")
+	omitted := map[string]any{"config": map[string]any{"slack_posting": map[string]any{}}}
+	request(t, limited, http.MethodPut, profilePath, omitted, nil, http.StatusForbidden)
+	assertPolicy("default", "")
+	request(t, configured, http.MethodPut, profilePath, omitted, nil, http.StatusOK)
+	assertPolicy("", "")
 	change := map[string]any{"config": map[string]any{"slack_posting": map[string]any{"slackbot_id": "default", "allowed_channel_ids": []string{"C0987"}}}}
 	request(t, limited, http.MethodPut, profilePath, change, nil, http.StatusForbidden)
 	request(t, configured, http.MethodPut, profilePath, change, nil, http.StatusOK)
