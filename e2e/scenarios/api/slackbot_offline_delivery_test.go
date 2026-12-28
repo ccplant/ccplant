@@ -231,7 +231,13 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay, verifySharedCredent
 		return
 	}
 	waitForSessionStatus(t, c, name, sessionID, 4*time.Minute, "active", "running", "stable")
-	waitForSingleRunningOwner(t, c, sessionID, pool, 90*time.Second)
+	// A personal sender may not enumerate runners. Restrict the optional
+	// administrator credential to this inventory check only.
+	inventory := c
+	if bearer := strings.TrimSpace(os.Getenv("E2E_RUNNER_ADMIN_BEARER")); bearer != "" {
+		inventory = c.WithBearer(bearer)
+	}
+	waitForSingleRunningOwner(t, inventory, sessionID, pool, 90*time.Second)
 	waitForSlackBotRouteReply(t, c, sessionID, firstReplyMarker, 3*time.Minute)
 	if verifyReplay {
 		if first.RelayCursor == nil || *first.RelayCursor != "-1" {
