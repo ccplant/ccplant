@@ -342,6 +342,7 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 `api.session.acp-gateway-auth` は専用 pool の Codex、Claude、Pi セッションで gateway 認証の対応差、再接続後の状態取得、取消、期限、完了、応答・SSE・履歴・Pod ログへの資格情報の非露出を検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` が必要です。専用のダミー資格情報を使い、モデルへの prompt は送信しません。
 
 `api.session.acp-profile-launch-capabilities` は一時プロファイルを使って Pi を手動起動し、同じプロファイルのスケジュールも実行します。それぞれの ACP initialize に選択した capability が反映され、Pi 非対応の capability が送信されないことを確認します。`E2E_PARAM_LIVE_SESSION=true` と preview 専用の `E2E_PARAM_POOL` が必要です。作成したセッション、スケジュール、プロファイルは終了時に削除します。
+`api.session.acp-launch-capability-defaults` は ACP 設定を省略した一時プロファイルで Codex を起動し、手動起動の initialize が質問機能だけを通知し、同じプロファイルのスケジュール実行ではすべて無効になることを確認します。同じ preview 専用 Pool と live session の設定が必要です。作成したリソースは終了時に削除します。
 
 `api.session.acp-capability-profiles`はPR専用poolでCodex、Claude、Piの実sessionを順に起動し、各ACP handshakeが完了してruntimeが稼働すること、Session Podがagent別のinitialize capability profileを選択したこと、`GET /{sessionId}/session` がそのsession固有のnegotiated capability snapshotを返すことを検証します。標準のprompt・MCP・session・auth capabilityに加え、`providers`、`fork`など未知の拡張も欠落しないことを実adapter応答で確認し、wire payloadの完全なJSON shapeはbackendのagent別fixture round-trip testで固定します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE`が必須で、作成した3 sessionは成功・失敗時とも削除します。
 

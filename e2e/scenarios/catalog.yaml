@@ -1078,6 +1078,17 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
+  - id: api.session.acp-launch-capability-defaults
+    category: session
+    description: Codex の既定 ACP initialize に手動起動では質問機能だけが含まれ、スケジュール実行ではすべて無効になる
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPLaunchCapabilityDefaults
+    timeout: 14m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
   - id: api.session.acp-capability-profiles
     category: session
     description: Codex・Claude・Piの実ACP handshakeがagent別profileを選択し、標準・拡張capabilityのlosslessなsession snapshotをAPIへ公開する

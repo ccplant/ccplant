@@ -419,12 +419,16 @@ type StartupConfig struct {
 	CommandWrapperTemplate string    `yaml:"command_wrapper_template,omitempty" json:"command_wrapper_template,omitempty"`
 }
 
-// ACPCapabilityArgs preserves an explicit empty selection on the command line.
+// ACPCapabilityArgs applies launch defaults and preserves explicit selections,
+// including an empty allowlist.
 func (s StartupConfig) ACPCapabilityArgs() []string {
-	if s.ACPCapabilities == nil {
-		return nil
+	var selected []string
+	if s.ACPCapabilities != nil {
+		selected = *s.ACPCapabilities
+	} else if !s.AutonomousLaunch {
+		selected = []string{"elicitation.form", "elicitation.url"}
 	}
-	return []string{"--client-capabilities=" + strings.Join(*s.ACPCapabilities, ",")}
+	return []string{"--client-capabilities=" + strings.Join(selected, ",")}
 }
 
 // GithubConfig holds GitHub authentication configuration reference info.
