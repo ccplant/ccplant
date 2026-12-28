@@ -72,9 +72,8 @@ func TestMissingRunnerRecovery(t *testing.T) {
 	}
 	sessionID := started.SessionID
 	t.Cleanup(func() {
-		// DELETE can return 202 while the recovered allocation is still being removed.
-		request(t, c, http.MethodDelete, "/sessions/"+url.PathEscape(sessionID), nil, nil, http.StatusOK, http.StatusAccepted, http.StatusNotFound)
-		waitForSessionDeletion(t, c, tag, sessionID, time.Minute)
+		deleteAndWaitForNoRunnerOwner(t, c, "/sessions/"+url.PathEscape(sessionID), sessionID, 45*time.Second)
+		waitForSessionDeletion(t, c, tag, sessionID, 30*time.Second)
 	})
 
 	var claim struct {
@@ -117,6 +116,12 @@ func TestMissingRunnerRecovery(t *testing.T) {
 			t.Fatalf("missing runner %s remained visible after allocation recovery", runnerID)
 		}
 		time.Sleep(2 * time.Second)
+	}
+	// Fencing precedes reassignment. Deleting during that gap can race the
+	// replacement claim and leave the new workload attached to the pool.
+	waitForSingleRunningOwner(t, c, sessionID, pool, time.Until(deadline))
+	if runnerInventoryContains(t, c, runnerID) {
+		t.Fatal("fenced runner returned to active inventory after reassignment")
 	}
 }
 

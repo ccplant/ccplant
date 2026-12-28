@@ -97,7 +97,9 @@ func TestSessionSharing(t *testing.T) {
 	request(t, outsider, http.MethodGet, runtime+"/messages", nil, nil, http.StatusForbidden)
 	request(t, member, http.MethodGet, runtime+"/messages", nil, nil, http.StatusOK)
 	request(t, member, http.MethodPost, runtime+"/rpc", map[string]string{"method": "session/prompt"}, nil, http.StatusForbidden)
-	request(t, member, http.MethodDelete, path+"/share", nil, nil, http.StatusForbidden)
+	// Settings lookups hide personal routes from team-scoped recipients.
+	request(t, member, http.MethodDelete, path+"/share", nil, nil, http.StatusNotFound)
+	assertMode(member, "read_only")
 
 	setShare("read_write", team)
 	assertMode(member, "read_write")
