@@ -70,14 +70,15 @@ func PromoteFork(dst io.Writer, src io.Reader, forkID string) error {
 				continue
 			}
 			// Pack writes the fork markers before the adapter transcripts.
-			// Keep only the selected conversation and its Claude subagents.
+			// Codex resolves fork ancestry through its SQLite index, so keep
+			// the indexed rollouts, including the source conversation.
 			if strings.HasPrefix(h.Name, "home/.codex/sessions/") || strings.HasPrefix(h.Name, "home/.claude/projects/") {
 				if child == "" {
 					return fmt.Errorf("missing fork marker")
 				}
 				if strings.HasSuffix(h.Name, child+".jsonl") && h.Size > 0 {
 					transcript = true
-				} else if !strings.Contains(h.Name, "/"+child+"/") {
+				} else if strings.HasPrefix(h.Name, "home/.claude/projects/") && !strings.Contains(h.Name, "/"+child+"/") {
 					continue
 				}
 			}
