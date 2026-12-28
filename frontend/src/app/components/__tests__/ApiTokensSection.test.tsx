@@ -25,6 +25,7 @@ import { ToastProvider } from '@/contexts/ToastContext'
 // --- Mock the proxy client -------------------------------------------------
 const fakeClient = {
   getApiTokens: vi.fn(),
+  getApiTokenRoles: vi.fn(),
   createApiToken: vi.fn(),
   getApiToken: vi.fn(),
   deleteApiToken: vi.fn(),
@@ -47,6 +48,11 @@ vi.mock('@/lib/agentapi-proxy-client', () => ({
 // --- Mock clipboard ---------------------------------------------------------
 const clipboardWrite = vi.fn()
 beforeEach(() => {
+  fakeClient.getApiTokenRoles.mockResolvedValue([
+    { id: 'session-task-runner', resource: 'session', resource_label: 'セッション', label: '既存セッションでタスクを実行', permissions: ['session:send_message'] },
+    { id: 'workspace-viewer', resource: 'workspace', resource_label: 'Workspace', label: 'Workspace 閲覧', permissions: ['workspace:list', 'workspace:read'] },
+    { id: 'workspace-editor', resource: 'workspace', resource_label: 'Workspace', label: 'Workspace 編集', permissions: ['workspace:list', 'workspace:read', 'workspace:update'] },
+  ])
   Object.defineProperty(navigator, 'clipboard', {
     value: { writeText: clipboardWrite },
     configurable: true,
@@ -168,7 +174,10 @@ describe('ApiTokensSection — create (POST /api-tokens)', () => {
     const nameInput = await screen.findByPlaceholderText('例: CI 用トークン')
     await user.type(nameInput, 'My Token')
 
-    await user.click(screen.getByText('Workspace 閲覧'))
+    await user.click(await screen.findByText('Workspace', { exact: true }))
+    await user.click(screen.getByText('workspace-editor の権限'))
+    expect(screen.getByText('workspace:update')).toBeInTheDocument()
+    await user.click(screen.getByText('Workspace 編集'))
     await user.click(screen.getByText('個別権限'))
     await user.click(screen.getByText('セッション読み取り (session:read)'))
 
@@ -189,7 +198,7 @@ describe('ApiTokensSection — create (POST /api-tokens)', () => {
         name: 'My Token',
         scope: 'personal',
         permissions: ['session:read'],
-        roles: ['workspace-viewer'],
+        roles: ['workspace-editor'],
       })
     )
     expect(req.team_id).toBeUndefined()
@@ -214,6 +223,7 @@ describe('ApiTokensSection — create (POST /api-tokens)', () => {
     renderSection()
     await user.click(await screen.findByText('トークンを作成'))
     await user.type(screen.getByPlaceholderText('例: CI 用トークン'), 'task')
+    await user.click(await screen.findByText('Workspace', { exact: true }))
     await user.click(screen.getByText('Workspace 閲覧'))
     await user.click(screen.getByText('個別権限'))
     await user.click(screen.getByText('セッション読み取り (session:read)'))

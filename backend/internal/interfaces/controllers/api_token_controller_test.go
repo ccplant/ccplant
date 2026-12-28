@@ -151,6 +151,21 @@ func requireMetadataShape(t *testing.T, raw map[string]json.RawMessage) {
 	assert.False(t, hasPlain, "metadata must NOT expose plaintext_token")
 }
 
+func TestAPITokenController_ListRoles(t *testing.T) {
+	ctrl, _, _ := setupAPITokenController()
+	ctx, _ := makeAPITokenEchoContext(t, http.MethodGet, "/api-tokens/roles", nil, nil)
+	assertHTTPError(t, ctrl.ListRoles(ctx), http.StatusUnauthorized)
+
+	ctx, rec := makeAPITokenEchoContext(t, http.MethodGet, "/api-tokens/roles", nil, newTestAPIKeyUser("reader"))
+	require.NoError(t, ctrl.ListRoles(ctx))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var response struct {
+		Items []entities.APITokenRoleDefinition `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+	require.Equal(t, entities.APITokenRoleDefinitions(), response.Items)
+}
+
 // --- Create ---
 
 func TestAPITokenController_Create_Personal_201_NoStore(t *testing.T) {

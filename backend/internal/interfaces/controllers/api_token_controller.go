@@ -107,6 +107,16 @@ type APITokenListResponse struct {
 	Items []*APITokenMetadata `json:"items"`
 }
 
+// ListRoles handles GET /api-tokens/roles.
+func (c *APITokenController) ListRoles(ctx echo.Context) error {
+	if _, ok := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context()); !ok {
+		return echo.ErrUnauthorized
+	}
+	return ctx.JSON(http.StatusOK, map[string][]entities.APITokenRoleDefinition{
+		"items": entities.APITokenRoleDefinitions(),
+	})
+}
+
 // Create handles POST /api-tokens.
 func (c *APITokenController) Create(ctx echo.Context) error {
 	user := auth.GetUserFromContext(ctx)

@@ -286,6 +286,14 @@ export const API_TOKEN_PERMISSIONS = [
   'github_identity:link',
   'google_identity:unlink',
   'github_identity:unlink',
+  'slack_identity:read',
+  'slack_identity:link',
+  'slack_identity:unlink',
+  'sandbox_policy:list',
+  'sandbox_policy:read',
+  'sandbox_policy:create',
+  'sandbox_policy:update',
+  'sandbox_policy:assign',
   'admin',
 ] as const;
 
@@ -560,6 +568,14 @@ export const API_TOKEN_PERMISSION_LABELS: Record<ApiTokenPermission, string> = {
   'github_identity:link': 'GitHub 本人の Identity リンク (github_identity:link)',
   'google_identity:unlink': 'Google 本人の Identity リンク解除 (google_identity:unlink)',
   'github_identity:unlink': 'GitHub 本人の Identity リンク解除 (github_identity:unlink)',
+  'slack_identity:read': 'Slack Identity の参照 (slack_identity:read)',
+  'slack_identity:link': 'Slack Identity のリンク (slack_identity:link)',
+  'slack_identity:unlink': 'Slack Identity のリンク解除 (slack_identity:unlink)',
+  'sandbox_policy:list': 'Sandbox Policy の一覧 (sandbox_policy:list)',
+  'sandbox_policy:read': 'Sandbox Policy の参照 (sandbox_policy:read)',
+  'sandbox_policy:create': 'Sandbox Policy の作成 (sandbox_policy:create)',
+  'sandbox_policy:update': 'Sandbox Policy の更新 (sandbox_policy:update)',
+  'sandbox_policy:assign': 'Sandbox Policy の割り当て (sandbox_policy:assign)',
   'admin': '管理者 (admin)',
 };
 
@@ -601,24 +617,20 @@ export interface ApiTokenListResponse {
 
 export const API_TOKEN_SESSION_TASK_RUNNER_ROLE = 'session-task-runner';
 
-export const API_TOKEN_ROLES = [
-  { id: API_TOKEN_SESSION_TASK_RUNNER_ROLE, label: '既存セッションでタスクを実行', description: '稼働中のセッションへのメッセージ送信と許可済みセッションの状態・履歴の参照。単独で指定します。' },
-  { id: 'session-viewer', label: 'セッション閲覧', description: '一覧、状態、メッセージ、イベントの参照' },
-  { id: 'session-operator', label: 'セッション操作', description: '閲覧に加え、起動、メッセージ送信、一時停止、再開、休止、再起動、終了' },
-  { id: 'storage-viewer', label: 'ストレージ閲覧', description: 'ストレージとファイルの一覧・参照' },
-  { id: 'storage-manager', label: 'ストレージ管理', description: '閲覧に加え、ストレージの作成・更新・削除、ファイルの保存・削除、セッションへの添付' },
-  { id: 'workspace-viewer', label: 'Workspace 閲覧', description: 'Workspace の一覧・参照' },
-  { id: 'workspace-manager', label: 'Workspace 管理', description: '閲覧に加え、作成、インポート、更新、削除、セッションでの利用' },
-] as const;
-
-export type ApiTokenRole = (typeof API_TOKEN_ROLES)[number]['id'];
+export interface ApiTokenRole {
+  id: string;
+  resource: string;
+  resource_label: string;
+  label: string;
+  permissions: string[];
+}
 
 export interface CreateApiTokenRequest {
   name: string;
   scope: ApiTokenScope;
   team_id?: string;
   permissions?: string[];
-  roles?: ApiTokenRole[];
+  roles?: string[];
   /** ISO 8601 expiry timestamp, or null/omitted for no expiration. */
   expires_at?: string | null;
 }

@@ -7729,6 +7729,45 @@
         }
       }
     },
+    "/api-tokens/roles": {
+      "get": {
+        "summary": "List API token issuance roles",
+        "description": "Returns current built-in roles and their exact permissions. The issuer must be able to delegate the selected permissions when creating a token.",
+        "operationId": "listAPITokenRoles",
+        "tags": ["API Tokens"],
+        "security": [{"ApiKeyAuth": []}, {"BearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Built-in role catalog",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["items"],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["id", "resource", "resource_label", "label", "permissions"],
+                        "properties": {
+                          "id": {"type": "string"},
+                          "resource": {"type": "string"},
+                          "resource_label": {"type": "string"},
+                          "label": {"type": "string"},
+                          "permissions": {"type": "array", "items": {"type": "string"}}
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {"description": "Unauthorized"}
+        }
+      }
+    },
     "/api-tokens/{tokenId}": {
       "get": {
         "summary": "Get an API token",
@@ -13780,18 +13819,10 @@
           "roles": {
             "type": "array",
             "items": {
-              "type": "string",
-              "enum": [
-                "session-viewer",
-                "session-operator",
-                "session-task-runner",
-                "storage-viewer",
-                "storage-manager",
-                "workspace-viewer",
-                "workspace-manager"
-              ]
+              "type": "string"
             },
-            "description": "Built-in roles expanded at issuance. The session-task-runner role must be used alone, with no explicit permissions. Other roles can be combined with explicit permissions. The caller must be allowed to delegate every expanded permission. The token metadata reports the resulting permissions."
+            "example": ["session-viewer", "workspace-editor"],
+            "description": "Role IDs from GET /api-tokens/roles, expanded at issuance. The session-task-runner role must be used alone, with no explicit permissions. Other roles can be combined with explicit permissions. Existing session-operator, storage-manager and workspace-manager IDs remain accepted."
           },
           "permissions": {
             "type": "array",
@@ -14038,6 +14069,36 @@
                 "github_identity:link",
                 "google_identity:unlink",
                 "github_identity:unlink",
+                "team_membership:read",
+                "team_membership:sync",
+                "team_membership:grant",
+                "team_membership:revoke",
+                "team_membership:role",
+                "session_runner:list",
+                "session_runner:logs",
+                "session_runner:delete",
+                "slackbot:list",
+                "slackbot:read",
+                "slackbot:create",
+                "slackbot:update",
+                "slackbot:delete",
+                "slackbot:simulate",
+                "slackbot:execute",
+                "slack_identity:read",
+                "slack_identity:link",
+                "slack_identity:unlink",
+                "notification:list_subscriptions",
+                "notification:history",
+                "notification:subscribe",
+                "notification:unsubscribe",
+                "notification:send",
+                "notification:configure",
+                "notification:mark_read",
+                "sandbox_policy:list",
+                "sandbox_policy:read",
+                "sandbox_policy:create",
+                "sandbox_policy:update",
+                "sandbox_policy:assign",
                 "admin"
               ]
             },

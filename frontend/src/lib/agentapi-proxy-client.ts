@@ -62,6 +62,7 @@ import {
   ApiToken,
   ApiTokenListParams,
   ApiTokenListResponse,
+  ApiTokenRole,
   CreateApiTokenRequest,
   CreateApiTokenResponse
 } from '../types/api_token';
@@ -2948,6 +2949,11 @@ export class AgentAPIProxyClient {
       return { items: result };
     }
     return { items: result.items || [] };
+  }
+
+  async getApiTokenRoles(): Promise<ApiTokenRole[]> {
+    const result = await this.makeRequest<{ items: ApiTokenRole[] }>('/api-tokens/roles');
+    return result.items;
   }
 
   /**

@@ -1010,6 +1010,7 @@ func (r *Router) registerConditionalRoutes() error {
 		log.Printf("[ROUTES] Registering API token endpoints...")
 		r.echo.GET("/api-tokens", r.handlers.apiTokenController.List)
 		r.echo.POST("/api-tokens", r.handlers.apiTokenController.Create)
+		r.echo.GET("/api-tokens/roles", r.handlers.apiTokenController.ListRoles)
 		r.echo.GET("/api-tokens/:tokenId", r.handlers.apiTokenController.Get)
 		r.echo.DELETE("/api-tokens/:tokenId", r.handlers.apiTokenController.Delete)
 		log.Printf("[ROUTES] API token endpoints registered")

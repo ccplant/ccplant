@@ -3,7 +3,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import {
   API_TOKEN_PERMISSIONS,
-  API_TOKEN_ROLES,
   API_TOKEN_SESSION_TASK_RUNNER_ROLE,
   API_TOKEN_PERMISSION_LABELS,
   ApiTokenPermission,
@@ -40,7 +39,10 @@ export default function ApiTokenCreateModal({
   onCreated,
 }: ApiTokenCreateModalProps) {
   const [name, setName] = useState('')
-  const [selectedRoles, setSelectedRoles] = useState<ApiTokenRole[]>([])
+  const [selectedRoles, setSelectedRoles] = useState<string[]>([])
+  const [roles, setRoles] = useState<ApiTokenRole[] | null>(null)
+  const [roleLoadError, setRoleLoadError] = useState(false)
+  const [roleSearch, setRoleSearch] = useState('')
   const [selectedPermissions, setSelectedPermissions] = useState<string[]>([])
   const [expiryDays, setExpiryDays] = useState<number | null>(30)
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -49,6 +51,7 @@ export default function ApiTokenCreateModal({
   const resetForm = useCallback(() => {
     setName('')
     setSelectedRoles([])
+    setRoleSearch('')
     setSelectedPermissions([])
     setExpiryDays(30)
     setError(null)
@@ -57,6 +60,27 @@ export default function ApiTokenCreateModal({
   useEffect(() => {
     if (isOpen) resetForm()
   }, [isOpen, resetForm])
+
+  useEffect(() => {
+    if (!isOpen) return
+    let cancelled = false
+    async function loadRoles() {
+      try {
+        const catalog = await createAgentAPIProxyClientFromStorage().getApiTokenRoles()
+        if (!cancelled) {
+          setRoles(catalog)
+          setRoleLoadError(false)
+        }
+      } catch {
+        if (!cancelled) {
+          setRoles([])
+          setRoleLoadError(true)
+        }
+      }
+    }
+    void loadRoles()
+    return () => { cancelled = true }
+  }, [isOpen])
 
   // ESC to close
   useEffect(() => {
@@ -74,6 +98,25 @@ export default function ApiTokenCreateModal({
   }
 
   const taskRunnerSelected = selectedRoles.includes(API_TOKEN_SESSION_TASK_RUNNER_ROLE)
+  const taskRunner = roles?.find((role) => role.id === API_TOKEN_SESSION_TASK_RUNNER_ROLE)
+  const resourceRoles = new Map<string, ApiTokenRole[]>()
+  const search = roleSearch.trim().toLowerCase()
+  for (const role of roles ?? []) {
+    if (role.id === API_TOKEN_SESSION_TASK_RUNNER_ROLE || (scope === 'team' && role.resource === 'personal-api-key')) continue
+    if (!role.resource_label.toLowerCase().includes(search) && !role.resource.includes(search)) continue
+    const group = resourceRoles.get(role.resource) ?? []
+    group.push(role)
+    resourceRoles.set(role.resource, group)
+  }
+
+  function selectRole(id: string, checked: boolean) {
+    if (id === API_TOKEN_SESSION_TASK_RUNNER_ROLE && checked) {
+      setSelectedRoles([id])
+      setSelectedPermissions([])
+      return
+    }
+    setSelectedRoles((current) => checked ? [...current, id] : current.filter((role) => role !== id))
+  }
   const trimmedName = name.trim()
   const nameValid = trimmedName.length >= 1 && trimmedName.length <= NAME_MAX_LENGTH
   const canSubmit = nameValid && !isSubmitting
@@ -191,29 +234,64 @@ export default function ApiTokenCreateModal({
             <p className="text-xs text-gray-500 dark:text-gray-400">
               ロールと個別権限を組み合わせて付与できます。どちらも未選択の場合は既定の権限が適用されます。
             </p>
-            {API_TOKEN_ROLES.map(({ id, label, description }) => (
-              <label key={id} className="flex items-start gap-2 text-sm text-gray-700 dark:text-gray-300">
+            {roleLoadError && <p role="status" className="text-sm text-red-700 dark:text-red-400">ロール一覧を取得できませんでした。個別権限は選択できます。</p>}
+            {roles === null && <p role="status" className="text-sm">ロールを読み込み中…</p>}
+            {taskRunner && (
+              <label className="flex items-start gap-2 text-sm text-gray-700 dark:text-gray-300">
                 <input
                   type="checkbox"
-                  checked={selectedRoles.includes(id)}
-                  disabled={taskRunnerSelected && id !== API_TOKEN_SESSION_TASK_RUNNER_ROLE}
-                  onChange={(event) => {
-                    const checked = event.currentTarget.checked
-                    if (id === API_TOKEN_SESSION_TASK_RUNNER_ROLE && checked) {
-                      setSelectedRoles([id])
-                      setSelectedPermissions([])
-                    } else {
-                      setSelectedRoles((roles) => checked ? [...roles, id] : roles.filter((role) => role !== id))
-                    }
-                  }}
+                  checked={taskRunnerSelected}
+                  onChange={(event) => selectRole(taskRunner.id, event.currentTarget.checked)}
                   className="mt-1"
                 />
                 <span>
-                  {label}
-                  <span className="block text-xs text-gray-500 dark:text-gray-400">{description}</span>
+                  {taskRunner.label}
+                  <span className="block text-xs text-gray-500 dark:text-gray-400">稼働中のセッションへのメッセージ送信と許可済みセッションの状態・履歴の参照。単独で指定します。</span>
                 </span>
               </label>
-            ))}
+            )}
+            {!!roles?.length && (
+              <>
+                <input
+                  type="search"
+                  aria-label="ロールのリソースを検索"
+                  placeholder="リソースを検索"
+                  value={roleSearch}
+                  onChange={(event) => setRoleSearch(event.currentTarget.value)}
+                  className="w-full px-3 py-2 text-sm rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-700"
+                />
+                {resourceRoles.size === 0 && <p className="text-sm">該当するリソースがありません。</p>}
+                <div className="max-h-56 overflow-y-auto space-y-2">
+                  {[...resourceRoles].map(([resource, group]) => (
+                    <details key={resource} className="rounded-md border border-gray-200 dark:border-gray-700 p-2 text-sm">
+                      <summary className="cursor-pointer">
+                        {group[0].resource_label}
+                        {group.some(({ id }) => selectedRoles.includes(id)) && '（選択済み）'}
+                      </summary>
+                      {group.map(({ id, label, permissions }) => (
+                        <div key={id} className="mt-2">
+                          <label className="flex items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={selectedRoles.includes(id)}
+                              disabled={taskRunnerSelected}
+                              onChange={(event) => selectRole(id, event.currentTarget.checked)}
+                            />
+                            {label}
+                          </label>
+                          <details className="ml-5 text-xs text-gray-500 dark:text-gray-400">
+                            <summary className="cursor-pointer">{id} の権限</summary>
+                            <ul className="list-disc pl-4">
+                              {permissions.map((permission) => <li key={permission}><code>{permission}</code></li>)}
+                            </ul>
+                          </details>
+                        </div>
+                      ))}
+                    </details>
+                  ))}
+                </div>
+              </>
+            )}
           </fieldset>
 
           {/* Permissions */}
