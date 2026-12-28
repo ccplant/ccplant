@@ -103,7 +103,7 @@ export default function AdminApiTokenRolesPage() {
   return (
     <div className="cc-page">
       <div className="cc-page__content space-y-4">
-        <PageIntro title="API トークンロール" description="個別権限と既存ロールを組み合わせて、発行時に選べるロールを定義します。">
+        <PageIntro title="ロール" description="個別権限と既存ロールを組み合わせて、トークン発行やセッションプロファイルで使うロールを定義します。">
           <button type="button" className={actionClass()} disabled={busy || draft !== null} onClick={() => void reload()}>再読み込み</button>
           <button type="button" className={actionClass('primary')} disabled={!catalog || busy || draft !== null} onClick={() => {
             setEditing(false)

@@ -1714,12 +1714,12 @@ export default function SessionProfileEditor({
             </div>}
             {active.slug === 'runtime' && <div className="space-y-5">
               <fieldset className="space-y-2">
-                <legend className="text-sm font-medium text-gray-700 dark:text-gray-300">API トークンロール</legend>
+                <legend className="text-sm font-medium text-gray-700 dark:text-gray-300">ロール</legend>
                 <p className="text-xs text-gray-500 dark:text-gray-400">
                   選択したロールの権限を新しく起動するセッションの API 呼び出しに適用します。policy.yaml による制限も適用されます。
                 </p>
                 {apiRoleLoadError && <Alert tone="warning">ロールの候補を取得できませんでした。</Alert>}
-                <input type="search" aria-label="API トークンロールを検索" placeholder="ロールを検索"
+                <input type="search" aria-label="ロールを検索" placeholder="ロールを検索"
                   value={apiRoleSearch} onChange={event => setApiRoleSearch(event.currentTarget.value)}
                   className="w-full rounded-md border border-gray-300 bg-transparent px-3 py-2 text-sm dark:border-gray-600" />
                 <div className="max-h-48 space-y-1 overflow-auto">
