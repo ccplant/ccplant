@@ -199,6 +199,7 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 
 	// Start the HTTP server.
 	srv := bridge.NewServer(b, acpVerbose)
+	srv.SetNewConversation(!restored)
 	var listener net.Listener
 	if acpSocket != "" {
 		if !filepath.IsAbs(acpSocket) {

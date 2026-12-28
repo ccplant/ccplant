@@ -617,3 +617,22 @@ func TestTypedPromptFailurePersistsAndRestoresStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestUnpromptedStatusOnlyForNewUnusedConversation(t *testing.T) {
+	b := New(nil, "id", false, "", false)
+	s := NewServer(b, false)
+	check := func(want string) {
+		t.Helper()
+		res := httptest.NewRecorder()
+		s.echo.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/status", nil))
+		var out map[string]string
+		if err := json.Unmarshal(res.Body.Bytes(), &out); err != nil || out["conversation"] != want {
+			t.Fatalf("status %s, want conversation %q", res.Body, want)
+		}
+	}
+	check("")
+	s.SetNewConversation(true)
+	check("unprompted")
+	b.broadcast(jsonRPCMsg{Method: "session/update", Params: sessionUpdateParams{SessionId: "id", Update: acp.SessionUpdate{Kind: acp.SessionUpdateKindUserMessageChunk, Content: json.RawMessage(`{"type":"text","text":"test"}`)}}})
+	check("")
+}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"time"
 
@@ -51,11 +53,26 @@ func (w *directRuntimeWorker) lifecycle(ctx context.Context, cmd core.Command) i
 		}
 		if old.Session.AgentType == "claude-acp" || old.Session.AgentType == "codex-acp" {
 			if err := executeControlCommand(ctx, w.client, old.Session.AgentType, controlCommand{ID: cmd.ID, Type: "checkpoint_session_state", Payload: json.RawMessage("{}"), runtime: w.cfg}); err != nil {
-				return 503
+				if code := sessionSetupCheckpointStatus(err); code != 0 {
+					return code
+				}
+				return http.StatusBadGateway
 			}
 		}
+		// Codex creates the durable thread on the first turn. Bind proof of
+		// an empty thread to this suspension and invalidate it on late writes.
+		var unprompted bool
+		history := filepath.Join(runtimeHome, ".session", "acp-history.jsonl")
+		var before os.FileInfo
+		if ref.Operation == "suspend" && old.Session.AgentType == "codex-acp" {
+			before, unprompted = w.unpromptedConversation(ctx, history)
+		}
 		if s.pauseAgent(ctx) != nil {
-			return 503
+			return http.StatusInternalServerError
+		}
+		s.unpromptedSuspend = nil
+		if unprompted && unchangedHistory(history, before) {
+			s.unpromptedSuspend = old
 		}
 		return 204
 	case "resume", "restart":
@@ -89,7 +106,9 @@ func (w *directRuntimeWorker) lifecycle(ctx context.Context, cmd core.Command) i
 		if next.Restart {
 			next.Session.ResumeFrom = next.Session.ID
 		}
-		s.runProvision(parent, &next)
+		unprompted := ref.Operation == "resume" && s.unpromptedSuspend == old
+		s.unpromptedSuspend = nil
+		s.runProvisionWithConversation(parent, &next, unprompted)
 		if s.GetStatus() != StatusReady {
 			return 503
 		}
@@ -97,4 +116,34 @@ func (w *directRuntimeWorker) lifecycle(ctx context.Context, cmd core.Command) i
 	default:
 		return 403
 	}
+}
+
+// An unavailable bridge or missing status field cannot prove that a conversation
+// is empty. Use the local agent socket, never a caller-supplied assertion.
+func (w *directRuntimeWorker) unpromptedConversation(ctx context.Context, history string) (os.FileInfo, bool) {
+	before, err := os.Stat(history)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, false
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, w.agentURL+"/status", nil)
+	if err != nil {
+		return nil, false
+	}
+	resp, err := w.client.Do(req)
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var status struct{ Status, Conversation string }
+	return before, resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&status) == nil && status.Status == "stable" && status.Conversation == "unprompted"
+}
+
+func unchangedHistory(path string, before os.FileInfo) bool {
+	after, err := os.Stat(path)
+	if before == nil {
+		return os.IsNotExist(err)
+	}
+	return err == nil && os.SameFile(before, after) && before.Size() == after.Size() && before.ModTime().Equal(after.ModTime())
 }

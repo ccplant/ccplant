@@ -37,6 +37,9 @@ func TestScheduleSuspendResume(t *testing.T) {
 		"reuse_message": "E2E resume probe; no response is required.",
 		"tags":          map[string]string{"e2e_run": name},
 	}
+	if pool := strings.TrimSpace(os.Getenv("E2E_PARAM_POOL")); pool != "" {
+		sessionConfig["params"] = map[string]any{"pool": pool}
+	}
 	if profileID != "" {
 		sessionConfig["session_profile_id"] = profileID
 	}
@@ -79,7 +82,18 @@ func TestScheduleSuspendResume(t *testing.T) {
 func triggerSchedule(t *testing.T, c *apitest.Client, schedulePath string) triggerResult {
 	t.Helper()
 	var out triggerResult
-	request(t, c, http.MethodPost, schedulePath+"/trigger", nil, &out, http.StatusOK)
+	// Manual triggers wait synchronously for runtime readiness (up to four
+	// minutes). Keep the longer deadline local to this operation, including
+	// client-side transport time, within the scenario's ten-minute budget.
+	trigger := *c
+	httpClient := *c.HTTP
+	httpClient.Timeout = 0
+	trigger.HTTP = &httpClient
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute+25*time.Second)
+	defer cancel()
+	if err := trigger.Do(ctx, http.MethodPost, schedulePath+"/trigger", nil, &out, http.StatusOK); err != nil {
+		t.Fatal(err)
+	}
 	return out
 }
 

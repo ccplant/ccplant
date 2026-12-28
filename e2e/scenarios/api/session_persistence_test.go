@@ -36,6 +36,9 @@ func TestSessionPersistenceSuspendResume(t *testing.T) {
 			"message":    "Reply with exactly this token and nothing else: " + marker,
 		},
 	}
+	if pool := strings.TrimSpace(os.Getenv("E2E_PARAM_POOL")); pool != "" {
+		start["params"].(map[string]any)["pool"] = pool
+	}
 	if connectionID := strings.TrimSpace(os.Getenv("E2E_PARAM_CONNECTION_ID")); connectionID != "" {
 		start["params"].(map[string]any)["connection_id"] = connectionID
 	}

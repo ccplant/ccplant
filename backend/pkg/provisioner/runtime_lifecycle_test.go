@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -46,4 +48,59 @@ func TestRuntimeLifecycleBoundToRunner(t *testing.T) {
 	require.Equal(t, 204, w.lifecycle(t.Context(), cmd))
 	require.ErrorIs(t, child.Err(), context.Canceled)
 	require.Equal(t, Status("paused"), s.GetStatus())
+}
+
+func TestRuntimeSuspendCheckpointFailureKeepsAgentReady(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("CCPLANT_BINARY_PATH", "/bin/false")
+	s := New(0, "")
+	cfg := &sessionsettings.ParentRuntimeConfig{Enabled: true, SessionID: "session", Generation: 4}
+	s.activeSettings = &sessionsettings.SessionSettings{ParentRuntime: cfg, Session: sessionsettings.SessionMeta{ID: "session", AgentType: "codex-acp"}}
+	s.status = StatusReady
+	child, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s.agentCancel = cancel
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/provisioner/status" {
+			_, _ = w.Write([]byte(`{"status":"ready"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"stable"}`))
+	}))
+	defer server.Close()
+	worker := &directRuntimeWorker{server: s, cfg: cfg, instanceID: "runner", client: server.Client(), agentURL: server.URL, provisionerURL: server.URL + "/provisioner"}
+	cmd := core.Command{ManagerID: "session", SessionID: "session", RemoteSessionID: "runner", Deadline: time.Now().Add(time.Minute), Method: http.MethodPost, Path: core.RuntimeLifecyclePath, Body: []byte(`{"operation":"suspend","generation":4,"request_id":"request"}`)}
+	t.Setenv("AGENTAPI_SESSION_ID", "session")
+	require.Equal(t, http.StatusTooEarly, worker.lifecycle(t.Context(), cmd))
+	t.Setenv("AGENTAPI_SESSION_ID", "")
+	require.Equal(t, http.StatusBadGateway, worker.lifecycle(t.Context(), cmd))
+	require.NoError(t, child.Err())
+	require.Equal(t, StatusReady, s.GetStatus())
+}
+
+func TestUnpromptedSuspendRequiresPositiveEvidence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history")
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{`{"status":"stable","conversation":"unprompted"}`, true},
+		{`{"status":"running","conversation":"unprompted"}`, false},
+		{`{"status":"stable"}`, false},
+		{"", false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(tc.body)) }))
+		worker := &directRuntimeWorker{agentURL: srv.URL, client: srv.Client()}
+		before, ok := worker.unpromptedConversation(t.Context(), path)
+		srv.Close()
+		require.Equal(t, tc.want, ok)
+		require.True(t, unchangedHistory(path, before))
+	}
+	require.NoError(t, os.WriteFile(path, []byte("turn"), 0600))
+	require.False(t, unchangedHistory(path, nil))
+	before, err := os.Stat(path)
+	require.NoError(t, err)
+	require.True(t, unchangedHistory(path, before))
+	require.NoError(t, os.WriteFile(path, []byte("late prompt"), 0600))
+	require.False(t, unchangedHistory(path, before))
 }
