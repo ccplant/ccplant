@@ -82,7 +82,7 @@ func (m *KubernetesSessionManager) prepareBuiltInDirectRuntime(ctx context.Conte
 		SessionID: id, RemoteSessionID: id, Transport: portrepos.SessionRouteTransportDirectRuntime,
 		RuntimeTokenHash: hex.EncodeToString(digest[:]), Generation: 1, UserID: req.UserID,
 		Scope: string(req.Scope), TeamID: req.TeamID, Tags: req.Tags, StartedAt: now,
-		InitialMessage: req.InitialMessage, Status: "creating", StatusUpdatedAt: now,
+		AgentType: req.AgentType, InitialMessage: req.InitialMessage, Status: "creating", StatusUpdatedAt: now,
 		ContextTemplateID: req.ContextTemplateID,
 		SettingsName:      settingsNameForRequest(req), AuthorizedSecretIDs: append([]string(nil), req.ProfileSecretIDs...), AuthorizedSecretReferences: append([]entities.ProfileSecretReference(nil), req.ProfileSecretReferences...),
 	}

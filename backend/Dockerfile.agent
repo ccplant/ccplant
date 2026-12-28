@@ -155,7 +155,7 @@ RUN npm install --global \
 # Install Pi, pi-acp, and the MCP adapter. Model providers and additional Pi
 # packages are supplied by settings/session profiles at session startup.
 ARG PI_CODING_AGENT_VERSION=0.84.2
-ARG PI_ACP_VERSION=latest
+ARG PI_ACP_VERSION=0.0.36
 RUN npm install --global \
       "@earendil-works/pi-coding-agent@${PI_CODING_AGENT_VERSION}" \
       "pi-acp@${PI_ACP_VERSION}" && \

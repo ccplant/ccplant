@@ -85,6 +85,55 @@ func TestAsyncTaskTerminalDoesNotEndRunningPrompt(t *testing.T) {
 	}
 }
 
+func TestAsyncTaskReplayDoesNotChangeLiveStatus(t *testing.T) {
+	b := New(nil, "session", false, "", false)
+	b.emitUpdate(acp.SessionUpdate{
+		Kind: acp.SessionUpdateKindAsyncTaskSpawned, AsyncTaskId: "task", Replayed: true,
+	})
+	if got := b.Status(); got != "stable" {
+		t.Fatalf("status after historical spawn = %q, want stable", got)
+	}
+	b.emitUpdate(acp.SessionUpdate{
+		Kind: acp.SessionUpdateKindAsyncTaskSpawned, AsyncTaskId: "task",
+	})
+	b.emitUpdate(acp.SessionUpdate{
+		Kind: acp.SessionUpdateKindAsyncTaskStateUpdate, AsyncTaskId: "task", AsyncState: "completed", Replayed: true,
+	})
+	if got := b.Status(); got != "running" {
+		t.Fatalf("status after historical completion of live task = %q, want running", got)
+	}
+}
+
+func TestAsyncTaskSSEOverflowCanReplayFromLastDeliveredEvent(t *testing.T) {
+	b := New(nil, "session", false, "", false)
+	updates, _, _, _, next, cancel := b.SubscribeFrom(SubscribeFromCurrent)
+	defer cancel()
+	total := cap(updates) + 2
+	for i := range total {
+		b.emitUpdate(acp.SessionUpdate{
+			Kind: acp.SessionUpdateKindAsyncTaskSpawned, AsyncTaskId: fmt.Sprint(i),
+		})
+	}
+	for len(updates) > 0 {
+		<-updates
+		next++
+	}
+	select {
+	case _, open := <-updates:
+		if open {
+			t.Fatal("overflowed subscriber should reconnect")
+		}
+	default:
+		t.Fatal("overflowed subscriber was not disconnected")
+	}
+
+	_, _, _, replayed, _, disconnect := b.SubscribeFrom(next - 1)
+	defer disconnect()
+	if len(replayed) != 2 || !bytes.Contains(replayed[0], fmt.Appendf(nil, `"asyncTaskId":"%d"`, next)) {
+		t.Fatalf("reconnect did not recover the missed tail: %s", replayed)
+	}
+}
+
 func TestCancelClosesOutstandingAsyncTaskAndToolLifecycle(t *testing.T) {
 	t.Setenv("CCPLANT_EXECUTOR_REQUIRED", "0")
 	b := New(nil, "session", false, "", false)
@@ -635,4 +684,56 @@ func TestUnpromptedStatusOnlyForNewUnusedConversation(t *testing.T) {
 	check("unprompted")
 	b.broadcast(jsonRPCMsg{Method: "session/update", Params: sessionUpdateParams{SessionId: "id", Update: acp.SessionUpdate{Kind: acp.SessionUpdateKindUserMessageChunk, Content: json.RawMessage(`{"type":"text","text":"test"}`)}}})
 	check("")
+}
+
+func TestLatestSnapshotIncludesSubagentsFromEarlierTurns(t *testing.T) {
+	b := New(nil, "session-1", false, "", false)
+	b.broadcast(userPromptUpdate(t, "first prompt"))
+	b.emitUpdate(acp.SessionUpdate{
+		Kind: acp.SessionUpdateKindSubagentEvent,
+		Subagent: &acp.SubagentEvent{
+			SessionID: "session-1",
+			Update:    json.RawMessage(`{"sessionUpdate":"subagent_update","sessionId":"child"}`),
+		},
+	})
+	b.broadcast(userPromptUpdate(t, "second prompt"))
+
+	messages, lastEventID := b.MessagesSnapshot()
+	if len(messages) != 2 || lastEventID != 2 || !bytes.Contains(messages[0], []byte("subagent_update")) {
+		t.Fatalf("latest snapshot = %s, lastEventID = %d", messages, lastEventID)
+	}
+}
+
+func TestBackgroundSubagentActivityTracksLiveGenerations(t *testing.T) {
+	b := New(nil, "root", false, "", false)
+	update := func(state string, replayed bool) {
+		b.emitUpdate(acp.SessionUpdate{
+			Kind:               acp.SessionUpdateKindSubagentEvent,
+			BackgroundSubagent: true,
+			Replayed:           replayed,
+			Subagent: &acp.SubagentEvent{
+				SessionID: "root",
+				Update:    json.RawMessage(`{"sessionUpdate":"subagent_update","sessionId":"child","state":{"state":"` + state + `"}}`),
+			},
+		})
+	}
+	checkStatus := func(want string) {
+		t.Helper()
+		if got := b.Status(); got != want {
+			t.Fatalf("status = %q, want %q", got, want)
+		}
+	}
+
+	update("running", true)
+	checkStatus("stable")
+	update("running", false)
+	update("running", false)
+	update("idle", true)
+	checkStatus("running")
+	update("unknown", false)
+	checkStatus("stable")
+	update("running", false)
+	checkStatus("running")
+	update("idle", false)
+	checkStatus("stable")
 }

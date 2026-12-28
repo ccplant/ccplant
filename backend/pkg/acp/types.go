@@ -13,6 +13,8 @@ import (
 
 // ClientCapabilities describes what the client supports.
 type ClientCapabilities struct {
+	Auth        *ClientAuthCapabilities  `json:"auth,omitempty"`
+	Subagents   *struct{}                `json:"subagents,omitempty"`
 	Elicitation *ElicitationCapabilities `json:"elicitation,omitempty"`
 	// Filesystem access (fs/read_text_file, fs/write_text_file)
 	Filesystem FileSystemCapabilities `json:"fs"`
@@ -54,12 +56,16 @@ type NoticeCapabilities struct{}
 
 // AIRCapabilitiesMeta advertises the supported JetBrains AIR extensions.
 func AIRCapabilitiesMeta() map[string]interface{} {
+	return airCapabilitiesMeta()
+}
+
+func airCapabilitiesMeta(extra ...string) map[string]interface{} {
 	return map[string]interface{}{
 		"terminal_output_delta": true,
 		"jetbrains": map[string]interface{}{
 			"air": map[string]interface{}{
 				"version":      1,
-				"capabilities": []string{"asyncTasks", "recommendedValue", "sessionFailure", "diffPatch", fileChangeReportCapability, customInstructionsCapability},
+				"capabilities": append([]string{"asyncTasks", "recommendedValue", "sessionFailure", "diffPatch", fileChangeReportCapability, customInstructionsCapability, nativeSubagentSessionsCapability}, extra...),
 			},
 		},
 	}
@@ -168,9 +174,9 @@ type SessionListResult struct {
 	Sessions []SessionInfo `json:"sessions"`
 }
 
-// SessionLoadParams is the params for "session/load" (client→agent).
-// Only valid when AgentCapabilities.LoadSession is true.
+// SessionLoadParams contains the shared ACP load, resume, and fork arguments.
 type SessionLoadParams struct {
+	CursorID   string         `json:"cursorId,omitempty"`
 	Meta       map[string]any `json:"_meta,omitempty"`
 	SessionId  string         `json:"sessionId"`
 	Cwd        string         `json:"cwd"`
@@ -335,7 +341,8 @@ type Plan struct {
 // SessionUpdate is a discriminated union; Kind determines which fields apply.
 type SessionUpdate struct {
 	// Discriminant field
-	Kind SessionUpdateKind `json:"sessionUpdate"`
+	Kind     SessionUpdateKind `json:"sessionUpdate"`
+	Subagent *SubagentEvent    `json:"subagent,omitempty"`
 
 	// agent_message_chunk / user_message_chunk / agent_thought_chunk
 	// Content is a ContentBlock object (not a string) per ACP spec.
@@ -369,11 +376,14 @@ type SessionUpdate struct {
 	// config_option_update
 	ConfigOptions []ConfigOption `json:"configOptions,omitempty"`
 
-	// Claude ACP AIR asyncTasks extension.
-	AsyncCanStop bool   `json:"canStop,omitempty"`
+	// ACP AIR asyncTasks extension.
+	AsyncCanStop *bool  `json:"canStop,omitempty"`
 	AsyncTaskId  string `json:"asyncTaskId,omitempty"`
-	CursorID     string `json:"cursorId,omitempty"`
 	AsyncState   string `json:"state,omitempty"`
+
+	// cursor_update
+	CursorID           string                       `json:"cursorId,omitempty"`
+	CursorCapabilities map[string]*CapabilityMarker `json:"capabilities,omitempty"`
 
 	// Keep the complete compaction or notice payload so optional fields retain
 	// their patch semantics and newer agents can send additional fields.
@@ -381,6 +391,8 @@ type SessionUpdate struct {
 	CompactionID string `json:"-"`
 
 	Replayed bool `json:"-"`
+	// BackgroundSubagent marks a negotiated AIR native child lifecycle update.
+	BackgroundSubagent bool `json:"-"`
 	// SourceSessionId is the owner carried by the inbound ACP notification. It
 	// is not forwarded on the wire; the bridge uses it to reject cross-session
 	// updates even while session/new or session/load is still completing.

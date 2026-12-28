@@ -476,10 +476,11 @@ func (r InitializeResult) MarshalJSON() ([]byte, error) {
 // NegotiatedCapabilities is the immutable, session-scoped view of the
 // initialize negotiation exposed by the bridge API for feature gating.
 type NegotiatedCapabilities struct {
-	ProtocolVersion   int                        `json:"protocolVersion"`
-	AgentCapabilities AgentCapabilities          `json:"agentCapabilities"`
-	AgentInfo         *AgentInfo                 `json:"agentInfo,omitempty"`
-	Meta              map[string]json.RawMessage `json:"_meta,omitempty"`
+	ProtocolVersion    int                        `json:"protocolVersion"`
+	AgentCapabilities  AgentCapabilities          `json:"agentCapabilities"`
+	ClientCapabilities *ClientCapabilities        `json:"clientCapabilities,omitempty"`
+	AgentInfo          *AgentInfo                 `json:"agentInfo,omitempty"`
+	Meta               map[string]json.RawMessage `json:"_meta,omitempty"`
 }
 
 func (r InitializeResult) capabilitySnapshot() NegotiatedCapabilities {

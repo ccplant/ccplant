@@ -49,6 +49,7 @@ type routeJSON struct {
 	WorkloadIdentityTeamID     string                            `json:"workload_identity_team_id,omitempty"`
 	Tags                       map[string]string                 `json:"tags,omitempty"`
 	StartedAt                  time.Time                         `json:"started_at,omitempty"`
+	AgentType                  string                            `json:"agent_type,omitempty"`
 	InitialMessage             string                            `json:"initial_message,omitempty"`
 	Annotations                entities.SessionAnnotations       `json:"annotations,omitempty"`
 	Status                     string                            `json:"status,omitempty"`
@@ -109,6 +110,7 @@ func (r *KubernetesSessionRouteRepository) Save(ctx context.Context, route *port
 		WorkloadIdentityTeamID:     route.WorkloadIdentityTeamID,
 		Tags:                       route.Tags,
 		StartedAt:                  route.StartedAt,
+		AgentType:                  route.AgentType,
 		InitialMessage:             route.InitialMessage,
 		Annotations:                route.Annotations,
 		Status:                     route.Status,
@@ -268,6 +270,7 @@ func (r *KubernetesSessionRouteRepository) GetFresh(ctx context.Context, session
 		WorkloadIdentityTeamID:     rj.WorkloadIdentityTeamID,
 		Tags:                       rj.Tags,
 		StartedAt:                  rj.StartedAt,
+		AgentType:                  rj.AgentType,
 		InitialMessage:             rj.InitialMessage,
 		Annotations:                rj.Annotations,
 		Status:                     rj.Status,
@@ -458,6 +461,7 @@ func decodeSessionRoutes(secrets []corev1.Secret) []*portrepos.SessionRoute {
 			WorkloadIdentityTeamID:     rj.WorkloadIdentityTeamID,
 			Tags:                       rj.Tags,
 			StartedAt:                  rj.StartedAt,
+			AgentType:                  rj.AgentType,
 			InitialMessage:             rj.InitialMessage,
 			Annotations:                rj.Annotations,
 			Status:                     rj.Status,

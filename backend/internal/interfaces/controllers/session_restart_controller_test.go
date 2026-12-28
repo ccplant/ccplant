@@ -240,7 +240,7 @@ func TestRestartRejectsAnotherUsersCredentials(t *testing.T) {
 	for _, source := range []string{"session_user", "triggered_user", "github_sender"} {
 		raw, _ := json.Marshal(entities.StartRequest{Params: &entities.SessionParams{CredentialSource: source}})
 		cfg := &core.Configuration{SessionID: "one", UserID: "bob", Scope: "team", TeamID: "org/team", TriggeredUserID: "bob", Input: raw}
-		_, err := c.reloadSessionSettings(context.Background(), cfg, "", az)
+		_, err := c.reloadSessionSettings(context.Background(), cfg, "", az, false)
 		httpErr, ok := err.(*echo.HTTPError)
 		if !ok || httpErr.Code != 403 {
 			t.Fatalf("source %s: expected forbidden, got %v", source, err)

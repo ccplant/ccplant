@@ -10,8 +10,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -124,6 +126,39 @@ func pack(w io.Writer, agentType, sessionID, home, cwd string, includeWorkspace 
 	if err := add(filepath.Join(home, ".session", "acp-history.jsonl"), "home/.session/acp-history.jsonl"); err != nil {
 		return err
 	}
+	if err := add(filepath.Join(home, ".session", "acp-history.jsonl.cursors.json"), "home/.session/acp-history.jsonl.cursors.json"); err != nil {
+		return err
+	}
+	sessionIDs := []string{sessionID}
+	const forkPath = "home/.session/acp-history.jsonl.forks"
+	forkDir := filepath.Join(home, ".session", "acp-history.jsonl.forks")
+	forks, err := os.ReadDir(forkDir)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, fork := range forks {
+		id, ok := strings.CutSuffix(fork.Name(), ".id")
+		parsed, parseErr := uuid.Parse(id)
+		if !fork.Type().IsRegular() || !ok || parseErr != nil || parsed.String() != id {
+			continue
+		}
+		childID, err := os.ReadFile(filepath.Join(forkDir, fork.Name()))
+		if err != nil {
+			return err
+		}
+		if len(childID) == 0 || strings.ContainsAny(string(childID), "/\\") {
+			continue
+		}
+		if agentType == "claude-acp" || agentType == "codex-acp" {
+			sessionIDs = append(sessionIDs, string(childID))
+		}
+		for _, suffix := range []string{".id", ".jsonl", ".jsonl.cursors.json"} {
+			name := id + suffix
+			if err := add(filepath.Join(forkDir, name), filepath.Join(forkPath, name)); err != nil {
+				return err
+			}
+		}
+	}
 	markers, err := filepath.Glob(filepath.Join(home, ".session", "initial-message-sent-*"))
 	if err != nil {
 		return err
@@ -192,10 +227,13 @@ func pack(w io.Writer, agentType, sessionID, home, cwd string, includeWorkspace 
 			return nil
 		}
 		name := info.Name()
-		include := agentType == "claude-acp" && (name == sessionID+".jsonl" || strings.Contains(filepath.ToSlash(path), "/"+sessionID+"/"))
-		include = include || agentType == "codex-acp" && strings.Contains(name, sessionID) && strings.HasSuffix(name, ".jsonl")
-		include = include || agentType == "pi" && strings.Contains(name, sessionID) && strings.HasSuffix(name, ".jsonl")
-		if !include {
+		matchesSession := func(id string) bool {
+			if agentType == "claude-acp" {
+				return name == id+".jsonl" || strings.Contains(filepath.ToSlash(path), "/"+id+"/")
+			}
+			return strings.HasSuffix(name, ".jsonl") && strings.Contains(name, id)
+		}
+		if !slices.ContainsFunc(sessionIDs, matchesSession) {
 			return nil
 		}
 		rel, err := filepath.Rel(home, path)

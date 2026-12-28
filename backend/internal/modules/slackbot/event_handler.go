@@ -986,6 +986,7 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 
 		result, err := telemetry.LoggedOperation(bgCtx, "slackbot.LaunchSession", func(launchCtx context.Context) (sessionuc.LaunchResult, error) {
 			return h.launcher.Launch(launchCtx, sessionID, sessionuc.LaunchRequest{
+				AutonomousLaunch:  true,
 				UserID:            userID,
 				TriggeredUserID:   triggeredUserID,
 				Scope:             scope,

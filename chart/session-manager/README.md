@@ -34,6 +34,21 @@ does not require Kata or a custom RuntimeClass. The previous
 `session.dind.rootless` boolean remains an upgrade-only compatibility alias,
 but it does not mean that the Docker daemon itself runs in Docker rootless mode.
 
+Set `session.dind.mode=dink` for a Kubernetes-backed Docker socket. The chart
+installs a namespace-scoped admission rule via cluster-scoped
+ValidatingAdmissionPolicy and binding (Kubernetes 1.30+). Installation
+requires permission to manage both resources. The manager creates a dedicated
+ServiceAccount, Role, RoleBinding and root ConfigMap owned by the session
+Service. Each record type has `session.dind.slots` names (default 20).
+Keep this setting fixed while sessions exist. Each enumeration performs one
+GET per slot. Use a namespace with an unprivileged default account and allow
+Kubernetes API access from the runner. The daemon alone receives the projected
+token. The agent and executor share the Unix socket. Child workloads run
+without a token. Use public images and named volumes. Private credentials,
+bind mounts, workload identities and builds are unsupported. External child
+egress is disabled by default. The default Docker image setting selects
+the pinned dink v0.1.0 build in this mode.
+
 The DinD sidecar image defaults to `docker:dind`. Set `session.dind.image` to
 a version tag or digest (for example `docker:28.5.2-dind` or
 `docker:dind@sha256:...`) to pin the image used by session Pods.

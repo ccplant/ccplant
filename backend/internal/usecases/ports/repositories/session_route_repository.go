@@ -34,6 +34,7 @@ type SessionRoute struct {
 	WorkloadIdentityTeamID  string
 	Tags                    map[string]string
 	StartedAt               time.Time
+	AgentType               string
 	InitialMessage          string // The initial message/prompt for the session (shown as description)
 	Annotations             entities.SessionAnnotations
 	Status                  string // Last status confirmed by the allocated session runtime

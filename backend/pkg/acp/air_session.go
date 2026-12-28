@@ -13,7 +13,11 @@ import (
 	"github.com/google/uuid"
 )
 
-const fileChangeReportCapability = "agentFileChangeReport"
+const (
+	fileChangeReportCapability       = "agentFileChangeReport"
+	nativeSubagentSessionsCapability = "nativeSubagentSessions"
+	backgroundSubagentsCapability    = "backgroundSubagents"
+)
 
 type airPayload struct {
 	Version      int      `json:"version"`
@@ -139,7 +143,7 @@ func (c *Client) requestFileChanges(params *PromptParams) func() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.sessionId != params.SessionId || !agentSupportsAIR(c.negotiated, fileChangeReportCapability) ||
-		c.clientCapabilities.Meta == nil {
+		!c.clientCapabilities.supportsAIR(fileChangeReportCapability) {
 		return func() {}
 	}
 	id := uuid.NewString()
@@ -162,7 +166,7 @@ type KnownModel struct {
 
 func (c *Client) loadKnownModels(ctx context.Context) []KnownModel {
 	c.mu.RLock()
-	supported := c.clientCapabilities.Meta != nil && agentSupportsAIR(c.negotiated, "knownModels")
+	supported := c.clientCapabilities.Meta["jetbrains"] != nil && agentSupportsAIR(c.negotiated, "knownModels")
 	c.mu.RUnlock()
 	if !supported {
 		return nil

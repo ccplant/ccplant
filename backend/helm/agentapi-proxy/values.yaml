@@ -587,7 +587,7 @@ sessionManager:
     serviceAccountName: agentapi-proxy-session
     rbac:
       create: true
-    image: "ghcr.io/ccplant/ccplant-agent:assets-7d8cb170140b109a8f81baf2eaa76e28"
+    image: "ghcr.io/ccplant/ccplant-agent:assets-52a4786b5fdba2f56d916aecc6418a35"
     # Source image for the ccplant binary injected into session Pods.
     # Empty follows the session-manager image.
     cliImage: ""
@@ -1232,7 +1232,7 @@ kubernetesSession:
   # Container image for session pods
   # Independent asset image; use an immutable tag or digest.
   # Outside Helm the equivalent runtime override is AGENTAPI_K8S_SESSION_IMAGE.
-  image: "ghcr.io/ccplant/ccplant-agent:assets-7d8cb170140b109a8f81baf2eaa76e28"
+  image: "ghcr.io/ccplant/ccplant-agent:assets-52a4786b5fdba2f56d916aecc6418a35"
   # CLI source follows the manager release; override for a custom registry.
   cliImage: ""
 
@@ -1298,7 +1298,9 @@ kubernetesSession:
   dind:
     # privileged runs legacy privileged DinD. pod-userns runs a rootful Docker
     # daemon without privileged=true, isolated by a Kubernetes Pod user namespace.
+    # dink uses named Kubernetes resources and the pinned dink image by default.
     mode: privileged
+    slots: 20
     image: docker:dind
     resources:
       requests: {cpu: "2", memory: 2Gi}

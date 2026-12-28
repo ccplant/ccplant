@@ -31,7 +31,17 @@ func TestSessionGrant(t *testing.T) {
 	check(generic, http.MethodPost, "/start?dry_run=true", input, 403)
 	check(generic, http.MethodGet, "/search", nil, 403)
 	check(generic, http.MethodGet, "/admin/session-usage/dashboard", nil, 403)
-	check(generic, http.MethodPost, "/acp", map[string]any{"id": 1, "jsonrpc": "2.0", "method": "initialize"}, 403)
+	// The extended list and its subscription must enforce the same permission as session/list.
+	listMeta := map[string]any{"jetbrains": map[string]any{"air": map[string]any{"list": map[string]any{}}}}
+	for _, method := range []string{
+		"initialize", "session/list", "_session/batch_get", "_session/list/subscribe",
+		"_session/list/unsubscribe", "_session/rename", "_session/archive", "_session/unarchive",
+	} {
+		check(generic, http.MethodPost, "/acp", map[string]any{
+			"id": 1, "jsonrpc": "2.0", "method": method, "params": map[string]any{"_meta": listMeta},
+		}, 403)
+	}
+	check(generic, http.MethodGet, "/acp?subscriptionId=unknown", nil, 403)
 	starter, _ := userFileToken(t, owner, "", "session:start", "session_pool:use", "session_profile:read", "credentials:use")
 	var started searchSession
 	request(t, starter, http.MethodPost, "/start", input, &started, 200, 201, 202)

@@ -291,11 +291,29 @@ export interface SessionMessage {
   metadata?: Record<string, unknown>;
   type?: 'normal' | 'error' | 'question' | 'plan';
   planOperation?: { id: string; hidden: boolean };
-  asyncTask?: { id: string; canStop?: boolean; state?: string; name?: string; description?: string; summary?: string };
+  subagent?: {
+    sessionId: string;
+    update: {
+      sessionUpdate: string;
+      sessionId?: string;
+      title?: string | null;
+      description?: string | null;
+      content?: unknown;
+      messageId?: string;
+      toolCallId?: string;
+      status?: string;
+      state?: { state: string; stopReason?: string } | null;
+      capabilities?: { cancel?: object | null } | null;
+    };
+  };
+  acpForeground?: { state: string; stopReason?: string };
+  asyncTask?: { id: string; workType?: string; canStop?: boolean; stopping?: boolean; state?: string; name?: string; description?: string; summary?: string; error?: string; replayed?: boolean };
   compaction?: { id: string; status?: string; summary?: string[]; chunk?: string[]; error?: string | null };
   notice?: { title: string; severity: string; action?: { label: string; url: string } };
   fileChanges?: { id: string; paths: string[]; partial: boolean; unavailable: boolean };
   sessionFailure?: { id: string; revision: number; title: string; severity: 'warning' | 'error'; code: string; retryable: boolean };
+  displayTerminal?: import('../lib/acp-terminal').ACPDisplayTerminal;
+  displayTerminalRefs?: { toolCallId: string; ids: string[] };
   toolDiffUpdate?: { toolCallId: string; diffs: ACPDiff[] };
   diffs?: ACPDiff[];
   toolUseId?: string;

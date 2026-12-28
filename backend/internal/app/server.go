@@ -1644,6 +1644,8 @@ func (s *Server) createLocalSession(ctx context.Context, route sessionrunnercore
 		ProfileSkills: startReq.ProfileSkills, ProfileCommandWrapper: startReq.ProfileCommandWrapper,
 		ProfileSystemPrompt:      startReq.ProfileSystemPrompt,
 		ProfilePolicyYAML:        startReq.ProfilePolicyYAML,
+		ProfileACPCapabilities:   startReq.ProfileACPCapabilities,
+		AutonomousLaunch:         startReq.AutonomousLaunch,
 		ProfileAuthorizedTeamIDs: append([]string(nil), startReq.ProfileAuthorizedTeamIDs...),
 		Storages:                 startReq.ResolvedStorages,
 	})
@@ -1799,7 +1801,7 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 	if err := s.sessionRouteRepo.Save(ctx, &portrepos.SessionRoute{
 		SessionID: sessionID, Transport: portrepos.SessionRouteTransportDirectRuntime,
 		RuntimeTokenHash: tokenHash, Generation: 1, UserID: userID, Scope: string(startReq.Scope),
-		TeamID: startReq.TeamID, Pool: pool, Tags: routeTags, StartedAt: startedAt, InitialMessage: initialMessage,
+		TeamID: startReq.TeamID, Pool: pool, Tags: routeTags, StartedAt: startedAt, AgentType: runReq.AgentType, InitialMessage: initialMessage,
 		WorkloadIdentityProfile: startReq.Tags[sessionrunnercore.WorkloadIdentityTag],
 		WorkloadIdentityTeamID:  startReq.WorkloadIdentityTeamID,
 		Status:                  "creating", StatusUpdatedAt: startedAt,
@@ -2409,6 +2411,8 @@ func (s *Server) runRequestForStart(sessionID string, startReq entities.StartReq
 		ProfileCommandWrapper:    startReq.ProfileCommandWrapper,
 		ProfileSystemPrompt:      startReq.ProfileSystemPrompt,
 		ProfilePolicyYAML:        startReq.ProfilePolicyYAML,
+		ProfileACPCapabilities:   startReq.ProfileACPCapabilities,
+		AutonomousLaunch:         startReq.AutonomousLaunch,
 		ProfileAuthorizedTeamIDs: append([]string(nil), startReq.ProfileAuthorizedTeamIDs...),
 		ProfileSecretIDs:         append([]string(nil), startReq.ProfileSecretIDs...),
 		ProfileSecretReferences:  append([]entities.ProfileSecretReference(nil), startReq.ProfileSecretReferences...),

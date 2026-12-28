@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -18,8 +20,10 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/hmacutil"
+	"golang.org/x/crypto/nacl/box"
 )
 
 const (
@@ -38,6 +42,7 @@ type ACPController struct {
 	// bridgeSessionCache maps proxy session ID → bridge-internal session ID.
 	// Populated on first use to avoid fetching GET /session on every RPC call.
 	bridgeSessionCache sync.Map
+	indexSubscriptions acpIndexSubscriptions
 }
 
 func (c *ACPController) SetESMControlTunnel(tunnel ESMControlTunnel) {
@@ -123,13 +128,31 @@ func (c *ACPController) HandleRPC(ctx echo.Context) error {
 		return c.handleSessionNew(ctx, req)
 	case "session/list":
 		return c.handleSessionList(ctx, req)
+	case "_session/batch_get":
+		if !sessionCollection(ctx, entities.PermissionSessionACPList) {
+			return echo.ErrForbidden
+		}
+		return c.handleIndexBatchGet(ctx, req)
+	case "_session/rename", "_session/archive", "_session/unarchive":
+		if !sessionCollection(ctx, entities.PermissionSessionAnnotate) {
+			return echo.ErrForbidden
+		}
+		return c.handleIndexMutation(ctx, req)
+	case "_session/list/subscribe", "_session/list/unsubscribe":
+		if !sessionCollection(ctx, entities.PermissionSessionACPList) {
+			return echo.ErrForbidden
+		}
+		return c.handleIndexSubscription(ctx, req)
 	case "session/close":
 		return c.handleSessionClose(ctx, req)
 	case "session/resume":
 		return c.handleSessionResume(ctx, req)
 	case "session/load":
 		return c.handleSessionLoad(ctx, req)
-	case "session/prompt", "session/cancel", "session/set_config_option", "_session/async_task/stop":
+	case "_ccplant/gateway_auth/start", "_ccplant/gateway_auth/status", "_ccplant/gateway_auth/complete", "_ccplant/gateway_auth/cancel":
+		ctx.Response().Header().Set("Cache-Control", "no-store")
+		return c.proxyToBridge(ctx, req)
+	case "session/prompt", "session/cancel", "session/set_config_option", "_session/async_task/stop", "_session/subagent/cancel":
 		return c.proxyToBridge(ctx, req)
 	default:
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32601, "Method not found: "+req.Method))
@@ -154,6 +177,10 @@ func (c *ACPController) handleInitialize(ctx echo.Context, req acpRequest) error
 		"serverInfo": map[string]string{
 			"name": "agentapi-proxy",
 		},
+	}
+	var params acpIndexParams
+	if json.Unmarshal(req.Params, &params) == nil && slices.Contains(params.Meta.JetBrains.AIR.Capabilities, "sessionIndex") {
+		result["_meta"] = acpIndexMeta(map[string]any{"version": 1, "capabilities": []string{"sessionIndex", "sessionBatchGet", "sessionArchive", "sessionRename", "sessionListSubscribe"}})
 	}
 	return ctx.JSON(http.StatusOK, acpSuccessResp(req.ID, result))
 }
@@ -248,14 +275,17 @@ type sessionListParams struct {
 }
 
 func (c *ACPController) handleSessionList(ctx echo.Context, req acpRequest) error {
-	var params sessionListParams
-	if len(req.Params) > 0 {
-		_ = json.Unmarshal(req.Params, &params)
+	var params acpIndexParams
+	if len(req.Params) > 0 && json.Unmarshal(req.Params, &params) != nil {
+		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32602, "invalid list params"))
 	}
-
 	if !sessionCollection(ctx, entities.PermissionSessionACPList) {
 		return echo.ErrForbidden
 	}
+	if params.Meta.JetBrains.AIR.List != nil {
+		return c.handleIndexList(ctx, req, params)
+	}
+
 	authzCtx := auth.GetAuthorizationContext(ctx)
 	userID := authzCtx.PersonalScope.UserID
 
@@ -464,8 +494,22 @@ func (c *ACPController) getBridgeSessionID(addr, proxySessionID string) (string,
 	return bridgeSession.SessionId, nil
 }
 
-// proxyToBridge forwards session/prompt, session/cancel, and session/set_config_option to the ACP bridge's
-// /rpc endpoint. Requires the session to run with an ACP-native agent (e.g. claude-acp).
+func isGatewayAuthRPC(method string) bool {
+	return strings.HasPrefix(method, "_ccplant/gateway_auth/")
+}
+
+func canProxyACPRequest(ctx echo.Context, method, id, owner, scope, team string) bool {
+	if !sessionAllowed(ctx, acpOperation(method), id, owner, scope, team) {
+		return false
+	}
+	if !isGatewayAuthRPC(method) {
+		return true
+	}
+	authz := auth.GetAuthorizationContext(ctx)
+	return authz != nil && authz.PersonalScope.UserID == owner && authz.PersonalScope.CanUpdate
+}
+
+// proxyToBridge forwards authorized session requests to their ACP runtime.
 func (c *ACPController) proxyToBridge(ctx echo.Context, req acpRequest) error {
 	var baseParams struct {
 		SessionId string `json:"sessionId"`
@@ -481,8 +525,7 @@ func (c *ACPController) proxyToBridge(ctx echo.Context, req acpRequest) error {
 	if route, routeErr := c.directRuntimeRoute(ctx.Request().Context(), baseParams.SessionId); routeErr != nil {
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, "session route lookup failed"))
 	} else if route != nil {
-
-		if route.SessionID != baseParams.SessionId || !sessionAllowed(ctx, acpOperation(req.Method), route.SessionID, route.UserID, route.Scope, route.TeamID) {
+		if route.SessionID != baseParams.SessionId || !canProxyACPRequest(ctx, req.Method, route.SessionID, route.UserID, route.Scope, route.TeamID) {
 			return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, "permission denied"))
 		}
 		return c.proxyToOutboundBridge(ctx, route, req, baseParams.SessionId)
@@ -492,7 +535,7 @@ func (c *ACPController) proxyToBridge(ctx echo.Context, req acpRequest) error {
 	if session == nil {
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32602, "session not found"))
 	}
-	if session.ID() != baseParams.SessionId || !sessionAllowed(ctx, acpOperation(req.Method), session.ID(), session.UserID(), string(session.Scope()), session.TeamID()) {
+	if session.ID() != baseParams.SessionId || !canProxyACPRequest(ctx, req.Method, session.ID(), session.UserID(), string(session.Scope()), session.TeamID()) {
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, "permission denied"))
 	}
 	if c.runtimeRequiresOutbound() {
@@ -529,22 +572,30 @@ func (c *ACPController) proxyToBridge(ctx echo.Context, req acpRequest) error {
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, "failed to marshal request"))
 	}
 
-	rpcURL := "http://" + addr + "/rpc"
+	path := "/rpc"
+	httpClient := http.DefaultClient
+	if isGatewayAuthRPC(req.Method) {
+		path = acp.GatewayAuthBridgePath
+		httpClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	}
+	rpcURL := "http://" + addr + path
 	log.Printf("[ACP] %s → POST %s (proxySessionId=%s bridgeSessionId=%s)", req.Method, rpcURL, baseParams.SessionId, bridgeSessionID)
 
-	resp, err := http.Post(rpcURL, "application/json", bytes.NewReader(body)) //nolint:gosec
+	resp, err := httpClient.Post(rpcURL, "application/json", bytes.NewReader(body)) //nolint:gosec
 	if err != nil {
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, "bridge unreachable: "+err.Error()))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		if req.Method == "session/set_config_option" {
+		if req.Method == "session/set_config_option" || req.Method == "_session/async_task/stop" || isGatewayAuthRPC(req.Method) {
 			var rpcResp acpResponse
 			if err := json.NewDecoder(resp.Body).Decode(&rpcResp); err != nil {
 				return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, "failed to decode bridge response: "+err.Error()))
 			}
-			return ctx.JSON(http.StatusOK, rpcResp)
+			if req.Method == "session/set_config_option" || isGatewayAuthRPC(req.Method) || rpcResp.Error != nil {
+				return ctx.JSON(http.StatusOK, rpcResp)
+			}
 		}
 		return ctx.JSON(http.StatusOK, acpSuccessResp(req.ID, struct{}{}))
 	}
@@ -564,7 +615,6 @@ func (c *ACPController) proxyResultToBridge(ctx echo.Context, req acpRequest) er
 	if route, routeErr := c.directRuntimeRoute(ctx.Request().Context(), sessionId); routeErr != nil {
 		return ctx.JSON(http.StatusInternalServerError, map[string]string{"message": "session route lookup failed"})
 	} else if route != nil {
-
 		if route.SessionID != sessionId || !sessionAllowed(ctx, entities.PermissionSessionACPPrompt, route.SessionID, route.UserID, route.Scope, route.TeamID) {
 			return ctx.JSON(http.StatusForbidden, map[string]string{"message": "permission denied"})
 		}
@@ -641,6 +691,24 @@ func (c *ACPController) doDirectRuntimeRequest(ctx context.Context, route *portr
 	return c.esmControlTunnel.Do(ctx, route.SessionID, route.SessionID, route.RemoteSessionID, req)
 }
 
+// The outbound runtime tunnel persists request commands. Seal the credentials
+// to the bridge's ephemeral key before a request reaches that queue.
+func (c *ACPController) sealGatewayRuntimeRequest(ctx context.Context, route *portrepos.SessionRoute, body []byte) ([]byte, error) {
+	if len(body) > 66<<10 {
+		return nil, fmt.Errorf("gateway request exceeds size limit")
+	}
+	resp, err := c.doDirectRuntimeRequest(ctx, route, http.MethodGet, acp.GatewayAuthBridgePath, make(http.Header), nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var key []byte
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 256)).Decode(&key) != nil || len(key) != 32 {
+		return nil, fmt.Errorf("gateway encryption key unavailable")
+	}
+	return box.SealAnonymous(nil, body, (*[32]byte)(key), rand.Reader)
+}
+
 func (c *ACPController) proxyToOutboundBridge(ctx echo.Context, route *portrepos.SessionRoute, req acpRequest, proxySessionID string) error {
 	infoResp, err := c.doDirectRuntimeRequest(ctx.Request().Context(), route, http.MethodGet, "/session", make(http.Header), nil)
 	if err != nil {
@@ -662,7 +730,17 @@ func (c *ACPController) proxyToOutboundBridge(ctx echo.Context, route *portrepos
 	if err != nil {
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, "failed to marshal request"))
 	}
-	resp, err := c.doDirectRuntimeRequest(ctx.Request().Context(), route, http.MethodPost, "/rpc", http.Header{"Content-Type": {"application/json"}}, body)
+	path := "/rpc"
+	contentType := "application/json"
+	if isGatewayAuthRPC(req.Method) {
+		path = acp.GatewayAuthBridgePath
+		contentType = "application/octet-stream"
+		body, err = c.sealGatewayRuntimeRequest(ctx.Request().Context(), route, body)
+		if err != nil {
+			return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, "could not securely relay gateway authentication"))
+		}
+	}
+	resp, err := c.doDirectRuntimeRequest(ctx.Request().Context(), route, http.MethodPost, path, http.Header{"Content-Type": {contentType}}, body)
 	if err != nil {
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, err.Error()))
 	}
@@ -671,12 +749,14 @@ func (c *ACPController) proxyToOutboundBridge(ctx echo.Context, route *portrepos
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, fmt.Sprintf("bridge error (HTTP %d)", resp.StatusCode)))
 	}
 	log.Printf("[ACP] %s routed over outbound runtime (proxySessionId=%s bridgeSessionId=%s)", req.Method, proxySessionID, info.SessionID)
-	if req.Method == "session/set_config_option" {
+	if req.Method == "session/set_config_option" || req.Method == "_session/async_task/stop" || isGatewayAuthRPC(req.Method) {
 		var rpcResp acpResponse
 		if err := json.NewDecoder(resp.Body).Decode(&rpcResp); err != nil {
 			return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, "failed to decode bridge response"))
 		}
-		return ctx.JSON(http.StatusOK, rpcResp)
+		if req.Method == "session/set_config_option" || isGatewayAuthRPC(req.Method) || rpcResp.Error != nil {
+			return ctx.JSON(http.StatusOK, rpcResp)
+		}
 	}
 	return ctx.JSON(http.StatusOK, acpSuccessResp(req.ID, struct{}{}))
 }
@@ -689,6 +769,12 @@ func (c *ACPController) proxyToOutboundBridge(ctx echo.Context, route *portrepos
 // Streams live session/update notifications from the per-session bridge until
 // the client disconnects. History is NOT replayed here; clients fetch it separately.
 func (c *ACPController) HandleSessionSSE(ctx echo.Context) error {
+	if subscriptionID := ctx.QueryParam("subscriptionId"); subscriptionID != "" {
+		if !sessionCollection(ctx, entities.PermissionSessionACPList) || !sessionCollection(ctx, entities.PermissionSessionACPEvents) {
+			return echo.ErrForbidden
+		}
+		return c.streamIndexSubscription(ctx, subscriptionID)
+	}
 	log.Printf("[ACP] HandleSessionSSE: called (method=%s, origin=%s)",
 		ctx.Request().Method,
 		ctx.Request().Header.Get("Origin"),
@@ -755,7 +841,7 @@ func (c *ACPController) HandleSessionSSE(ctx echo.Context) error {
 
 	// Stream events from the bridge's /sse endpoint, forwarding Last-Event-ID so
 	// the bridge replays history from the correct position on reconnect.
-	c.streamBridgeSSE(ctx.Request().Context(), addr, w, flusher, hasFlusher, lastEventID)
+	c.streamBridgeSSE(ctx.Request().Context(), addr, runtimeSSEPath(ctx), w, flusher, hasFlusher, lastEventID)
 	return nil
 }
 
@@ -801,7 +887,7 @@ func (c *ACPController) HandleTrustedSessionSSE(ctx echo.Context) error {
 	if ok {
 		flusher.Flush()
 	}
-	c.streamBridgeSSE(ctx.Request().Context(), session.Addr(), w, flusher, ok, lastEventID)
+	c.streamBridgeSSE(ctx.Request().Context(), session.Addr(), runtimeSSEPath(ctx), w, flusher, ok, lastEventID)
 	return nil
 }
 
@@ -826,8 +912,15 @@ func (c *ACPController) handleRemoteSessionSSE(ctx echo.Context, route *portrepo
 	if lastEventID == "" {
 		lastEventID = ctx.QueryParam("lastEventId")
 	}
-	c.streamRemoteBridgeSSE(ctx.Request().Context(), route, w, flusher, hasFlusher, lastEventID)
+	c.streamRemoteBridgeSSE(ctx.Request().Context(), route, runtimeSSEPath(ctx), w, flusher, hasFlusher, lastEventID)
 	return nil
+}
+
+func runtimeSSEPath(ctx echo.Context) string {
+	if ctx.QueryParam("view") == "browser" {
+		return "/sse?" + acp.V2BrowserViewQuery
+	}
+	return "/sse"
 }
 
 // sseEvent holds the fields of a parsed SSE event.
@@ -850,27 +943,28 @@ type sseEvent struct {
 // drop the client connection while the agent is idle between messages.
 func (c *ACPController) streamBridgeSSE(
 	ctx context.Context,
-	addr string,
+	addr, path string,
 	w io.Writer,
 	flusher http.Flusher,
 	hasFlusher bool,
 	lastEventID string,
 ) {
 	c.streamSSE(ctx, w, flusher, hasFlusher, lastEventID, func(ctx context.Context, lastEventID string) (<-chan sseEvent, func()) {
-		return c.dialBridgeSSE(ctx, addr, lastEventID)
+		return c.dialBridgeSSE(ctx, addr, path, lastEventID)
 	})
 }
 
 func (c *ACPController) streamRemoteBridgeSSE(
 	ctx context.Context,
 	route *portrepos.SessionRoute,
+	path string,
 	w io.Writer,
 	flusher http.Flusher,
 	hasFlusher bool,
 	lastEventID string,
 ) {
 	c.streamSSE(ctx, w, flusher, hasFlusher, lastEventID, func(ctx context.Context, lastEventID string) (<-chan sseEvent, func()) {
-		return c.dialRemoteBridgeSSE(ctx, route, lastEventID)
+		return c.dialRemoteBridgeSSE(ctx, route, path, lastEventID)
 	})
 }
 
@@ -972,11 +1066,11 @@ func (c *ACPController) streamSSE(
 // closes (bridge dropped or ctx cancelled via cleanup).
 func (c *ACPController) dialBridgeSSE(
 	ctx context.Context,
-	addr, lastEventID string,
+	addr, path, lastEventID string,
 ) (<-chan sseEvent, func()) {
 	eventCh := make(chan sseEvent, 8)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/sse", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+path, nil)
 	if err != nil {
 		log.Printf("[ACP] SSE: failed to create bridge request: %v", err)
 		close(eventCh)
@@ -1005,7 +1099,7 @@ func (c *ACPController) dialBridgeSSE(
 func (c *ACPController) dialRemoteBridgeSSE(
 	ctx context.Context,
 	route *portrepos.SessionRoute,
-	lastEventID string,
+	path, lastEventID string,
 ) (<-chan sseEvent, func()) {
 	eventCh := make(chan sseEvent, 8)
 	if route.Transport != portrepos.SessionRouteTransportDirectRuntime {
@@ -1014,7 +1108,7 @@ func (c *ACPController) dialRemoteBridgeSSE(
 		return eventCh, func() {}
 	}
 	tunnelKey := route.SessionID
-	targetURL := "http://session.local/sse"
+	targetURL := "http://session.local" + path
 	if c.esmControlTunnel == nil || !c.esmControlTunnel.IsConnected(ctx, tunnelKey) {
 		log.Printf("[ACP] SSE: outbound session runtime connection is unavailable")
 		close(eventCh)
@@ -1091,9 +1185,9 @@ func acpOperation(method string) entities.Permission {
 	switch method {
 	case "session/prompt":
 		return entities.PermissionSessionACPPrompt
-	case "session/cancel":
+	case "session/cancel", "_session/subagent/cancel":
 		return entities.PermissionSessionACPCancel
-	case "session/set_config_option":
+	case "session/set_config_option", "_ccplant/gateway_auth/start", "_ccplant/gateway_auth/status", "_ccplant/gateway_auth/complete", "_ccplant/gateway_auth/cancel":
 		return entities.PermissionSessionACPConfig
 	case "_session/async_task/stop":
 		return entities.PermissionSessionACPStop

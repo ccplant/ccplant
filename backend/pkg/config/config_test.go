@@ -242,7 +242,7 @@ func TestLoadConfigRejectsUnknownKubernetesSessionDinDMode(t *testing.T) {
 	t.Setenv("AGENTAPI_K8S_SESSION_DIND_MODE", "rootless")
 
 	_, err := LoadConfig("")
-	assert.EqualError(t, err, `invalid kubernetes_session.dind_mode "rootless": must be "privileged" or "pod-userns"`)
+	assert.EqualError(t, err, `invalid kubernetes_session.dind_mode "rootless": must be "privileged", "pod-userns" or "dink"`)
 }
 
 func TestLoadConfigMapsDeprecatedKubernetesSessionDinDRootlessEnvToMode(t *testing.T) {

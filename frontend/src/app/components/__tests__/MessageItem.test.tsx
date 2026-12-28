@@ -1,6 +1,8 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { displayTerminalMessage, displayTerminalsByTool } from '@/lib/acp-terminal';
+import type { SessionMessage } from '@/types/agentapi';
 import MessageItem from '../MessageItem';
 
 const mermaidRender = vi.fn();
@@ -12,6 +14,44 @@ vi.mock('mermaid', () => ({
     render: mermaidRender,
   },
 }));
+
+it('updates an expanded display terminal independently of its tool result', () => {
+  const message: SessionMessage = {
+    id: 1,
+    role: 'agent',
+    content: JSON.stringify({ type: 'tool_use', name: 'Bash', id: 'tool', input: {} }),
+    time: '',
+    toolUseId: 'tool',
+  };
+  const terminalMessage = (params: unknown, id: number) => displayTerminalMessage(params, id)!;
+  const transcript = [
+    terminalMessage({ toolCallId: 'tool', displayTerminalIds: ['terminal'] }, 2),
+    terminalMessage({ displayTerminal: { id: 'terminal', revision: 1, data: 'original' } }, 3),
+  ];
+  const tool = (events: SessionMessage[]) => (
+    <MessageItem
+      message={message}
+      displayTerminals={displayTerminalsByTool(events).get('tool')}
+      formatTimestamp={() => ''}
+      fontSettings={{ fontSize: 14, fontFamily: 'sans-serif' }}
+    />
+  );
+  const { rerender } = render(tool(transcript));
+  fireEvent.click(screen.getByRole('button', { name: 'Bash' }));
+  expect(screen.getByRole('region', { name: 'Display terminal' })).toHaveTextContent('original');
+
+  const exit = terminalMessage({
+    displayTerminal: { id: 'terminal', revision: 2, reset: true, data: '<b>replacement</b>', exited: true, exitCode: 7 },
+  }, 4);
+  const trailing = terminalMessage({ displayTerminal: { id: 'terminal', revision: 3, data: ' next', exited: true, exitCode: 7 } }, 5);
+  rerender(tool([...transcript, exit, trailing, trailing]));
+
+  const terminal = screen.getByRole('region', { name: 'Display terminal' });
+  expect(terminal).toHaveTextContent('<b>replacement</b> next');
+  expect(terminal).toHaveTextContent('Exit code: 7');
+  expect(terminal).not.toHaveTextContent('original');
+  expect(terminal).not.toHaveTextContent('next next');
+});
 
 describe('MessageItem ACP images', () => {
   afterEach(() => {

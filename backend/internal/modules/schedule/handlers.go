@@ -605,6 +605,7 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 	}
 
 	result, err := h.launcher.Launch(c.Request().Context(), sessionID, sessionuc.LaunchRequest{
+		AutonomousLaunch:         true,
 		TriggerExecutionID:       pending.ExecutionID,
 		TriggerExpiresAt:         pending.ExpiresAt.Unix(),
 		UserID:                   schedule.UserID,

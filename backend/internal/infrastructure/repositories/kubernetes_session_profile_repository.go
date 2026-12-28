@@ -62,37 +62,38 @@ type sessionProfileJSON struct {
 }
 
 type sessionProfileConfigJSON struct {
-	SettingsTeamID         string                       `json:"settings_team_id,omitempty"`
-	CodexConnection        *connectionJSON              `json:"codex_connection,omitempty"`
-	ClaudeConnection       *connectionJSON              `json:"claude_connection,omitempty"`
-	PiConnection           *connectionJSON              `json:"pi_connection,omitempty"`
-	Environment            map[string]string            `json:"environment,omitempty"`
-	Tags                   map[string]string            `json:"tags,omitempty"`
-	Pool                   string                       `json:"pool,omitempty"`
-	InitialMessageTemplate string                       `json:"initial_message_template,omitempty"`
-	ReuseMessageTemplate   string                       `json:"reuse_message_template,omitempty"`
-	CommandWrapperTemplate string                       `json:"command_wrapper_template,omitempty"`
-	SystemPrompt           string                       `json:"system_prompt,omitempty"`
-	SystemPromptMode       string                       `json:"system_prompt_mode,omitempty"`
-	Params                 *entities.SessionParams      `json:"params,omitempty"`
-	ReuseSession           bool                         `json:"reuse_session,omitempty"`
-	SandboxPolicyID        string                       `json:"sandbox_policy_id,omitempty"`
-	SessionTTL             string                       `json:"session_ttl,omitempty"`
-	UnsyncedFilePaths      []string                     `json:"unsynced_file_paths,omitempty"`
-	SourceSessionProfileID string                       `json:"source_session_profile_id,omitempty"`
-	CompatibleAPISecretID  string                       `json:"compatible_api_secret_id,omitempty"`
-	CompatibleAPISecretIDs map[string]string            `json:"compatible_api_secret_ids,omitempty"`
-	SecretIDs              []string                     `json:"secret_ids,omitempty"`
-	AuthorizedTeamIDs      []string                     `json:"authorized_team_ids,omitempty"`
-	SlackPosting           *entities.SlackPostingPolicy `json:"slack_posting,omitempty"`
-	GitHubRepositories     []string                     `json:"github_repositories,omitempty"`
-	Skills                 []string                     `json:"skills,omitempty"`
-	PiPackages             []string                     `json:"pi_packages,omitempty"`
-	Files                  []entities.ProfileFile       `json:"files,omitempty"`
-	Repositories           []entities.ProfileRepository `json:"repositories,omitempty"`
-	MCPServers             map[string]*mcpServerJSON    `json:"mcp_servers,omitempty"`
-	SessionState           *entities.SessionStateConfig `json:"session_state,omitempty"`
-	PolicyYAML             string                       `json:"policy_yaml,omitempty"`
+	SettingsTeamID         string                        `json:"settings_team_id,omitempty"`
+	CodexConnection        *connectionJSON               `json:"codex_connection,omitempty"`
+	ClaudeConnection       *connectionJSON               `json:"claude_connection,omitempty"`
+	PiConnection           *connectionJSON               `json:"pi_connection,omitempty"`
+	Environment            map[string]string             `json:"environment,omitempty"`
+	Tags                   map[string]string             `json:"tags,omitempty"`
+	Pool                   string                        `json:"pool,omitempty"`
+	InitialMessageTemplate string                        `json:"initial_message_template,omitempty"`
+	ReuseMessageTemplate   string                        `json:"reuse_message_template,omitempty"`
+	CommandWrapperTemplate string                        `json:"command_wrapper_template,omitempty"`
+	SystemPrompt           string                        `json:"system_prompt,omitempty"`
+	SystemPromptMode       string                        `json:"system_prompt_mode,omitempty"`
+	Params                 *entities.SessionParams       `json:"params,omitempty"`
+	ReuseSession           bool                          `json:"reuse_session,omitempty"`
+	SandboxPolicyID        string                        `json:"sandbox_policy_id,omitempty"`
+	SessionTTL             string                        `json:"session_ttl,omitempty"`
+	UnsyncedFilePaths      []string                      `json:"unsynced_file_paths,omitempty"`
+	SourceSessionProfileID string                        `json:"source_session_profile_id,omitempty"`
+	CompatibleAPISecretID  string                        `json:"compatible_api_secret_id,omitempty"`
+	CompatibleAPISecretIDs map[string]string             `json:"compatible_api_secret_ids,omitempty"`
+	SecretIDs              []string                      `json:"secret_ids,omitempty"`
+	AuthorizedTeamIDs      []string                      `json:"authorized_team_ids,omitempty"`
+	SlackPosting           *entities.SlackPostingPolicy  `json:"slack_posting,omitempty"`
+	GitHubRepositories     []string                      `json:"github_repositories,omitempty"`
+	Skills                 []string                      `json:"skills,omitempty"`
+	PiPackages             []string                      `json:"pi_packages,omitempty"`
+	Files                  []entities.ProfileFile        `json:"files,omitempty"`
+	Repositories           []entities.ProfileRepository  `json:"repositories,omitempty"`
+	MCPServers             map[string]*mcpServerJSON     `json:"mcp_servers,omitempty"`
+	SessionState           *entities.SessionStateConfig  `json:"session_state,omitempty"`
+	PolicyYAML             string                        `json:"policy_yaml,omitempty"`
+	ACPCapabilities        *entities.ACPCapabilityConfig `json:"acp_capabilities,omitempty"`
 }
 
 // KubernetesSessionProfileRepository implements SessionProfileRepository using Kubernetes Secrets
@@ -1127,6 +1128,9 @@ func (r *KubernetesSessionProfileRepository) jsonToEntity(pj *sessionProfileJSON
 	cfg.SetPiPackages(pj.Config.PiPackages)
 	cfg.SetSessionState(pj.Config.SessionState)
 	cfg.SetPolicyYAML(pj.Config.PolicyYAML)
+	if pj.Config.ACPCapabilities != nil {
+		cfg.SetACPCapabilities(*pj.Config.ACPCapabilities)
+	}
 	cfg.SetAuthorizedTeamIDs(pj.Config.AuthorizedTeamIDs)
 	cfg.SetProfileFiles(pj.Config.Files)
 	cfg.SetProfileRepositories(pj.Config.Repositories)
@@ -1198,6 +1202,7 @@ func (r *KubernetesSessionProfileRepository) entityToJSON(profile *entities.Sess
 			MCPServers:             mcpServers,
 			SessionState:           cfg.SessionState(),
 			PolicyYAML:             cfg.PolicyYAML(),
+			ACPCapabilities:        cfg.ACPCapabilitiesOrNil(),
 			AuthorizedTeamIDs:      cfg.AuthorizedTeamIDs(),
 		},
 		CreatedAt: profile.CreatedAt(),

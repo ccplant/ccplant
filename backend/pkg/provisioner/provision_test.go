@@ -47,7 +47,7 @@ func TestBuildAgentCommandCursor(t *testing.T) {
 	if cmd != "ccplant" {
 		t.Fatalf("command = %q, want ccplant", cmd)
 	}
-	want := []string{"acp-server", "--host", "0.0.0.0", "--port", "9000", "--auto-approve", "--raw-json-log", "--", "agent", "acp"}
+	want := []string{"acp-server", "--host", "0.0.0.0", "--port", "9000", "--client-capabilities=elicitation.form,elicitation.url", "--auto-approve", "--raw-json-log", "--", "agent", "acp"}
 	if !reflect.DeepEqual(args, want) {
 		t.Fatalf("args = %#v, want %#v", args, want)
 	}
@@ -123,7 +123,7 @@ func TestBuildAgentCommandKeepsCodexACPInAgentContainer(t *testing.T) {
 	if cmd != "ccplant" {
 		t.Fatalf("command = %q, want ccplant", cmd)
 	}
-	want := []string{"acp-server", "--host", "0.0.0.0", "--port", "9000", "--history-file", filepath.Join(runtimeHome, ".session", "acp-history.jsonl"), "--auto-approve", "--", containerJavaScriptRuntime, containerCodexACPEntrypoint}
+	want := []string{"acp-server", "--host", "0.0.0.0", "--port", "9000", "--client-capabilities=elicitation.form,elicitation.url", "--history-file", filepath.Join(runtimeHome, ".session", "acp-history.jsonl"), "--auto-approve", "--", containerJavaScriptRuntime, containerCodexACPEntrypoint}
 	if !reflect.DeepEqual(args, want) {
 		t.Fatalf("args = %#v, want %#v", args, want)
 	}
@@ -164,7 +164,7 @@ func TestBuildAgentCommandPi(t *testing.T) {
 	if cmd != "ccplant" {
 		t.Fatalf("command = %q, want ccplant", cmd)
 	}
-	want := []string{"acp-server", "--host", "0.0.0.0", "--port", "9000", "--auto-approve", "--", "pi-acp"}
+	want := []string{"acp-server", "--host", "0.0.0.0", "--port", "9000", "--client-capabilities=elicitation.form,elicitation.url", "--auto-approve", "--", "pi-acp"}
 	if !reflect.DeepEqual(args, want) {
 		t.Fatalf("args = %#v, want %#v", args, want)
 	}
@@ -186,7 +186,7 @@ func TestBuildAgentCommandAntigravity(t *testing.T) {
 	if cmd != "ccplant" {
 		t.Fatalf("command = %q, want ccplant", cmd)
 	}
-	want := []string{"acp-server", "--host", "0.0.0.0", "--port", "9000", "--auto-approve", "--", "agy", "--dangerously-skip-permissions", "acp"}
+	want := []string{"acp-server", "--host", "0.0.0.0", "--port", "9000", "--client-capabilities=elicitation.form,elicitation.url", "--auto-approve", "--", "agy", "--dangerously-skip-permissions", "acp"}
 	if !reflect.DeepEqual(args, want) {
 		t.Fatalf("args = %#v, want %#v", args, want)
 	}

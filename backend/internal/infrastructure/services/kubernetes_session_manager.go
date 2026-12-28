@@ -4195,6 +4195,9 @@ func (m *KubernetesSessionManager) createDeployment(ctx context.Context, session
 	if err != nil {
 		return err
 	}
+	if err := m.prepareDink(ctx, session, deployment); err != nil {
+		return err
+	}
 	_, err = m.client.AppsV1().Deployments(m.namespace).Create(ctx, deployment, metav1.CreateOptions{})
 	return err
 }
@@ -4203,6 +4206,9 @@ func (m *KubernetesSessionManager) createDeployment(ctx context.Context, session
 func (m *KubernetesSessionManager) createPod(ctx context.Context, session *KubernetesSession, req *entities.RunServerRequest) error {
 	deployment, err := m.buildDeployment(ctx, session, req)
 	if err != nil {
+		return err
+	}
+	if err := m.prepareDink(ctx, session, deployment); err != nil {
 		return err
 	}
 	podTemplate := deployment.Spec.Template
@@ -4319,7 +4325,7 @@ func (m *KubernetesSessionManager) buildDeployment(ctx context.Context, session 
 	var dindSidecar *corev1.Container
 	var dindEnvVars []corev1.EnvVar
 	var dindVolumes []corev1.Volume
-	if dindEnabled {
+	if dindEnabled && m.k8sConfig.DinDMode != config.KubernetesSessionDinDModeDink {
 		var dockerConfig *sessionsettings.DockerConfig
 		if req.Docker != nil {
 			registries := make([]sessionsettings.RegistryConfig, 0, len(req.Docker.Registries))
@@ -4707,6 +4713,14 @@ func (m *KubernetesSessionManager) buildDeployment(ctx context.Context, session 
 	}
 	if m.k8sConfig.PodResources != nil {
 		deployment.Spec.Template.Spec.Resources = m.k8sConfig.PodResources.DeepCopy()
+	}
+	if dindEnabled && m.k8sConfig.DinDMode == config.KubernetesSessionDinDModeDink {
+		if session.workloadIdentity != nil || len(req.Docker.Registries) > 0 {
+			return nil, fmt.Errorf("dink does not support workload identities or registry credentials")
+		}
+		if err := m.configureDink(session.id, deployment); err != nil {
+			return nil, err
+		}
 	}
 	if identity := session.workloadIdentity; identity != nil {
 		profiles, err := loadWorkloadIdentityProfiles()
@@ -7645,6 +7659,7 @@ func (m *KubernetesSessionManager) buildServicePorts(_ *KubernetesSession) []cor
 }
 
 const (
+	sessionAnnotationACPArchived = "agentapi.proxy/session-annotation-acp-archived"
 	sessionAnnotationPRURL       = "agentapi.proxy/session-annotation-pr-url"
 	sessionAnnotationIssueURL    = "agentapi.proxy/session-annotation-issue-url"
 	sessionAnnotationDescription = "agentapi.proxy/session-annotation-description"
@@ -7656,6 +7671,7 @@ func sessionAnnotationsFromMap(annotations map[string]string) entities.SessionAn
 		return entities.SessionAnnotations{}
 	}
 	return entities.SessionAnnotations{
+		ACPArchived: annotations[sessionAnnotationACPArchived] == "true",
 		PRURL:       annotations[sessionAnnotationPRURL],
 		IssueURL:    annotations[sessionAnnotationIssueURL],
 		Description: annotations[sessionAnnotationDescription],
@@ -7664,6 +7680,9 @@ func sessionAnnotationsFromMap(annotations map[string]string) entities.SessionAn
 }
 
 func applySessionAnnotationPatch(current entities.SessionAnnotations, patch entities.UpdateSessionAnnotationsRequest) entities.SessionAnnotations {
+	if patch.ACPArchived != nil {
+		current.ACPArchived = *patch.ACPArchived
+	}
 	if patch.PRURL != nil {
 		current.PRURL = *patch.PRURL
 	}
@@ -7708,6 +7727,11 @@ func (m *KubernetesSessionManager) UpdateSessionAnnotations(ctx context.Context,
 	}
 
 	updated := applySessionAnnotationPatch(sessionAnnotationsFromMap(svc.Annotations), patch)
+	if updated.ACPArchived {
+		svc.Annotations[sessionAnnotationACPArchived] = "true"
+	} else {
+		delete(svc.Annotations, sessionAnnotationACPArchived)
+	}
 	setSessionAnnotationValue(svc.Annotations, sessionAnnotationPRURL, updated.PRURL)
 	setSessionAnnotationValue(svc.Annotations, sessionAnnotationIssueURL, updated.IssueURL)
 	setSessionAnnotationValue(svc.Annotations, sessionAnnotationDescription, updated.Description)
@@ -8223,6 +8247,11 @@ fi`,
 			Command: []string{"agentapi", "server"},
 			Args:    []string{"--allowed-hosts", "*", "--allowed-origins", "*", "--port", fmt.Sprintf("%d", m.k8sConfig.BasePort)},
 		}
+	}
+	settings.Startup.AutonomousLaunch = req.AutonomousLaunch
+	settings.Startup.ACPCapabilities = req.ProfileACPCapabilities
+	if len(settings.Startup.Args) > 0 && settings.Startup.Args[0] == "acp-server" {
+		settings.Startup.Args = append(append([]string{"acp-server"}, settings.Startup.ACPCapabilityArgs()...), settings.Startup.Args[1:]...)
 	}
 	settings.Startup.CommandWrapperTemplate = req.ProfileCommandWrapper
 	settings.PolicyYAML = req.ProfilePolicyYAML

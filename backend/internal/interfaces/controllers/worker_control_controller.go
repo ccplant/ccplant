@@ -949,7 +949,8 @@ func (wc *WorkerControlController) SlackCreateSession(c echo.Context) error {
 	}
 	launcher := sessionuc.NewLaunchUseCase(wc.manager).WithSessionProfileRepository(wc.profiles).WithSettingsRepository(wc.settings)
 	result, err := launcher.Launch(c.Request().Context(), c.Param("sessionId"), sessionuc.LaunchRequest{
-		UserID: req.UserID, TriggeredUserID: req.TriggeredUserID, Scope: req.Scope, TeamID: req.TeamID, Teams: req.Teams,
+		AutonomousLaunch: true,
+		UserID:           req.UserID, TriggeredUserID: req.TriggeredUserID, Scope: req.Scope, TeamID: req.TeamID, Teams: req.Teams,
 		Environment: req.Environment, Tags: req.Tags, InitialMessage: req.InitialMessage, GithubToken: req.GithubToken,
 		AgentType: req.AgentType, Model: req.Model, ModelOptions: req.ModelOptions, Pool: req.Pool, ManagerID: req.ManagerID,
 		RepoInfo: req.RepoInfo, InitialMessageWaitSecond: req.InitialMessageWaitSecond, Sandbox: req.Sandbox, Docker: req.Docker, AuthProxy: req.AuthProxy,

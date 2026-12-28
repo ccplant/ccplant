@@ -672,7 +672,7 @@ scenarios:
       pool: ""
   - id: api.session.claude-async-task-status-under-burst
     category: session
-    description: ACP の更新キュー飽和時のタスク進捗と完了、個別停止、所有カーソルの履歴復元を確認する
+    description: Codex / Claude ACP の複数タスクの状態遷移、キュー飽和時の進捗、個別停止、履歴復元、Pi の拡張無視を確認する
     kind: go-test
     package: ./scenarios/api
     test: TestClaudeAsyncTaskStatusUnderBurst
@@ -702,6 +702,18 @@ scenarios:
     package: ./scenarios/api
     test: TestSandboxCountModeDomainDiscovery
     timeout: 8m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: pi
+  - id: api.session.dink
+    category: session
+    description: dink の実セッションで Pod の起動、exec、削除、予約名の再利用と RBAC を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestDinkReservedSlots
+    timeout: 10m
     capabilities: [external-session-manager, kubernetes-session-inspection]
     parameters:
       live_session: true
@@ -1185,6 +1197,50 @@ scenarios:
       live_session: true
       pool: ""
       claude_session_profile_id: ""
+  - id: api.session.acp-gateway-auth
+    category: session
+    description: 実 ACP adapter の gateway 認証の対応差、再接続、取消、期限、完了と資格情報の非露出を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPGatewayAuth
+    timeout: 28m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+  - id: api.session.acp-session-index
+    category: session
+    description: ACP AIR のセッション索引、ページング、改名、アーカイブ、購読、Pi の除外と更新権限を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPSessionIndex
+    timeout: 15m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+  - id: api.session.acp-profile-launch-capabilities
+    category: session
+    description: プロファイルの起動別 ACP 設定が手動起動とスケジュール実行の initialize に反映される
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPProfileLaunchCapabilities
+    timeout: 14m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+  - id: api.session.acp-launch-capability-defaults
+    category: session
+    description: Codex の既定 ACP initialize に手動起動では質問機能だけが含まれ、スケジュール実行ではすべて無効になる
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPLaunchCapabilityDefaults
+    timeout: 14m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
   - id: api.session.acp-capability-profiles
     category: session
     description: Codex・Claude・Piの実ACP handshakeがagent別profileを選択し、標準・拡張capabilityのlosslessなsession snapshotをAPIへ公開する
@@ -1208,12 +1264,51 @@ scenarios:
       live_session: true
       pool: ""
       model: gpt-5.6-sol
+  - id: api.session.acp-v2-background-work
+    category: session
+    description: ACP v2 の foreground の取消後も background が継続し、個別の停止・失敗と再起動時の履歴が維持されることを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPV2BackgroundWork
+    timeout: 6m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      local_ccplant_binary: ""
   - id: api.session.acp-protocol-negotiation
     category: session
-    description: initialize 応答前の通知、不正な応答の拒否、v1 へのプロセス再接続、Pi の v1 専用 wire と 3 種の実 adapter の互換性を検証する
+    description: initialize 応答前の通知、不正な応答の拒否、未知フィールドの保持、3 種の実 adapter の互換性、通常起動での旧プロセス終了後の v1 再接続、Pi の直接 v1 起動、session capability がない v2 選択時の起動停止を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestACPProtocolNegotiation
+    timeout: 8m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      local_ccplant_binary: ""
+  - id: api.session.acp-pi-v1
+    category: session
+    description: 実 Pi ACP 0.0.36 と Pi CLI の通常起動、v1 capability、設定変更、prompt と tool call、終了処理、再起動時の session/load と復元失敗時の新規作成を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPPiV1
+    timeout: 8m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      local_ccplant_binary: ""
+  - id: api.session.acp-v2-lifecycle
+    category: session
+    description: opt-in ACP v2 起動、同一接続での session 作成、state と未知フィールドの永続化、SSE 再接続、load / resume / fork / close を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPV2Lifecycle
     timeout: 6m
     capabilities: [external-session-manager, kubernetes-session-inspection]
     parameters:
@@ -1227,6 +1322,45 @@ scenarios:
     kind: go-test
     package: ./scenarios/api
     test: TestACPAIRInstructionsTerminal
+    timeout: 6m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      local_ccplant_binary: ""
+  - id: api.session.acp-v2-subagents
+    category: session
+    description: ACP v2 子セッションの所有権、ネスト、状態、キャンセル、接続復元と履歴再生を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPV2Subagents
+    timeout: 6m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      local_ccplant_binary: ""
+  - id: api.session.acp-air-native-subagents
+    category: session
+    description: Codex と Claude の AIR 子セッションの所有権、通知と終了の伝播、履歴復元、および Pi のフォールバックを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPAIRNativeSubagents
+    timeout: 6m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      local_ccplant_binary: ""
+  - id: api.session.claude-air-background-subagents
+    category: session
+    description: Claude のバックグラウンド子セッションが親ターン終了後もセッションを実行中に保ち、再接続時の進捗復元とキャンセル結果を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestClaudeAIRBackgroundSubagents
     timeout: 6m
     capabilities: [external-session-manager, kubernetes-session-inspection]
     parameters:
@@ -2151,6 +2285,13 @@ scenarios:
     tag: "@acp-session-events"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.session.acp-subagents
+    category: session
+    description: ACP の親子ツリー、子の出力の分離、停止の対象と完了通知、履歴再読み込みを検証する
+    kind: playwright
+    tag: "@acp-subagents"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.session.acp-pending-permission
     category: session
     description: チャットを開く前の ACP 承認依頼を再表示し、回答の再試行と回答後の消去を検証する
@@ -2160,21 +2301,35 @@ scenarios:
     capabilities: [chromium]
   - id: frontend.session.acp-elicitation-form
     category: session
-    description: ACP フォームの再読み込み後の復元、必須入力、複数選択、自由入力、取消と期限切れを検証する
+    description: ACP フォームの再読み込み後の復元、必須入力、複数選択、任意項目の選択解除、自由入力、取消と期限切れを検証する
     kind: playwright
     tag: "@acp-elicitation-form"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.session.acp-elicitation-url
     category: session
-    description: ACP URL の承認前の移動先表示、同意、待機、完了と危険な URL の非表示を検証する
+    description: ACP URL の承認前の移動先表示、承認拒否時の遷移防止、承認後の遷移、完了と危険な URL の非表示を検証する
     kind: playwright
     tag: "@acp-elicitation-url"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.session.acp-session-cursors
+    category: session
+    description: 三点メニューでの ACP カーソル選択、ワークスペース作成、分岐先への送信、古いカーソルの拒否、分岐した会話の再読み込み、未対応時の操作非表示を検証する
+    kind: playwright
+    tag: "@acp-session-cursors"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.acp-v2-background-work
+    category: session
+    description: ACP v2 の foreground と background の完了、個別の停止・失敗、suspend 後の状態と履歴を検証する
+    kind: playwright
+    tag: "@acp-v2-background-work"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.session.acp-air-async-tasks
     category: session
-    description: ライブ更新と履歴再読み込みで AIR タスクがチャットに表示されないことを検証する
+    description: ライブ更新と履歴再読み込みで複数の AIR タスクの状態と進捗が個別に表示されることを検証する
     kind: playwright
     tag: "@acp-air-async-tasks"
     timeout: 2m
@@ -2207,6 +2362,22 @@ scenarios:
     tag: "@acp-air-terminal"
     timeout: 60s
     capabilities: [chromium]
+  - id: frontend.session.acp-v2-display-terminal
+    category: session
+    description: ACP v2 の表示専用ターミナルのツール紐付け、出力差し替え、終了後の追記、破棄、再読み込みを検証する
+    kind: playwright
+    tag: "@acp-v2-display-terminal"
+    timeout: 60s
+    capabilities: [chromium]
+  - id: frontend.session.acp-v2-terminal-live
+    category: session
+    description: Preview runner 上の ACP v2 runtime から、通常のセッションルート経由でターミナルの作成・更新・出力・破棄・再接続をブラウザーで検証する
+    kind: playwright
+    tag: "@acp-v2-terminal-live"
+    timeout: 6m
+    capabilities: [chromium, external-session-manager]
+    parameters:
+      pool: ""
   - id: frontend.session.acp-air-model-catalog
     category: session
     description: AIR 既知モデルの表示名、利用可能な選択肢、未知モデル、再読み込み時の更新を検証する

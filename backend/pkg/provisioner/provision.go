@@ -363,9 +363,9 @@ func (s *Server) runProvisionWithConversation(parent context.Context, settings *
 		return
 	}
 
-	startupCWD := workdirRepoPath
 	restoreSource := settings.Session.ResumeFrom
 	restoreRequired := restoreSource != "" || settings.Restart
+	agentCWD := workdirRepoPath
 	restoredConnectionState := false
 	restoreCompleted := true
 	if restoreSource == "" && shouldImplicitlyRestoreSessionState(settings) {
@@ -410,11 +410,10 @@ func (s *Server) runProvisionWithConversation(parent context.Context, settings *
 			s.setStatus(StatusError, fmt.Sprintf("session state restore failed: snapshot %s was not found", restoreSource))
 			return
 		} else if found {
+			// A snapshot can contain a repo/ directory even without a configured
+			// repository. Start beside the restored .acp-session-id in that case.
+			agentCWD = restoreCWD
 			restoredConnectionState = true
-			if strings.HasPrefix(restoreSource, "tpl_") {
-				// Unpacking can create repo/. Keep the CWD that received .acp-session-id.
-				startupCWD = restoreCWD
-			}
 			log.Printf("[PROVISIONER] Restored persisted ACP state for proxy session %s from %s", settings.Session.ID, restoreSource)
 		}
 		if restoreCompleted {
@@ -559,10 +558,10 @@ func (s *Server) runProvisionWithConversation(parent context.Context, settings *
 
 	// ── Step 5: cd into cloned repo ───────────────────────────────────────────
 	s.setPhase("provision:chdir")
-	if _, err := os.Stat(startupCWD); err == nil {
-		log.Printf("[PROVISIONER] Changing to workspace directory %s", startupCWD)
-		if err := os.Chdir(startupCWD); err != nil {
-			log.Printf("[PROVISIONER] Warning: failed to chdir to %s: %v", startupCWD, err)
+	if _, err := os.Stat(agentCWD); err == nil {
+		log.Printf("[PROVISIONER] Changing to session directory %s", agentCWD)
+		if err := os.Chdir(agentCWD); err != nil {
+			log.Printf("[PROVISIONER] Warning: failed to chdir to %s: %v", agentCWD, err)
 		}
 	}
 	if os.Getenv("AGENTAPI_NATIVE_SESSION_ROOT") != "" {
@@ -1866,6 +1865,7 @@ func (s *Server) buildAgentCommand(settings *sessionsettings.SessionSettings, en
 		listenArgs = []string{"--socket", socket}
 	}
 
+	acpArgs := append(append([]string{"acp-server"}, listenArgs...), settings.Startup.ACPCapabilityArgs()...)
 	switch agentType {
 	case "claude-acp":
 		// Start the acp-server bridge that wraps claude-agent-acp (ACP agent) via stdio.
@@ -1873,7 +1873,7 @@ func (s *Server) buildAgentCommand(settings *sessionsettings.SessionSettings, en
 		// --output-file writes conversation history in acp-posts JSONL format for Slack integration.
 		// claude-agent-acp is the official ACP adapter for the Claude Agent SDK:
 		// https://github.com/agentclientprotocol/claude-agent-acp
-		args := append([]string{"acp-server"}, listenArgs...)
+		args := acpArgs
 		return agentapiProxyBinary, append(args, []string{
 			"--history-file", filepath.Join(runtimeHome, ".session", "acp-history.jsonl"),
 			"--output-file", acpHistoryPath,
@@ -1894,7 +1894,7 @@ func (s *Server) buildAgentCommand(settings *sessionsettings.SessionSettings, en
 			// agent still resolve to the executor client as intended.
 			adapterCommand = []string{containerJavaScriptRuntime, containerCodexACPEntrypoint}
 		}
-		args := append([]string{"acp-server"}, listenArgs...)
+		args := acpArgs
 		args = append(args,
 			"--history-file", filepath.Join(runtimeHome, ".session", "acp-history.jsonl"),
 			"--auto-approve",
@@ -1908,7 +1908,7 @@ func (s *Server) buildAgentCommand(settings *sessionsettings.SessionSettings, en
 		// selected compatible API connection.
 		// https://github.com/svkozak/pi-acp
 		ensurePiEnv(envMap)
-		args := append([]string{"acp-server"}, listenArgs...)
+		args := acpArgs
 		return agentapiProxyBinary, append(args, []string{
 			"--auto-approve",
 			"--",
@@ -1919,7 +1919,7 @@ func (s *Server) buildAgentCommand(settings *sessionsettings.SessionSettings, en
 		// Start the acp-server bridge that wraps Cursor Agent CLI's native ACP server via stdio.
 		// https://cursor.com/docs/cli/acp
 		// --auto-approve bypasses the UI permission modal at the ACP bridge layer.
-		args := append([]string{"acp-server"}, listenArgs...)
+		args := acpArgs
 		return agentapiProxyBinary, append(args, []string{
 			"--auto-approve",
 			"--raw-json-log",
@@ -1931,7 +1931,7 @@ func (s *Server) buildAgentCommand(settings *sessionsettings.SessionSettings, en
 		// Start the bridge around Antigravity CLI's native ACP v1 server. The
 		// session container is the permission boundary, so both bridge and CLI
 		// approval prompts are disabled for unattended operation.
-		args := append([]string{"acp-server"}, listenArgs...)
+		args := acpArgs
 		return agentapiProxyBinary, append(args, []string{
 			"--auto-approve",
 			"--",

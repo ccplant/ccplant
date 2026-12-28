@@ -16,6 +16,7 @@ import {
   ProfileFile,
   ProfileRepository,
   SessionStateConfig,
+  ACPCapabilityConfig,
 } from '../../types/session_profile'
 import { SandboxPolicy } from '../../types/sandbox_policy'
 import { LogicalSessionPool } from '../../types/session_pool'
@@ -39,6 +40,39 @@ interface SessionProfileEditorProps {
   section?: string
   createScope?: { scope: 'user' | 'team'; team_id?: string }
 }
+
+const acpCapabilityOptions = [
+  ['fs.readTextFile', 'テキストファイルの読み取り'],
+  ['fs.writeTextFile', 'テキストファイルの書き込み'],
+  ['auth.gateway', 'ゲートウェイ認証'],
+  ['subagents', 'サブエージェント'],
+  ['elicitation.form', 'フォームでの入力依頼'],
+  ['elicitation.url', 'URL での入力依頼'],
+  ['plan', 'プランの差分更新'],
+  ['session.cursors', 'カーソルからの再開'],
+  ['session.compaction', 'コンテキストの圧縮'],
+  ['session.notices', 'セッション通知'],
+  ['session.configOptions.boolean', 'オン・オフの設定項目'],
+  ['terminal_output_delta', '端末出力の差分'],
+  ['asyncTasks', '非同期タスク'],
+  ['recommendedValue', '推奨値'],
+  ['sessionFailure', 'セッション失敗通知'],
+  ['diffPatch', '差分パッチ'],
+  ['agentFileChangeReport', 'ファイル変更レポート'],
+  ['customInstructions', '追加の指示'],
+  ['nativeSubagentSessions', 'AIR サブエージェント'],
+  ['backgroundSubagents', 'バックグラウンドのサブエージェント（Claude）'],
+] as const
+
+const acpCapabilityDefaults = {
+  interactive: ['elicitation.form', 'elicitation.url'],
+  autonomous: [],
+}
+
+const acpLaunchModes = [
+  ['interactive', 'インタラクティブ起動'],
+  ['autonomous', '自律起動'],
+] as const
 
 const profileSections = [
   { slug: 'basic', label: '基本情報', icon: Settings, group: '' },
@@ -123,6 +157,7 @@ export default function SessionProfileEditor({
   const [profileFiles, setProfileFiles] = useState<ProfileFile[]>([])
   const [profileRepositories, setProfileRepositories] = useState<ProfileRepository[]>([])
   const [storages, setStorages] = useState<StorageAttachment[]>([])
+  const [acpCapabilities, setACPCapabilities] = useState<ACPCapabilityConfig>({})
   const [sessionState, setSessionState] = useState<SessionStateConfig>({ enabled: false, components: ['agent_state'], agents: ['claude'] })
   const [mcpServers, setMcpServers] = useState<Record<string, APIMCPServerConfig>>({})
   const [sourceProfileId, setSourceProfileId] = useState('')
@@ -393,6 +428,7 @@ export default function SessionProfileEditor({
       setProfileFiles(cfg?.files ?? [])
       setProfileRepositories(cfg?.repositories ?? [])
       setStorages(cfg?.params?.storages ?? [])
+      setACPCapabilities(cfg?.acp_capabilities ?? {})
       setSessionState(cfg?.session_state ?? { enabled: false, components: ['agent_state'], agents: ['claude'] })
 
       setSettingsTeamId(cfg?.settings_team_id ?? '')
@@ -442,6 +478,7 @@ export default function SessionProfileEditor({
       setProfileFiles([])
       setProfileRepositories([])
       setStorages([])
+      setACPCapabilities({})
       setSessionState({ enabled: false, components: ['agent_state'], agents: ['claude'] })
       setSettingsTeamId(createScope?.scope === 'team' ? createScope.team_id ?? '' : '')
       setCodexAuthMode('')
@@ -698,7 +735,7 @@ export default function SessionProfileEditor({
 
       const extraConfig = { ...editingProfile?.config }
       const parsedPiPackages = piPackages.split('\n').map(value => value.trim()).filter(Boolean)
-      for (const key of ['settings_team_id', 'compatible_api_secret_id', 'compatible_api_secret_ids', 'codex_connection', 'claude_connection', 'pi_connection', 'environment', 'tags', 'pool', 'mcp_servers', 'params', 'sandbox_policy_id', 'session_ttl', 'unsynced_file_paths', 'source_session_profile_id', 'secret_ids', 'authorized_team_ids', 'github_repositories', 'slack_posting', 'skills', 'pi_packages', 'files', 'repositories', 'command_wrapper_template', 'system_prompt', 'system_prompt_mode', 'session_state', 'policy_yaml'] as const) delete extraConfig[key]
+      for (const key of ['settings_team_id', 'compatible_api_secret_id', 'compatible_api_secret_ids', 'codex_connection', 'claude_connection', 'pi_connection', 'environment', 'tags', 'pool', 'mcp_servers', 'params', 'sandbox_policy_id', 'session_ttl', 'unsynced_file_paths', 'source_session_profile_id', 'secret_ids', 'authorized_team_ids', 'github_repositories', 'slack_posting', 'skills', 'pi_packages', 'files', 'repositories', 'command_wrapper_template', 'system_prompt', 'system_prompt_mode', 'session_state', 'acp_capabilities', 'policy_yaml'] as const) delete extraConfig[key]
       const allowedSlackChannels = slackChannels.split('\n').map(value => value.trim()).filter(Boolean)
       const allowSlackWebAPI = slackWebAPI && slackCredential.startsWith(SLACK_SECRET_PREFIX)
       if (slackCredential && !allowSlackWebAPI && allowedSlackChannels.length === 0) {
@@ -760,6 +797,7 @@ export default function SessionProfileEditor({
         files: parsedProfileFiles,
         repositories: parsedProfileRepositories,
         session_state: sessionState,
+        acp_capabilities: acpCapabilities,
         ...(policyYaml.trim() ? { policy_yaml: policyYaml.trim() } : {}),
       }
 
@@ -1186,6 +1224,51 @@ export default function SessionProfileEditor({
                   </div>
 
                   
+              <div className="space-y-4 border-t border-gray-200 pt-5 dark:border-gray-700">
+                <div>
+                  <h3 className="text-sm font-medium">ACP capability</h3>
+                  <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                    既定では、インタラクティブ起動でエージェントが対応する質問機能のみを有効にし、自律起動ではすべてオフにします。スケジュール、Webhook、SlackBot、単発起動には自律起動の設定が適用されます。
+                  </p>
+                </div>
+                {acpLaunchModes.map(([mode, label]) => {
+                  const selection = acpCapabilities[mode]
+                  return (
+                    <fieldset key={mode} className="space-y-2">
+                      <legend className="text-sm font-medium">{label}</legend>
+                      <label className="flex items-center gap-2 py-1 text-sm">
+                        <input
+                          type="checkbox"
+                          checked={selection === undefined}
+                          onChange={e => {
+                            setACPCapabilities({ ...acpCapabilities, [mode]: e.target.checked ? undefined : acpCapabilityDefaults[mode] })
+                            setDirty(true)
+                          }}
+                        />
+                        継承した設定・起動モードの既定値を使う
+                      </label>
+                      {selection !== undefined && (
+                        <div className="grid gap-x-4 sm:grid-cols-2">
+                          {acpCapabilityOptions.map(([id, capability]) => (
+                            <label key={id} className="flex min-h-8 items-center gap-2 text-sm">
+                              <input
+                                type="checkbox"
+                                checked={selection.includes(id)}
+                                onChange={e => {
+                                  const updated = e.target.checked ? [...selection, id] : selection.filter(value => value !== id)
+                                  setACPCapabilities({ ...acpCapabilities, [mode]: updated })
+                                  setDirty(true)
+                                }}
+                              />
+                              {capability}
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                    </fieldset>
+                  )
+                })}
+              </div>
             </div>}
             {active.slug === 'models' && <div className="space-y-5">
                   <div className="space-y-3">

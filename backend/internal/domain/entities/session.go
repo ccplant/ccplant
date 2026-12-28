@@ -192,6 +192,7 @@ type SessionParams struct {
 
 // SessionAnnotations contains user-managed annotations attached to a session.
 type SessionAnnotations struct {
+	ACPArchived bool   `json:"acp_archived,omitempty"`
 	PRURL       string `json:"pr_url,omitempty"`
 	IssueURL    string `json:"issue_url,omitempty"`
 	Description string `json:"description,omitempty"`
@@ -201,6 +202,7 @@ type SessionAnnotations struct {
 // UpdateSessionAnnotationsRequest partially updates user-managed session annotations.
 // Nil fields are left unchanged; an explicit empty string clears that annotation.
 type UpdateSessionAnnotationsRequest struct {
+	ACPArchived *bool   `json:"acp_archived,omitempty"`
 	PRURL       *string `json:"pr_url,omitempty"`
 	IssueURL    *string `json:"issue_url,omitempty"`
 	Description *string `json:"description,omitempty"`
@@ -251,6 +253,8 @@ type StartRequest struct {
 	ProfileGitHubRepositories     []string                           `json:"-"`
 	ProfileCommandWrapper         string                             `json:"-"`
 	ProfileSystemPrompt           string                             `json:"-"`
+	AutonomousLaunch              bool                               `json:"-"`
+	ProfileACPCapabilities        *[]string                          `json:"-"`
 	ProfilePolicyYAML             string                             `json:"-"`
 	ProfileAuthorizedTeamIDs      []string                           `json:"-"`
 	ResolvedSessionProfileID      string                             `json:"-"`
@@ -383,6 +387,8 @@ type RunServerRequest struct {
 	ProfileCommandWrapper string
 	// ProfileSystemPrompt is written to the instruction file for the resolved agent type.
 	ProfileSystemPrompt      string
+	AutonomousLaunch         bool
+	ProfileACPCapabilities   *[]string
 	ProfilePolicyYAML        string
 	ProfileAuthorizedTeamIDs []string
 	// ProfileSecretIDs limits settings Secret access to the references stored on

@@ -5,22 +5,29 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestAgentProfileForCommand(t *testing.T) {
 	tests := []struct {
 		command string
+		args    []string
 		want    AgentProfile
 	}{
 		{command: "codex-acp", want: AgentProfileCodex},
 		{command: "/usr/local/bin/claude-agent-acp", want: AgentProfileClaude},
 		{command: "/opt/pi-acp", want: AgentProfilePi},
 		{command: "custom-acp", want: AgentProfileGeneric},
+		{command: "/usr/local/bin/node", args: []string{"/home/agentapi/.npm-global/bin/codex-acp"}, want: AgentProfileCodex},
+		{command: "/usr/local/bin/node", args: []string{"custom-acp.js", "codex-acp"}, want: AgentProfileGeneric},
+		{command: "bun", args: []string{"/opt/codex-acp"}, want: AgentProfileCodex},
+		{command: "node", want: AgentProfileGeneric},
 	}
 
 	for _, tt := range tests {
-		if got := AgentProfileForCommand(tt.command); got != tt.want {
-			t.Errorf("AgentProfileForCommand(%q) = %q, want %q", tt.command, got, tt.want)
+		if got := AgentProfileForCommand(tt.command, tt.args...); got != tt.want {
+			t.Errorf("AgentProfileForCommand(%q, %q) = %q, want %q", tt.command, tt.args, got, tt.want)
 		}
 	}
 }
@@ -148,4 +155,26 @@ func assertJSONBytesEqual(t *testing.T, want, got []byte) {
 	if string(gotCanonical) != string(wantCanonical) {
 		t.Fatalf("fixture mismatch\n got: %s\nwant: %s", got, want)
 	}
+}
+
+func TestSelectClientCapabilities(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		agent    AgentProfile
+		selected []string
+		want     string
+	}{
+		{"empty", AgentProfileClaude, []string{}, `{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}`},
+		{"adapter intersection", AgentProfilePi, []string{"fs.readTextFile", "plan", "asyncTasks"}, `{"fs":{"readTextFile":true,"writeTextFile":false},"terminal":false}`},
+		{"independent features", AgentProfileClaude, []string{"elicitation.form", "session.notices", "customInstructions"}, `{"elicitation":{"form":{}},"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false,"session":{"notices":{}},"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["customInstructions"]}}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, ValidateCapabilitySelection(tc.selected))
+			data, err := json.Marshal(SelectClientCapabilities(tc.agent, tc.selected))
+			require.NoError(t, err)
+			require.JSONEq(t, tc.want, string(data))
+		})
+	}
+	require.Error(t, ValidateCapabilitySelection([]string{"terminal"}))
+	require.Equal(t, ClientCapabilitiesForAgent(AgentProfileCodex), SelectClientCapabilities(AgentProfileCodex, nil))
 }

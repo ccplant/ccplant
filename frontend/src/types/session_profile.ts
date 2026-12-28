@@ -79,6 +79,7 @@ export interface SessionProfileConfig {
   repositories?: ProfileRepository[];
   mcp_servers?: Record<string, APIMCPServerConfig>;
   session_state?: SessionStateConfig;
+  acp_capabilities?: ACPCapabilityConfig;
   /** policy.yaml enforced for ccplant calls made by the session agent. */
   policy_yaml?: string;
 }
@@ -157,4 +158,9 @@ export interface SessionProfileVersionsResponse {
 
 export interface SessionProfileVersion extends SessionProfile {
   version: number;
+}
+
+export interface ACPCapabilityConfig {
+  interactive?: string[];
+  autonomous?: string[];
 }
