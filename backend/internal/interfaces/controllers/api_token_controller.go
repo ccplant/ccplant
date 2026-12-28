@@ -73,6 +73,7 @@ type CreateAPITokenRequest struct {
 	Scope       string   `json:"scope"`             // "personal" (default) or "team"
 	TeamID      string   `json:"team_id,omitempty"` // required when scope=="team"
 	Permissions []string `json:"permissions,omitempty"`
+	Roles       []string `json:"roles,omitempty"`
 	ExpiresAt   *string  `json:"expires_at,omitempty"` // RFC3339
 }
 
@@ -135,7 +136,7 @@ func (c *APITokenController) Create(ctx echo.Context) error {
 	for _, p := range req.Permissions {
 		perms = append(perms, entities.Permission(p))
 	}
-	if len(perms) == 0 {
+	if len(perms) == 0 && len(req.Roles) == 0 {
 		actor, ok := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context())
 		if !ok || !actor.HasPermission(entities.PermissionAPITokenIssue) {
 			return echo.NewHTTPError(http.StatusForbidden, "access denied")
@@ -156,6 +157,7 @@ func (c *APITokenController) Create(ctx echo.Context) error {
 		Scope:       internalScope,
 		TeamID:      req.TeamID,
 		Permissions: perms,
+		Roles:       req.Roles,
 		ExpiresAt:   expiresAt,
 	})
 	if err != nil {
@@ -263,6 +265,9 @@ func (c *APITokenController) Delete(ctx echo.Context) error {
 func (c *APITokenController) mapCreateError(err error) error {
 	if errors.Is(err, auth.ErrAPITokenDenied) {
 		return echo.NewHTTPError(http.StatusForbidden, "access denied")
+	}
+	if errors.Is(err, apitokenuc.ErrUnknownAPITokenRole) {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
 	msg := err.Error()
 	switch {

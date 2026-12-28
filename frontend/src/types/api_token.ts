@@ -599,11 +599,23 @@ export interface ApiTokenListResponse {
   items: ApiToken[];
 }
 
+export const API_TOKEN_ROLES = [
+  { id: 'session-viewer', label: 'セッション閲覧', description: '一覧、状態、メッセージ、イベントの参照' },
+  { id: 'session-operator', label: 'セッション操作', description: '閲覧に加え、起動、メッセージ送信、一時停止、再開、休止、再起動、終了' },
+  { id: 'storage-viewer', label: 'ストレージ閲覧', description: 'ストレージとファイルの一覧・参照' },
+  { id: 'storage-manager', label: 'ストレージ管理', description: '閲覧に加え、ストレージの作成・更新・削除、ファイルの保存・削除、セッションへの添付' },
+  { id: 'workspace-viewer', label: 'Workspace 閲覧', description: 'Workspace の一覧・参照' },
+  { id: 'workspace-manager', label: 'Workspace 管理', description: '閲覧に加え、作成、インポート、更新、削除、セッションでの利用' },
+] as const;
+
+export type ApiTokenRole = (typeof API_TOKEN_ROLES)[number]['id'];
+
 export interface CreateApiTokenRequest {
   name: string;
   scope: ApiTokenScope;
   team_id?: string;
   permissions?: string[];
+  roles?: ApiTokenRole[];
   /** ISO 8601 expiry timestamp, or null/omitted for no expiration. */
   expires_at?: string | null;
 }

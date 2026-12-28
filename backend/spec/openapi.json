@@ -7674,7 +7674,7 @@
       },
       "post": {
         "summary": "Create an API token",
-        "description": "Requires api_token:issue. Creates a new named, revocable API token. Personal tokens authenticate as the owner; team tokens authenticate as a team-scoped service account. The plaintext secret is returned exactly once in the response. The response carries Cache-Control: no-store. Requested permissions cannot be broader than the caller's permissions; when omitted they default to the caller's own session permissions (never granting a permission the caller lacks). Team tokens require team membership (admins qualify). Name is required (1..64 characters after trimming). Scope uses the public vocabulary 'personal' (default) or 'team'.",
+        "description": "Requires api_token:issue. Creates a new named, revocable API token. Personal tokens authenticate as the owner; team tokens authenticate as a team-scoped service account. The plaintext secret is returned exactly once in the response. The response carries Cache-Control: no-store. Permissions from roles and explicit permissions are combined. The caller must be allowed to delegate every permission. When both fields are empty or omitted, the token receives the caller's delegable legacy session permissions. Team tokens require team membership (admins qualify). Name is required (1..64 characters after trimming). Scope uses the public vocabulary 'personal' (default) or 'team'.",
         "operationId": "createAPIToken",
         "tags": [
           "API Tokens"
@@ -13777,6 +13777,21 @@
             "type": "string",
             "description": "Team ID (required when scope is 'team')"
           },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "session-viewer",
+                "session-operator",
+                "storage-viewer",
+                "storage-manager",
+                "workspace-viewer",
+                "workspace-manager"
+              ]
+            },
+            "description": "Built-in roles expanded at issuance and combined with explicit permissions. The caller must be allowed to delegate every expanded permission. The token metadata reports the resulting permissions."
+          },
           "permissions": {
             "type": "array",
             "items": {
@@ -14025,7 +14040,7 @@
                 "admin"
               ]
             },
-            "description": "Granted permissions; each must be granted to the caller (no broader than caller). When omitted, defaults to the caller's own session permissions (never granting a permission the caller lacks)."
+            "description": "Granted permissions; each must be granted to the caller (no broader than caller). When both permissions and roles are empty or omitted, defaults to the caller's own session permissions (never granting a permission the caller lacks)."
           },
           "expires_at": {
             "type": "string",

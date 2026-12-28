@@ -294,6 +294,53 @@ func TestAPITokenController_Create_DefaultPermissionsEmptyForCallerWithoutSessio
 	assertHTTPError(t, ctrl.Create(c), http.StatusBadRequest)
 }
 
+func TestAPITokenController_Create_RolesAndPermissions(t *testing.T) {
+	user := entities.NewUser(entities.UserID("u1"), entities.UserTypeRegular, "user")
+	user.SetPermissions([]entities.Permission{
+		entities.PermissionWorkspaceList, entities.PermissionWorkspaceRead,
+		entities.PermissionStorageRead, entities.PermissionSessionCreate,
+	})
+	c, rec := makeAPITokenEchoContext(t, http.MethodPost, "/api-tokens",
+		CreateAPITokenRequest{
+			Name:        "reader",
+			Roles:       []string{"workspace-viewer", "workspace-viewer"},
+			Permissions: []string{"workspace:read", "storage:read"},
+		}, user)
+	ctrl, repo, _ := setupAPITokenController()
+	require.NoError(t, ctrl.Create(c))
+	require.Equal(t, http.StatusCreated, rec.Code)
+
+	var resp CreateAPITokenResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.ElementsMatch(t, []string{"workspace:list", "workspace:read", "storage:read"}, resp.Token.Permissions)
+	token, err := repo.GetByID(context.Background(), resp.Token.ID)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []entities.Permission{
+		entities.PermissionWorkspaceList, entities.PermissionWorkspaceRead, entities.PermissionStorageRead,
+	}, token.Permissions())
+}
+
+func TestAPITokenController_Create_RoleValidation(t *testing.T) {
+	for _, tc := range []struct {
+		role       string
+		wantStatus int
+	}{
+		{"unknown", http.StatusBadRequest},
+		{"workspace-viewer", http.StatusForbidden},
+	} {
+		t.Run(tc.role, func(t *testing.T) {
+			user := entities.NewUser(entities.UserID("u1"), entities.UserTypeRegular, "user")
+			user.SetPermissions([]entities.Permission{entities.PermissionWorkspaceRead})
+			c, _ := makeAPITokenEchoContext(t, http.MethodPost, "/api-tokens",
+				CreateAPITokenRequest{Name: "reader", Roles: []string{tc.role}}, user)
+			ctrl, repo, authSvc := setupAPITokenController()
+			assertHTTPError(t, ctrl.Create(c), tc.wantStatus)
+			assert.Empty(t, repo.byID)
+			assert.Empty(t, authSvc.loaded)
+		})
+	}
+}
+
 func TestAPITokenController_Create_MissingAuth(t *testing.T) {
 	c, _ := makeAPITokenEchoContext(t, http.MethodPost, "/api-tokens",
 		CreateAPITokenRequest{Scope: "personal", Permissions: []string{"session:read"}}, nil)

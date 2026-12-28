@@ -3,8 +3,10 @@
 import { useState, useEffect, useCallback } from 'react'
 import {
   API_TOKEN_PERMISSIONS,
+  API_TOKEN_ROLES,
   API_TOKEN_PERMISSION_LABELS,
   ApiTokenPermission,
+  ApiTokenRole,
   ApiTokenScope,
   CreateApiTokenRequest,
   CreateApiTokenResponse,
@@ -37,6 +39,7 @@ export default function ApiTokenCreateModal({
   onCreated,
 }: ApiTokenCreateModalProps) {
   const [name, setName] = useState('')
+  const [selectedRoles, setSelectedRoles] = useState<ApiTokenRole[]>([])
   const [selectedPermissions, setSelectedPermissions] = useState<string[]>([])
   const [expiryDays, setExpiryDays] = useState<number | null>(30)
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -44,6 +47,7 @@ export default function ApiTokenCreateModal({
 
   const resetForm = useCallback(() => {
     setName('')
+    setSelectedRoles([])
     setSelectedPermissions([])
     setExpiryDays(30)
     setError(null)
@@ -96,6 +100,7 @@ export default function ApiTokenCreateModal({
       name: trimmedName,
       scope,
       team_id: scope === 'team' ? teamId : undefined,
+      roles: selectedRoles.length > 0 ? selectedRoles : undefined,
       permissions: selectedPermissions.length > 0 ? selectedPermissions : undefined,
       expires_at,
     }
@@ -179,15 +184,36 @@ export default function ApiTokenCreateModal({
             </div>
           </div>
 
-          {/* Permissions */}
-          <div>
-            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-              権限 (パーミッション)
-            </label>
-            <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">
-              付与する権限を選択してください。未選択の場合は既定の権限が適用されます。
+          <fieldset className="space-y-2" disabled={isSubmitting}>
+            <legend className="text-sm font-medium text-gray-700 dark:text-gray-300">ロール</legend>
+            <p className="text-xs text-gray-500 dark:text-gray-400">
+              ロールと個別権限を組み合わせて付与できます。どちらも未選択の場合は既定の権限が適用されます。
             </p>
-            <div className="space-y-2">
+            {API_TOKEN_ROLES.map(({ id, label, description }) => (
+              <label key={id} className="flex items-start gap-2 text-sm text-gray-700 dark:text-gray-300">
+                <input
+                  type="checkbox"
+                  checked={selectedRoles.includes(id)}
+                  onChange={(event) => {
+                    const checked = event.currentTarget.checked
+                    setSelectedRoles((roles) => checked ? [...roles, id] : roles.filter((role) => role !== id))
+                  }}
+                  className="mt-1"
+                />
+                <span>
+                  {label}
+                  <span className="block text-xs text-gray-500 dark:text-gray-400">{description}</span>
+                </span>
+              </label>
+            ))}
+          </fieldset>
+
+          {/* Permissions */}
+          <details>
+            <summary className="cursor-pointer text-sm font-medium text-gray-700 dark:text-gray-300">
+              個別権限{selectedPermissions.length > 0 ? `（${selectedPermissions.length} 件選択）` : ''}
+            </summary>
+            <div className="space-y-2 mt-2">
               {API_TOKEN_PERMISSIONS.filter((perm) => scope !== 'team' || !perm.startsWith('personal_api_key:')).map((perm) => (
                 <label
                   key={perm}
@@ -203,7 +229,7 @@ export default function ApiTokenCreateModal({
                 </label>
               ))}
             </div>
-          </div>
+          </details>
 
           {/* Expiry */}
           <div>

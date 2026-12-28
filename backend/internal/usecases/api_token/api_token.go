@@ -7,7 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-
+	"slices"
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
@@ -30,6 +30,9 @@ type AuthService interface {
 	RevokeAPIToken(secret string)
 }
 
+// ErrUnknownAPITokenRole indicates that an issuance role is not defined.
+var ErrUnknownAPITokenRole = errors.New("unknown API token role")
+
 // --- Create ---
 
 // CreateAPITokenInput is the request to create a new token.
@@ -43,6 +46,8 @@ type CreateAPITokenInput struct {
 	// Permissions is the requested permission set; each must be granted by
 	// the caller (no broader than caller).
 	Permissions []entities.Permission
+	// Roles are expanded before delegation is checked.
+	Roles []string
 	// ExpiresAt is the optional expiration time.
 	ExpiresAt *time.Time
 }
@@ -73,7 +78,22 @@ func (uc *CreateAPITokenUseCase) Execute(ctx context.Context, in *CreateAPIToken
 	if err != nil {
 		return nil, err
 	}
-	if len(in.Permissions) == 0 {
+	permissions := in.Permissions
+	if len(in.Roles) > 0 {
+		permissions = slices.Clone(permissions)
+		for _, role := range in.Roles {
+			grants := entities.APITokenRolePermissions(role)
+			if len(grants) == 0 {
+				return nil, ErrUnknownAPITokenRole
+			}
+			for _, permission := range grants {
+				if !slices.Contains(permissions, permission) {
+					permissions = append(permissions, permission)
+				}
+			}
+		}
+	}
+	if len(permissions) == 0 {
 		return nil, errors.New("permissions cannot be empty")
 	}
 	actor, _ := auth.AuthenticatedPrincipalFromContext(ctx)
@@ -96,7 +116,7 @@ func (uc *CreateAPITokenUseCase) Execute(ctx context.Context, in *CreateAPIToken
 		token = entities.NewAPIToken(
 			id, secret, apitoken.DisplayPrefix(secret), in.Name,
 			scope, userID, in.TeamID,
-			in.Permissions, in.ExpiresAt, createdBy,
+			permissions, in.ExpiresAt, createdBy,
 		)
 		if err := CreateGranted(ctx, uc.repo, g, entities.PermissionAPITokenIssue, token); err != nil {
 			if errors.Is(err, entities.ErrAPITokenAlreadyExists) {
