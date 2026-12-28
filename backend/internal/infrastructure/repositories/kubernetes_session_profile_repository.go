@@ -84,6 +84,7 @@ type sessionProfileConfigJSON struct {
 	CompatibleAPISecretIDs map[string]string             `json:"compatible_api_secret_ids,omitempty"`
 	SecretIDs              []string                      `json:"secret_ids,omitempty"`
 	AuthorizedTeamIDs      []string                      `json:"authorized_team_ids,omitempty"`
+	APITokenRoles          []string                      `json:"api_token_roles,omitempty"`
 	SlackPosting           *entities.SlackPostingPolicy  `json:"slack_posting,omitempty"`
 	GitHubRepositories     []string                      `json:"github_repositories,omitempty"`
 	Skills                 []string                      `json:"skills,omitempty"`
@@ -1132,6 +1133,7 @@ func (r *KubernetesSessionProfileRepository) jsonToEntity(pj *sessionProfileJSON
 		cfg.SetACPCapabilities(*pj.Config.ACPCapabilities)
 	}
 	cfg.SetAuthorizedTeamIDs(pj.Config.AuthorizedTeamIDs)
+	cfg.SetAPITokenRoles(pj.Config.APITokenRoles)
 	cfg.SetProfileFiles(pj.Config.Files)
 	cfg.SetProfileRepositories(pj.Config.Repositories)
 	if pj.Config.MCPServers != nil {
@@ -1204,6 +1206,7 @@ func (r *KubernetesSessionProfileRepository) entityToJSON(profile *entities.Sess
 			PolicyYAML:             cfg.PolicyYAML(),
 			ACPCapabilities:        cfg.ACPCapabilitiesOrNil(),
 			AuthorizedTeamIDs:      cfg.AuthorizedTeamIDs(),
+			APITokenRoles:          cfg.APITokenRoles(),
 		},
 		CreatedAt: profile.CreatedAt(),
 		UpdatedAt: profile.UpdatedAt(),

@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/spec"
 )
 
@@ -243,4 +244,29 @@ var loadRoleCatalogPermissions = sync.OnceValues(func() ([]entities.Permission, 
 func RoleCatalogPermissions() ([]entities.Permission, error) {
 	permissions, err := loadRoleCatalogPermissions()
 	return slices.Clone(permissions), err
+}
+
+// SessionPermissions expands the selected roles and checks the launcher's
+// delegation rights. A session scope cannot grant system administration.
+func (c *RoleCatalog) SessionPermissions(ctx context.Context, roles []string) ([]entities.Permission, error) {
+	if len(roles) == 0 {
+		return nil, nil
+	}
+	if len(roles) > 128 {
+		return nil, invalidRole("too many session roles")
+	}
+	actor, ok := auth.AuthenticatedPrincipalFromContext(ctx)
+	if !ok {
+		return nil, auth.ErrAPITokenDenied
+	}
+	permissions, err := c.expand(ctx, roles)
+	if err != nil {
+		return nil, err
+	}
+	for _, permission := range permissions {
+		if permission == entities.PermissionAdmin || !actor.CanDelegateTokenPermission(permission) {
+			return nil, auth.ErrAPITokenDenied
+		}
+	}
+	return permissions, nil
 }

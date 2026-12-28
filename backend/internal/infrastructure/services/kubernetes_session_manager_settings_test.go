@@ -55,6 +55,10 @@ func TestBuildSessionSettingsSignsAuthorizedTeamsForParentBroker(t *testing.T) {
 
 	require.Equal(t, []string{"acme/platform"}, got.AuthorizedTeamIDs)
 	require.Equal(t, deriveSessionTeamCapability("parent-provisioner-key", "session-1", []string{"acme/platform"}), got.AuthorizedTeamCapabilityToken)
+
+	req.ProfileAPIRoleCapability = "parent-signed-profile-roles"
+	got = manager.buildSessionSettings(context.Background(), session, req, nil)
+	require.Equal(t, req.ProfileAPIRoleCapability, got.AuthorizedTeamCapabilityToken)
 }
 
 func TestBuildSessionSettings_ProjectsSelectedProfileSecrets(t *testing.T) {

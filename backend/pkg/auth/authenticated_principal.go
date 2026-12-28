@@ -26,6 +26,7 @@ type authenticatedIdentity struct {
 	permissions           []entities.Permission
 	teamOnly              bool
 	sessionTeamCapability bool
+	sessionAPIRoles       bool
 	githubTeams           []entities.GitHubTeamMembership
 	githubConnectionAdmin bool
 	systemSettingsAdmin   bool
@@ -68,6 +69,12 @@ func (p AuthenticatedPrincipal) StorageIdentity() authzscope.Principal {
 	identity.TeamIDs = append([]string(nil), identity.TeamIDs...)
 	identity.DelegatedUserIDs = append([]string(nil), identity.DelegatedUserIDs...)
 	return identity
+}
+
+// UsesSessionAPIRoles reports whether a session's reduced credential authority
+// must be carried into any new workload or refreshed session settings.
+func (p AuthenticatedPrincipal) UsesSessionAPIRoles() bool {
+	return p.snapshot != nil && p.snapshot.sessionAPIRoles
 }
 
 func (p AuthenticatedPrincipal) HasPermission(permission entities.Permission) bool {

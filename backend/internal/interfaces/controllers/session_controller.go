@@ -813,6 +813,10 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		}
 		startReq.Params.CredentialSource = "none"
 	}
+	launchActor, _ := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context())
+	if len(startReq.ProfileAPITokenRoles) > 0 || launchActor.UsesSessionAPIRoles() {
+		startReq.ReuseMatchTags, startReq.ReuseMessage = nil, ""
+	}
 	reuseResolution := map[string]interface{}{"reason": "reuse_not_requested", "requested": false}
 	var policyBinding *sandboxPolicyBinding
 	if startReq.Params != nil && startReq.Params.Sandbox != nil {
@@ -884,6 +888,10 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 					"error": quotaErr.Error(), "pool": quotaErr.Pool, "binding_id": quotaErr.BindingID,
 					"max_concurrent": quotaErr.MaxConcurrent, "active": quotaErr.Active,
 				})
+			}
+			var httpErr *echo.HTTPError
+			if errors.As(err, &httpErr) {
+				return httpErr
 			}
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 		}
@@ -978,6 +986,10 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 				"max_concurrent": quotaErr.MaxConcurrent,
 				"active":         quotaErr.Active,
 			})
+		}
+		var roleError *echo.HTTPError
+		if errors.As(err, &roleError) {
+			return roleError
 		}
 		log.Printf("Failed to create session: %v", err)
 		var connectionErr *entities.ModelConnectionConfigurationError
@@ -3106,7 +3118,7 @@ func (c *SessionController) remoteResumeSettings(ctx echo.Context, route *reposi
 					}
 				}
 			}
-			resolved, resolveErr := c.reloadSessionSettings(ctx.Request().Context(), &resumeCfg, resumeCfg.ProfileID, az, settings.Startup.AutonomousLaunch)
+			resolved, resolveErr := c.reloadSessionSettings(ctx.Request().Context(), &resumeCfg, resumeCfg.ProfileID, az, settings.Startup.AutonomousLaunch, &settings.AuthorizedTeamCapabilityToken)
 			if resolveErr != nil {
 				return nil, resolveErr
 			}
@@ -3980,6 +3992,7 @@ func applySessionProfile(
 		startReq.ProfileSystemPrompt = cfg.SystemPrompt()
 		startReq.ProfilePolicyYAML = cfg.PolicyYAML()
 		startReq.ProfileAuthorizedTeamIDs = cfg.AuthorizedTeamIDs()
+		startReq.ProfileAPITokenRoles = cfg.APITokenRoles()
 		startReq.ProfileSecretIDs = cfg.SecretIDs()
 		startReq.ProfileSecretReferences = cfg.ResolvedSecretReferences()
 		startReq.SettingsTeamID = cfg.SettingsTeamID()

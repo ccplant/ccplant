@@ -16,6 +16,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
+	apitoken "github.com/takutakahashi/agentapi-proxy/internal/usecases/api_token"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
 	"github.com/takutakahashi/agentapi-proxy/pkg/agentpolicy"
@@ -32,6 +33,7 @@ type SessionProfileController struct {
 	sandboxPolicies repositories.SandboxPolicyRepository
 	repo            repositories.SessionProfileRepository
 	settingsRepo    repositories.SettingsRepository
+	roleCatalog     *apitoken.RoleCatalog
 }
 
 // NewSessionProfileController creates a new SessionProfileController
@@ -70,6 +72,7 @@ type SessionProfileConfigRequest struct {
 	CompatibleAPISecretIDs map[string]string             `json:"compatible_api_secret_ids,omitempty"`
 	SecretIDs              []string                      `json:"secret_ids,omitempty"`
 	AuthorizedTeamIDs      []string                      `json:"authorized_team_ids,omitempty"`
+	APITokenRoles          []string                      `json:"api_token_roles,omitempty"`
 	SlackPosting           *entities.SlackPostingPolicy  `json:"slack_posting,omitempty"`
 	GitHubRepositories     []string                      `json:"github_repositories,omitempty"`
 	Skills                 []string                      `json:"skills,omitempty"`
@@ -154,6 +157,7 @@ type SessionProfileConfigResponse struct {
 	CompatibleAPISecretIDs map[string]string                    `json:"compatible_api_secret_ids,omitempty"`
 	SecretIDs              []string                             `json:"secret_ids,omitempty"`
 	AuthorizedTeamIDs      []string                             `json:"authorized_team_ids,omitempty"`
+	APITokenRoles          []string                             `json:"api_token_roles,omitempty"`
 	SlackPosting           *entities.SlackPostingPolicy         `json:"slack_posting,omitempty"`
 	GitHubRepositories     []string                             `json:"github_repositories,omitempty"`
 	Skills                 []string                             `json:"skills,omitempty"`
@@ -228,6 +232,9 @@ func (c *SessionProfileController) CreateSessionProfile(ctx echo.Context) error 
 	profile.SetSelectorTags(req.SelectorTags)
 	profile.SetSelectorRepositories(req.SelectorRepositories)
 	config := c.requestToConfig(req.Config)
+	if err := c.validateAPITokenRoles(ctx.Request().Context(), config); err != nil {
+		return err
+	}
 	if err := c.validateSourceSessionProfile(ctx.Request().Context(), user, profile, config); err != nil {
 		return err
 	}
@@ -596,6 +603,9 @@ func (c *SessionProfileController) RollbackSessionProfile(ctx echo.Context) erro
 	}
 	target.SetOwnership(profile.Scope(), profile.UserID(), profile.TeamID())
 	previousConfig, targetConfig := profile.Config(), target.Config()
+	if err := c.validateAPITokenRoles(ctx.Request().Context(), targetConfig); err != nil {
+		return err
+	}
 	if !auth.AllowsGitHubReference(ctx.Request().Context(), previousConfig.Params(), targetConfig.Params()) {
 		return echo.ErrForbidden
 	}
@@ -711,6 +721,11 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 	if req.Config != nil {
 		config := c.requestToConfig(*req.Config)
 		previous := profile.Config()
+		if req.Config.APITokenRoles == nil {
+			config.SetAPITokenRoles(previous.APITokenRoles())
+		} else if err := c.validateAPITokenRoles(ctx.Request().Context(), config); err != nil {
+			return err
+		}
 		if req.Config.ACPCapabilities == nil {
 			config.SetACPCapabilities(previous.ACPCapabilities())
 		}
@@ -1083,6 +1098,7 @@ func (c *SessionProfileController) requestToConfig(req SessionProfileConfigReque
 		cfg.SetACPCapabilities(*req.ACPCapabilities)
 	}
 	cfg.SetAuthorizedTeamIDs(req.AuthorizedTeamIDs)
+	cfg.SetAPITokenRoles(req.APITokenRoles)
 	if req.Files != nil {
 		cfg.SetProfileFiles(req.Files)
 	}
@@ -1164,6 +1180,7 @@ func (c *SessionProfileController) toResponse(p *entities.SessionProfile) Sessio
 			PolicyYAML:             cfg.PolicyYAML(),
 			ACPCapabilities:        cfg.ACPCapabilitiesOrNil(),
 			AuthorizedTeamIDs:      cfg.AuthorizedTeamIDs(),
+			APITokenRoles:          cfg.APITokenRoles(),
 		},
 		CreatedAt: p.CreatedAt().Format(time.RFC3339),
 		UpdatedAt: p.UpdatedAt().Format(time.RFC3339),

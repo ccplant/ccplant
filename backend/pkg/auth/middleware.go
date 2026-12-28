@@ -146,6 +146,10 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 			if user, err = tryInternalAPIKeyAuth(c, cfg, authService); err == nil {
 				telemetry.SetAttributes(c.Request().Context(), telemetry.String("auth.method", "api_key"))
 				user = user.Clone()
+				user, narrowed, err := sessionRoleUser(c, cfg.KubernetesSession.ProvisionerToken, user)
+				if err != nil {
+					return err
+				}
 				c.Set("internal_user", user)
 				credential := &CredentialContext{Kind: CredentialKindAPIKey}
 				if resolver, ok := authService.(interface {
@@ -161,9 +165,18 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 				log.Printf("API key authentication successful: user %s (type: %s)", user.ID(), user.UserType())
 				// Build and store authorization context
 				authzCtx := buildAuthorizationContext(user)
-				applySessionTeamCapability(c, cfg, authzCtx)
+				if narrowed {
+					authzCtx.sessionTeamCapability = true
+				} else {
+					applySessionTeamCapability(c, cfg, authzCtx)
+				}
 				c.Set("authz_context", authzCtx)
 				attachStoragePrincipal(c, authzCtx)
+				if narrowed {
+					if actor, ok := AuthenticatedPrincipalFromContext(c.Request().Context()); ok {
+						actor.snapshot.sessionAPIRoles = true
+					}
+				}
 				return nil
 			}
 			// Only log when an API key was actually supplied (to avoid noise for missing API keys)

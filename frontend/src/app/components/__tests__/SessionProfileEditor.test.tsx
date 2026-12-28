@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   rollback: vi.fn().mockResolvedValue({ id: 'profile', version: 4, name: 'Restored', created_at: '', updated_at: '', config: {} }),
   client: {
     getStorages: vi.fn().mockResolvedValue({ storages: [{ id: 'shared', name: 'Shared files' }], total: 1 }),
+    getApiTokenRoles: vi.fn().mockResolvedValue([{ id: "custom-read", label: "Custom read", resource: "custom", resource_label: "Custom", permissions: ["session:read"] }]),
     getSandboxPolicies: vi.fn().mockResolvedValue({ sandbox_policies: [] }),
     getAvailableSessionPools: vi.fn().mockResolvedValue([]),
     getSessionProfiles: vi.fn().mockResolvedValue({ session_profiles: [] }),
@@ -476,4 +477,22 @@ it('keeps a legacy profile connection until migration is selected', async () => 
   await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(2))
   expect(mocks.update.mock.calls[1][1]).toMatchObject({ migrate_compatible_api: ['codex'], migration_base_version: 3 })
   expect(mocks.update.mock.calls[1][1].config).not.toHaveProperty('codex_connection')
+})
+
+describe('SessionProfileEditor API token roles', () => {
+  it('saves a selected role and clears the final assigned role', async () => {
+    const profile = { id: 'profile', name: 'API roles', scope: 'user' as const, created_at: '', updated_at: '', config: {} }
+    const props = { section: 'runtime', onSuccess: vi.fn(), onClose: vi.fn() }
+    const { rerender } = render(<SessionProfileEditor {...props} editingProfile={profile} />)
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Custom read/ }))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1))
+    expect(mocks.update.mock.calls[0][1].config.api_token_roles).toEqual(['custom-read'])
+
+    rerender(<SessionProfileEditor {...props} editingProfile={{ ...profile, config: { api_token_roles: ['custom-read'] } }} />)
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Custom read/ }))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(2))
+    expect(mocks.update.mock.calls[1][1].config.api_token_roles).toEqual([])
+  })
 })

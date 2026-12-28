@@ -14841,6 +14841,12 @@
     "SessionProfileConfig": {
       "type": "object",
       "properties": {
+        "api_token_roles": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {"type": "string"},
+          "description": "Built-in or custom role IDs for the API broker of a new session using this profile. The launcher must be able to delegate every expanded permission. Omit on update to retain the selection or send an empty array to clear it. Roles are selected on the launched profile and are not inherited from its source profile."
+        },
         "slack_posting": {
           "type": "object",
           "description": "Slack credential reference and API access for sessions launched with this profile.",

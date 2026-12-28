@@ -289,10 +289,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 		if simpleAuth, ok := server.container.AuthService.(*services.SimpleAuthService); ok {
 			tokenAuthService = simpleAuth
 		}
-		var roleCatalog *apitokenuc.RoleCatalog
-		if server.kvStore != nil {
-			roleCatalog = apitokenuc.NewRoleCatalog(repositories.NewAPITokenRoleCatalogRepository(server.kvStore, server.namespace))
-		}
+		roleCatalog := server.apiTokenRoleCatalog
 		createUC := apitokenuc.NewCreateAPITokenUseCase(server.apiTokenRepo, tokenAuthService).WithRoleCatalog(roleCatalog)
 		listUC := apitokenuc.NewListAPITokenUseCase(server.apiTokenRepo)
 		getUC := apitokenuc.NewGetAPITokenUseCase(server.apiTokenRepo)
@@ -341,7 +338,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 	// Create session profile controller if session profile repository is available
 	var sessionProfileController *controllers.SessionProfileController
 	if server.sessionProfileRepo != nil {
-		sessionProfileController = controllers.NewSessionProfileController(server.sessionProfileRepo, server.settingsRepo).WithPostingBots(slackBotRepo)
+		sessionProfileController = controllers.NewSessionProfileController(server.sessionProfileRepo, server.settingsRepo).WithPostingBots(slackBotRepo).WithRoleCatalog(server.apiTokenRoleCatalog)
 		sessionProfileController.SetSandboxPolicies(server.sandboxPolicyRepo)
 		log.Printf("[ROUTER] Session profile controller initialized")
 	}
