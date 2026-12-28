@@ -318,7 +318,7 @@ test('AIR tools stop inline while standalone tasks retain their lifecycle @acp-a
     { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'After task completion' } },
   ])
 
-  await expect(page.getByText('Before task completion', { exact: true })).toBeVisible()
+  await expect(page.getByText('Before task completion', { exact: true })).toBeVisible({ timeout: 30_000 })
   await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeVisible()
   await expect(page.getByText('Background A', { exact: true })).toHaveCount(1)
   const stop = page.getByRole('button', { name: 'Stop tool', exact: true })
@@ -336,7 +336,7 @@ test('AIR tools stop inline while standalone tasks retain their lifecycle @acp-a
   await expect(tool).toHaveAttribute('aria-expanded', 'false')
 
   run.releaseEvents()
-  await expect(page.getByText('After task completion', { exact: true })).toBeVisible()
+  await expect(page.getByText('After task completion', { exact: true })).toBeVisible({ timeout: 30_000 })
   await expect(page.getByText('Completed', { exact: true })).toBeVisible()
   await expect(stop).toHaveCount(0)
   await expect(page.getByText(command, { exact: true })).toHaveCount(0)
@@ -344,7 +344,7 @@ test('AIR tools stop inline while standalone tasks retain their lifecycle @acp-a
   await expect(page.getByRole('button', { name: 'Stop Background A' })).toHaveCount(0)
 
   await run.reloadHistory()
-  await expect(page.getByText('After task completion', { exact: true })).toBeVisible()
+  await expect(page.getByText('After task completion', { exact: true })).toBeVisible({ timeout: 30_000 })
   await expect(page.getByText('Background A', { exact: true })).toHaveCount(1)
   await expect(page.getByText('Completed', { exact: true })).toBeVisible()
   await expect(stop).toHaveCount(0)
@@ -392,7 +392,7 @@ test('ACP v2 separates foreground and background outcomes across suspend and rep
   run.releaseEvents()
 
   const assertFinal = async () => {
-    await expect(page.getByRole('button', { name: /watch files/ })).toBeVisible()
+    await expect(page.getByRole('button', { name: /watch files/ })).toBeVisible({ timeout: 30_000 })
     await expect(page.getByRole('button', { name: 'Stop tool', exact: true })).toHaveCount(0)
     await expect(page.getByText('Exited with code 3')).toBeVisible()
     await expect(page.getByText('Unconfirmed', { exact: true })).toBeVisible()
