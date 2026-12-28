@@ -25,7 +25,7 @@
 `api.auth.personal-api-key-permissions` は一時個人トークンで個人 API キーのメタデータ取得と発行の権限が分かれていること、キー本体がメタデータに含まれないこと、トークン削除後は認証が拒否されることを確認します。個人 API キー自体は発行しません。
 `api.auth.personal-api-key-lifecycle` は個人キーの並行発行、チーム越境の拒否、失効、再発行を確認します。個人キーがコピー済みの専用 PR Preview では、破棄予定の環境の完全なリリースバージョンを `E2E_PARAM_DISPOSABLE_PREVIEW_VERSION` で指定します。API の PR 番号と稼働中のバージョンを照合してからコピーを失効させます。テスト用キー・トークン・チームは終了時に削除または失効します。
 
-`api.settings.permissions` は本人・基底設定を参照し、一時チームの設定のみを保存・削除して、専用権限、越境拒否、失効、古い ETag の拒否を検証する。
+`api.settings.permissions` は Manager 一覧に `settings:list` と `session_manager:available` の両方が必要なことを確認する。本人・基底設定を参照し、一時チームの設定のみを保存・削除して、専用権限、越境拒否、失効、古い ETag の拒否を検証する。
 
 `api.settings.secret-permissions` は個人・チームの一時トークン、プロファイルと Secret を作成し、操作別権限、越境拒否、更新競合、トークン失効、削除と参照解除の両権限を確認します。終了時に作成した Secret、プロファイル、トークン、チームを削除します。
 
@@ -81,7 +81,7 @@
 
 `api.auth.sandbox-domain-permissions` は、一時ポリシーと個人トークンで観測結果の読み取りと除外リストの更新の分離、旧権限だけの新規トークンの拒否、失効を確認します。失効済みトークンと有効な主体で同時に置換し、有効な一方の一覧だけが残ることも確認します。作成したポリシーとトークンは削除します。`api.auth.sandbox-domain-team-scope` は一時チームとチームトークンを作成し、所属チームからの取得・更新と、別チームからの拒否を確認します。`api.auth.sandbox-domain-policy-transfer` は個人ポリシーの集計をチーム移譲の前後で照合し、dry-run で移譲されないことと親ポリシー削除後の取得拒否を検証します。
 
-`api.auth.github-connection-grant` は専用 pool で一時的なテスト接続を作り、管理・利用の分離、dry-run、失効を確認します。外部認証は行いません。
+`api.auth.github-connection-grant` は `E2E_PARAM_POOL` に指定した専用 pool で一時的なテスト接続を作り、管理・利用の分離、dry-run、失効を確認します。外部認証は行いません。
 
 `api.auth.github-connection-permissions` は管理者の認証で一時個人トークンを発行し、操作別の一覧権限、新規トークンでの旧権限の拒否、管理者専用操作の拒否、トークン失効を確認します。GitHub への接続は行わず、一時トークンは削除します。
 
@@ -228,12 +228,13 @@ APIシナリオは`scenarios/api/*_test.go`、画面シナリオは`scenarios/fr
 
 APIシナリオは、認証済みユーザー・未認証拒否、セッション検索と作成dry-run、設定マネージャー一覧、プロファイル／スケジュール／Webhook／SlackBot一覧、プロファイル／スケジュール／WebhookのCRUD、不正プロファイル／cron式の拒否、healthを検証します。`api.integration.slackbot-state-machine`は専用SlackBotをpausedで作成し、event side effectがないこと、resume後のDM `help` がmentionなしで認識され、表示されないephemeralではなく通常メッセージで返信されること、`channel_type` が欠落したD-prefixのDMでも `link` が未登録チャンネル警告へフォールスルーしないこと、未登録DMには設定警告を返信しないこと、チャンネルのmentionなし `help` はproduction ingressで拒否されること、default接続がbot自身のmessageへ警告返信して再帰しないこと、app_mentionだけをadmitすること、再pauseとdelete後に復活しないことを検証して、作成した設定を自身で削除します。
 
-`api.integration.slackbot-offline-delivery`はpausedのSlackBotへ`assume_active`付きsynthetic eventを注入し、Socket Mode workerを起動せずにproductionのSlackBot event handlerからSession Profileだけで指定したPR専用poolへ実sessionを作成します。runner inventoryでも同じpoolへの配置を確認し、同じSlack threadへの2件目が同じsessionを再利用すること、route経由の会話履歴にagent返信が現れることまで検証します。Slack workspace、Slack API、実tokenは使用しません。内部Slack worker relayのroute-only認可境界はcontroller回帰テストで検証します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必要で、`E2E_PARAM_AGENT_TYPE`の既定値は`pi`です。作成したSession Profile、SlackBot、sessionは成功・失敗にかかわらず削除します。手動確認ではpaused Botに対して`ccplant client slackbot simulate <id> --assume-active`でdry-runし、さらに`--execute`を付けると同じSlack非依存経路で実sessionを作成できます。
+`api.integration.slackbot-offline-delivery`はpausedのSlackBotへ`assume_active`付きsynthetic eventを注入し、Socket Mode workerを起動せずにproductionのSlackBot event handlerからSession Profileだけで指定したPR専用poolへ実sessionを作成します。runner inventoryでも同じpoolへの配置を確認し、同じSlack threadへの2件目が同じsessionを再利用すること、route経由の会話履歴に初回と再利用時それぞれの固有マーカーを含むagent返信が現れることまで検証します。Slack workspace、Slack API、実tokenは使用しません。内部Slack worker relayのroute-only認可境界はcontroller回帰テストで検証します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必要で、`E2E_PARAM_AGENT_TYPE`の既定値は`pi`です。作成したSession Profile、SlackBot、sessionは成功・失敗にかかわらず削除します。手動確認ではpaused Botに対して`ccplant client slackbot simulate <id> --assume-active`でdry-runし、さらに`--execute`を付けると同じSlack非依存経路で実sessionを作成できます。
 
 `api.integration.slackbot-shared-credential-thread-reuse` は、Settings Secret を参照する paused SlackBot に synthetic event を送り、起動中を含め、起動者とは別の利用許可済みメンバーによる同じスレッドのメンションなし返信が既存セッションにルーティングされ、セッションが1件のままであることを確認します。実セッションを作成するため `E2E_PARAM_LIVE_SESSION=true` と PR 専用の `E2E_PARAM_POOL` が必要です。Slack API、管理者向けランナー一覧、モデルへのメッセージ送信は使用しません。一時的な Settings Secret、SlackBot、Session Profile、セッションはシナリオが削除します。
 
-`api.integration.slackbot-initial-reply-replay` は同じ offline fixture を使い、初回返信が履歴に現れた後に内部 Slack worker SSE を購読します。synthetic event の relay cursor で初回返信を取得し、同じスレッドの再利用時には履歴を要求しないことを確認します。既存の offline delivery のパラメータに加え、対象環境の `E2E_SLACK_WORKER_TOKEN` を実行プロセスの環境変数に渡してください。実 Slack 投稿は行わず、一時リソースはシナリオが削除します。
+`api.integration.slackbot-initial-reply-replay` はApp Token を持たない専用 Bot を使います。初回返信が履歴に現れた後、停止中の内部 Slack worker SSE の拒否を確認し、購読時だけ Bot を有効化します。再停止後にも拒否を確認します。synthetic event の relay cursor で初回返信を取得し、同じスレッドの再利用時には履歴を要求しないことを確認します。既存の offline delivery のパラメータに加え、対象環境の `E2E_SLACK_WORKER_TOKEN` を実行プロセスの環境変数に渡してください。実 Slack 投稿は行わず、一時リソースはシナリオが削除します。
 両シナリオで、対象環境の既定設定にモデル認証がない場合は、認証設定済みの参照元 Session Profile の ID を `E2E_PARAM_SOURCE_SESSION_PROFILE_ID` に指定してください。シナリオは参照元を継承した一時プロファイルを作成して削除します。
+両シナリオで、本人のトークンに Runner 一覧の閲覧権限がない場合は、同じ Preview の管理者 Bearer を実行プロセスの環境変数 `E2E_RUNNER_ADMIN_BEARER` に渡してください。`/admin/session-runners` で指定 Pool に running の担当が 1 件だけあることを確認する際に限って使用します。未指定時は本人の認証で同じ検証を行います。Bot の操作と会話履歴は本人、内部 SSE は Slack Worker の認証を使用します。
 
 `api.integration.slackbot-workspace-selector`はworkspaceへ任意タグを保存し、SlackBotにworkspaceの名前・タグselectorを保存して、起動dry-runで両方に一致するworkspaceが選ばれることを確認します。そのworkspaceを削除して同名・同タグのworkspaceへ入れ替えた後、SlackBot設定を更新しなくても新しいworkspaceへ解決されることまで検証し、作成したSlackBotとworkspaceを自身で削除します。previewでは認可済みのPR専用poolを`E2E_PARAM_POOL`へ指定してください。
 
@@ -266,6 +267,8 @@ APIシナリオは、認証済みユーザー・未認証拒否、セッショ�
 `api.integration.slack-worker-authorization`は通常のuser認証がSlack worker内部APIに使えないこと、`auth.test`で確認したmanaged workspaceの登録を模したworker専用リクエストが冪等であること、challenge開始時にmemberを入力せず、`E2E_SLACK_WORKER_TOKEN`で認証したSlack workerだけがDMイベント由来のworkspace/memberを確定できることを検証します。DM本人確認の完了だけで個人セッション操作が自動的に有効になり、検証済みidentityを解決できること、unlink直後に解決不能となること、challenge hash・salt・試行回数がsettings応答へ出ないことも確認します。workspaceは`E2E_PARAM_SLACK_WORKSPACE_ID`（既定`T-E2E`）で指定します。previewでは専用principalを使用し、Slack worker Secretの値はcatalog parameterへ保存せず、直接実行プロセスの環境変数として渡してください。実Slack DMは送信しません。
 
 `api.integration.slack-session-attach`はDM確認済みの個人Slack identityで、永続SlackBot行を持たない`slack-home:<owner>`が署名付き`/start`のdry-runを認可できることと、live attachmentのない個人DM thread返信が新規session作成へフォールスルーせず再接続案内を返すことを検証します。さらにpreview pool上の実sessionがDMの`sessions`操作で「新しいスレッドで接続」Block Kit actionとして提示され、選択時にbotの新規root投稿が作られてその返却`ts`へsessionが永続的に割り当てられることをoffline simulatorで直接検証します。割当後はbot IDをまだ知らないproduction default workerと同じ検索条件でも、保存済みbot ID・session所有者・workspace/member本人確認をAPI側で再検証してexact attachmentだけを解決できることを確認します。DMに`thread_ts`のないトップレベル投稿が来た場合も、同じworkspace/member/channelのlive attachmentが一意なら保存済みthreadへ配送し、新規session作成へフォールスルーしないことをproduction simulator経路で確認します。異なるchannelからの直接配送を拒否し、個別secretを持たずdefault資格情報を明示選択する永続SlackBotへ再attachして、agent deliveryがAPIのoutboxへ`pending`で永続化された後、trace観測APIから連番に欠落のない`queued`・`claimed`・`delivered`イベント列を取得します。`E2E_EXPECT_DEFAULT_SLACK_CREDENTIAL_UNAVAILABLE=true`のpreviewではSlack deliveryも追加し、個別credential endpoint由来の空tokenではなく、明示したdefault credential経路で「default credential未設定」になることを検証します。この追加検証は実Slack APIを呼びません。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SLACK_WORKER_TOKEN`が必要で、session、検証用SlackBot、Slack identityは成功・失敗時ともcleanupします。
+
+短命の個人 API トークンで実行する場合、DM のセッション選択には `slackbot:simulate` に加え `slackbot:identities` が必要です。既定接続の Bot を有効化するときは専用 DM と確認済みメンバーに対象を限定するため、`slackbot:connection` も必要です。同じ接続上に全イベントを受け取る Bot が存在すると 409 になるため、経路が重ならない専用環境を使用してください。連携の確認だけでは選択ボタンは表示されません。実起動時の認証情報の利用には `credentials:use`、テスト終了時の Session 削除には `session:terminate` が必要です。
 
 ```bash
 cd e2e
@@ -380,7 +383,7 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.acp-compaction-visibility`はPR専用の永続化pool上で実Codex ACP sessionに`/compact`を送り、標準`compaction_update`が記録される一方、compaction summaryが`user_message_chunk`（画面上のYou）や`Compact conversation` synthetic tool callへフォールバックしないことを確認します。さらにsessionをsuspend/resumeし、復元後のtranscriptにも compaction の ID・状態・イベント内容と同じ表示境界が維持されることを検証します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必須で、課金turnを使用し、作成したsessionは失敗時も削除します。
 
-`api.session.storage-tag-namespace`は、一時StorageとProfileを作成し、同じStorageがrepositoryタグごとに別のnamespaceへ解決されることをdry-runと実セッションのファイル同期で検証します。さらに最初のrepositoryでセッションを再作成し、以前のファイルが復元されることと、別repositoryのnamespaceが維持されることを確認します。チャットメッセージは送信しません。既定では`fly-dev` pool、`codex-acp`、公開repositoryの`ccplant/ccplant`と`ccplant/ccplant-deploy`を使います。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定し、必要に応じて`E2E_PARAM_POOL`、`E2E_PARAM_AGENT_TYPE`、`E2E_PARAM_REPOSITORY_A`、`E2E_PARAM_REPOSITORY_B`を上書きしてください。
+`api.session.storage-tag-namespace`は、一時StorageとProfileを作成し、同じStorageがrepositoryタグごとに別のnamespaceへ解決されることをdry-runと実セッションのファイル同期で検証します。さらに最初のrepositoryでセッションを再作成し、以前のファイルが復元されることと、別repositoryのnamespaceが維持されることを確認します。チャットメッセージは送信しません。既定では`fly-dev` pool、`codex-acp`、公開repositoryの`ccplant/ccplant`と`ccplant/addons`を使います。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定し、必要に応じて`E2E_PARAM_POOL`、`E2E_PARAM_AGENT_TYPE`、`E2E_PARAM_REPOSITORY_A`、`E2E_PARAM_REPOSITORY_B`を上書きしてください。
 
 `api.integration.storage-state-machine`は、一時Storageがready時だけdry-run attachとfile writeを許し、削除後はattach・writeを拒否してmetadataが復活しないことを直接検証します。実セッションやSession Managerは使用せず、作成したStorageは成功・失敗時とも削除します。
 

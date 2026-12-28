@@ -130,13 +130,14 @@ func TestUserFileSessionUse(t *testing.T) {
 	createUserFile(t, owner, owner, path, value)
 	for _, allow := range []bool{false, true} {
 		t.Run(fmt.Sprintf("use=%t", allow), func(t *testing.T) {
-			perms := []string{"session:start", "session:read", "session_profile:read"}
+			perms := []string{"session:start", "session:read", "session_profile:read", "session_pool:use"}
 			check := "test ! -e " + path
 			if allow {
 				perms = append(perms, "user_file:use")
 				check = fmt.Sprintf("test \"$(sha256sum %s | cut -d' ' -f1)\" = %x", path, sha256.Sum256([]byte(value)))
 			}
 			starter, _ := userFileToken(t, owner, "", perms...)
+			request(t, starter, http.MethodGet, "/files", nil, nil, http.StatusForbidden)
 			wrapper := check + " || exit 31; for attempt in $(seq 1 90); do if ccplant client consume-secret >/dev/null 2>&1; then exec {{ .Command }}; fi; sleep 2; done; exit 32"
 			var profile struct {
 				ID string `json:"id"`

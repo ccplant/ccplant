@@ -25,9 +25,10 @@ import (
 //	GET  /sse      – SSE stream of JSON-RPC 2.0 messages from ACP agent to HTTP client
 //	GET  /health   – health check (for compatibility)
 type Server struct {
-	bridge  *Bridge
-	echo    *echo.Echo
-	verbose bool
+	newConversation bool
+	bridge          *Bridge
+	echo            *echo.Echo
+	verbose         bool
 }
 
 // NewServer creates a new HTTP transport server backed by the given Bridge.
@@ -112,6 +113,12 @@ func (s *Server) handleHealth(c echo.Context) error {
 	return c.JSON(http.StatusOK, map[string]string{"status": "ok"})
 }
 
+// SetNewConversation records the result of session/new before serving requests.
+// A restored conversation may have no local history and is never considered new.
+func (s *Server) SetNewConversation(newConversation bool) {
+	s.newConversation = newConversation
+}
+
 // GET /status
 // Returns agentapi-compatible status so the provisioner's health check passes.
 // Returns the actual agent status ("running" while processing a prompt, "stable" otherwise)
@@ -121,6 +128,9 @@ func (s *Server) handleHealth(c echo.Context) error {
 // such as Markdown rendering.
 func (s *Server) handleStatus(c echo.Context) error {
 	resp := map[string]string{"status": s.bridge.Status()}
+	if s.newConversation && s.bridge.UserPromptCount() == 0 {
+		resp["conversation"] = "unprompted"
+	}
 	if agentType := os.Getenv("AGENTAPI_AGENT_TYPE"); agentType != "" {
 		resp["agent_type"] = agentType
 	}

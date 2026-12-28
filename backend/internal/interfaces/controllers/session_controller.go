@@ -1194,6 +1194,21 @@ func (c *SessionController) reuseStartSession(ctx echo.Context, startReq entitie
 				if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 					return "", false, echo.NewHTTPError(http.StatusServiceUnavailable, "failed to resume reusable session")
 				}
+				// The Runner posts startup status before acknowledging resume.
+				// Refresh the revision without following a replacement or a
+				// route that no longer matches the original reuse decision.
+				fresh, lookupErr := freshSessionRoute(ctx.Request().Context(), c.sessionRouteRepo, route.SessionID)
+				if !sameSessionRoute(fresh, route, lookupErr) || fresh.Transport != route.Transport ||
+					fresh.WorkloadIdentityProfile != "" || !tagsContain(fresh.Tags, startReq.ReuseMatchTags) ||
+					!sessionAllowed(ctx, entities.PermissionSessionStart, fresh.SessionID, fresh.UserID, fresh.Scope, fresh.TeamID) {
+					return "", false, echo.ErrConflict
+				}
+				switch fresh.Status {
+				case entities.SessionStatusStarting, entities.SessionStatusResuming, entities.SessionStatusActive, entities.SessionStatusRunning:
+					route = fresh
+				default:
+					return "", false, echo.ErrConflict
+				}
 			}
 			commandID, err := telemetry.LoggedOperation(ctx.Request().Context(), "controllers.SessionController.EnqueueReusePrompt", func(operationCtx context.Context) (string, error) {
 				return enqueuer.Enqueue(operationCtx, route.SessionID, route.SessionID, route.RemoteSessionID, req)
@@ -2395,10 +2410,23 @@ func (c *SessionController) suspendRemoteSession(ctx echo.Context, route *reposi
 			}
 			_ = resp.Body.Close()
 			if resp.StatusCode/100 != 2 {
-				return echo.NewHTTPError(resp.StatusCode, "session is busy")
+				switch resp.StatusCode {
+				case http.StatusServiceUnavailable:
+					return echo.NewHTTPError(http.StatusServiceUnavailable, "session is busy")
+				case http.StatusTooEarly:
+					return echo.NewHTTPError(http.StatusServiceUnavailable, "session setup has not completed")
+				default:
+					return echo.NewHTTPError(resp.StatusCode, "failed to suspend session")
+				}
 			}
 			if err := c.recordRemoteLifecycleStatus(ctx.Request().Context(), route, "suspended"); err != nil {
-				return echo.ErrConflict
+				// Concurrent suspend callers can receive the same idempotent Runner
+				// acknowledgement. Join only an already committed suspension for
+				// this exact assignment. Never overwrite a newer transition.
+				current, lookupErr := freshSessionRoute(ctx.Request().Context(), c.sessionRouteRepo, route.SessionID)
+				if !sameSessionRoute(current, route, lookupErr) || current.Status != "suspended" {
+					return echo.ErrConflict
+				}
 			}
 		}
 		return ctx.JSON(http.StatusOK, map[string]string{"session_id": route.SessionID, "status": "suspended"})
@@ -2890,6 +2918,12 @@ func (c *SessionController) resumeRemoteSession(ctx echo.Context, route *reposit
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	// The Runner acknowledges the command before it publishes a fresh runtime
+	// status. Expose the public session ID and the persisted transition.
+	if route.Transport == repositories.SessionRouteTransportDirectRuntime && resp.StatusCode == http.StatusNoContent {
+		ctx.Response().Header().Set("Retry-After", "2")
+		return ctx.JSON(http.StatusAccepted, map[string]string{"session_id": route.SessionID, "status": "resuming"})
+	}
 	for key, values := range resp.Header {
 		for _, value := range values {
 			ctx.Response().Header().Add(key, value)

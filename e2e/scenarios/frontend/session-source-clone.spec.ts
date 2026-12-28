@@ -12,6 +12,10 @@ test('active session can be cloned without replacing the source @session-source-
       await route.fulfill({ contentType: 'text/event-stream', body: '' })
       return
     }
+    if (requestUrl.pathname.endsWith('/addon-catalog')) {
+      await route.fulfill({ json: { addons: [] } })
+      return
+    }
     if (requestUrl.pathname.endsWith('/search')) {
       await route.fulfill({ json: { sessions: [{
         session_id: sourceSessionId,

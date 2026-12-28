@@ -867,3 +867,42 @@ func TestSlackBotOfflineThreadScope(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, sessions)
 }
+
+func TestSlackHomePickerRequiresIdentityPermission(t *testing.T) {
+	repo := newMockSlackBotRepository()
+	b := entities.NewSlackBot("bot", "fixture", "owner")
+	b.SetStatus(entities.SlackBotStatusPaused)
+	b.SetAllowedEventTypes([]string{"message"})
+	require.NoError(t, repo.Create(t.Context(), b))
+	settings := entities.NewSettings("owner")
+	settings.SetSlackIdentity(&entities.SlackMemberIdentity{ConnectionID: "managed", Assurance: "dm_verified", WorkspaceID: "T1", MemberID: "U1"})
+	sessions := &commandSessionManager{mockSessionManager: &mockSessionManager{}, summaries: []SlackSessionSummary{{ID: "live", Status: "running"}}}
+	controller := NewSlackBotController(repo)
+	controller.settingsRepo = &simulationSettingsRepo{settings: settings}
+	controller.sessionManager = sessions
+	picker := func(perms ...entities.Permission) SlackBotSimulationResponse {
+		t.Helper()
+		body := SlackBotSimulationRequest{DefaultConnection: true, BotUserID: "U-BOT", TeamID: "T1", Event: SlackEvent{Type: "message", Channel: "D1", ChannelType: "im", User: "U1", Ts: "1.2", Text: "sessions"}}
+		c, r := makeSlackBotEchoContext(t, http.MethodPost, "/slackbots/bot/simulate", body, "")
+		u := entities.NewUser("owner", entities.UserTypeAPIKey, "owner")
+		u.MarkNamedAPIToken()
+		u.SetPermissions(perms)
+		authenticateBotFixture(t, c, u)
+		c.SetParamNames("id")
+		c.SetParamValues("bot")
+		require.NoError(t, controller.SimulateSlackBot(c))
+		var response SlackBotSimulationResponse
+		require.NoError(t, json.Unmarshal(r.Body.Bytes(), &response))
+		return response
+	}
+	denied := picker(entities.PermissionSlackBotSimulate)
+	require.Equal(t, simulationDecisionIgnore, denied.Decision)
+	require.Empty(t, denied.SideEffects)
+	require.Empty(t, denied.BlockActions)
+	require.Empty(t, sessions.listed)
+	allowed := picker(entities.PermissionSlackBotSimulate, entities.PermissionSlackBotIdentities)
+	require.Len(t, allowed.BlockActions, 1)
+	require.Equal(t, "ccplant_attach_session", allowed.BlockActions[0].ActionID)
+	require.Len(t, sessions.listed, 1)
+	require.Equal(t, "slack-home:owner", sessions.listed[0].BotID)
+}

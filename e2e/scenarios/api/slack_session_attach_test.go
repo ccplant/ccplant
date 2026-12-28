@@ -124,7 +124,7 @@ func TestSlackSessionAttach(t *testing.T) {
 		t.Fatalf("@sessions result did not include %s: %+v", started.SessionID, attachable)
 	}
 
-	channel, thread := "D-E2E-ATTACH", fmt.Sprintf("%d.000001", time.Now().Unix())
+	channel, thread := "D"+strings.TrimPrefix(memberID, "U"), fmt.Sprintf("%d.000001", time.Now().Unix())
 	assignment := map[string]string{
 		"slackbot_id": botID, "channel": channel, "thread_ts": thread,
 		"workspace_id": challenge.WorkspaceID, "member_id": memberID,
@@ -352,7 +352,10 @@ func TestSlackSessionAttach(t *testing.T) {
 	// bot-specific secret. This is an explicit selection of the worker's default
 	// Slack credential, and exercises the production delivery lookup which must
 	// not call the empty per-Bot credentials endpoint.
-	request(t, c, http.MethodPut, simulationBotPath, map[string]string{"status": "active"}, nil, http.StatusOK)
+	// Restrict the default connection to this fixture's DM and verified member.
+	request(t, c, http.MethodPut, simulationBotPath, map[string]any{
+		"status": "active", "allowed_channel_names": []string{channel}, "allowed_user_ids": []string{memberID},
+	}, nil, http.StatusOK)
 	assignment["slackbot_id"] = simulationBot.ID
 	requestSlackWorker(t, c, workerToken, http.MethodPost, attachPath, assignment, nil, http.StatusOK)
 	messagePath := "/internal/slack-worker/sessions/" + url.PathEscape(started.SessionID) + "/messages"

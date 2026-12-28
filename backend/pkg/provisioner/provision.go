@@ -256,6 +256,10 @@ func normalizeNativeSettings(settings *sessionsettings.SessionSettings) {
 //  8. Send the initial message if specified in settings
 //  9. Set status to "ready"; supervise the subprocess
 func (s *Server) runProvision(parent context.Context, settings *sessionsettings.SessionSettings) {
+	s.runProvisionWithConversation(parent, settings, false)
+}
+
+func (s *Server) runProvisionWithConversation(parent context.Context, settings *sessionsettings.SessionSettings, unprompted bool) {
 	markerPath := sessionRestoreMarkerPath(settings.Session.ID)
 	abortedMarkerPath := sessionProvisionAbortedMarkerPath(settings.Session.ID)
 	ctx, cancel := context.WithCancel(parent)
@@ -617,7 +621,7 @@ func (s *Server) runProvision(parent context.Context, settings *sessionsettings.
 		agentEnv = mergeEnv(agentEnv, map[string]string{"HC_TERMINAL_ID": parentID})
 		log.Printf("[PROVISIONER] Herdr notifications will be delivered through parent terminal %s", parentID)
 	}
-	if shouldRequireConversationResume(settings) {
+	if !unprompted && shouldRequireConversationResume(settings) {
 		agentArgs = append([]string{agentArgs[0], "--require-resume"}, agentArgs[1:]...)
 	}
 	if settings.Startup.CommandWrapperTemplate != "" {
