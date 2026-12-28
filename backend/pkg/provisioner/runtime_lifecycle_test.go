@@ -76,6 +76,14 @@ func TestRuntimeSuspendCheckpointFailureKeepsAgentReady(t *testing.T) {
 	require.Equal(t, http.StatusBadGateway, worker.lifecycle(t.Context(), cmd))
 	require.NoError(t, child.Err())
 	require.Equal(t, StatusReady, s.GetStatus())
+
+	// Both the successful checkpoint and a concurrent duplicate must yield
+	// the same internal acknowledgement consumed by runnerLifecycle.
+	t.Setenv("CCPLANT_BINARY_PATH", "/bin/true")
+	require.Equal(t, http.StatusNoContent, worker.lifecycle(t.Context(), cmd))
+	require.ErrorIs(t, child.Err(), context.Canceled)
+	require.Equal(t, Status("paused"), s.GetStatus())
+	require.Equal(t, http.StatusNoContent, worker.lifecycle(t.Context(), cmd))
 }
 
 func TestUnpromptedSuspendRequiresPositiveEvidence(t *testing.T) {
