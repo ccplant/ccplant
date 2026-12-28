@@ -599,7 +599,10 @@ export interface ApiTokenListResponse {
   items: ApiToken[];
 }
 
+export const API_TOKEN_SESSION_TASK_RUNNER_ROLE = 'session-task-runner';
+
 export const API_TOKEN_ROLES = [
+  { id: API_TOKEN_SESSION_TASK_RUNNER_ROLE, label: '既存セッションでタスクを実行', description: '稼働中のセッションへのメッセージ送信と許可済みセッションの状態・履歴の参照。単独で指定します。' },
   { id: 'session-viewer', label: 'セッション閲覧', description: '一覧、状態、メッセージ、イベントの参照' },
   { id: 'session-operator', label: 'セッション操作', description: '閲覧に加え、起動、メッセージ送信、一時停止、再開、休止、再起動、終了' },
   { id: 'storage-viewer', label: 'ストレージ閲覧', description: 'ストレージとファイルの一覧・参照' },

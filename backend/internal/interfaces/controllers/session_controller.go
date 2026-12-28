@@ -2616,7 +2616,10 @@ func (c *SessionController) routeToSession(ctx echo.Context) error {
 		if ctx.Request().Method == http.MethodGet && strings.HasSuffix(ctx.Request().URL.Path, "/status") && session.Status() == "suspended" {
 			return ctx.JSON(http.StatusOK, map[string]string{"status": "suspended"})
 		}
-		if ensurer, ok := c.getSessionManager().(repositories.SessionWorkloadEnsurer); ok {
+		manager := c.getSessionManager()
+		canResume := sessionAllowed(ctx, entities.PermissionSessionResume, sessionID, session.UserID(), string(session.Scope()), session.TeamID())
+		ensurer, canEnsure := manager.(repositories.SessionWorkloadEnsurer)
+		if canResume && canEnsure {
 			ensured, resuming, err := ensurer.EnsureSessionWorkload(ctx.Request().Context(), session.ID())
 			if err != nil {
 				return echo.NewHTTPError(http.StatusServiceUnavailable, "Failed to resume session workload").SetInternal(err)
@@ -2632,6 +2635,15 @@ func (c *SessionController) routeToSession(ctx echo.Context) error {
 				return ctx.JSON(http.StatusServiceUnavailable, map[string]interface{}{
 					"error": map[string]string{"code": "session_resuming", "message": "Session workload is resuming", "session_id": sessionID, "status": "resuming"},
 				})
+			}
+		} else if !canResume {
+			if session.Status() == "suspended" {
+				return echo.ErrForbidden
+			}
+			if checker, ok := manager.(repositories.RunningSessionWorkloadChecker); ok {
+				if err := checker.CheckRunningSessionWorkload(ctx.Request().Context(), session.ID()); err != nil {
+					return echo.NewHTTPError(http.StatusServiceUnavailable, "Session workload is unavailable").SetInternal(err)
+				}
 			}
 		}
 	}
@@ -2841,6 +2853,9 @@ func (c *SessionController) routeToRemoteSessionRequest(ctx echo.Context, route 
 		return ctx.JSON(http.StatusOK, map[string]string{"status": route.Status})
 	}
 	if route.Status == "suspended" {
+		if !sessionAllowed(ctx, entities.PermissionSessionResume, route.SessionID, route.UserID, route.Scope, route.TeamID) {
+			return echo.ErrForbidden
+		}
 		resp, err := c.requestRemoteResume(ctx, route)
 		if err != nil {
 			return err

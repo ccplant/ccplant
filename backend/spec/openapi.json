@@ -13784,13 +13784,14 @@
               "enum": [
                 "session-viewer",
                 "session-operator",
+                "session-task-runner",
                 "storage-viewer",
                 "storage-manager",
                 "workspace-viewer",
                 "workspace-manager"
               ]
             },
-            "description": "Built-in roles expanded at issuance and combined with explicit permissions. The caller must be allowed to delegate every expanded permission. The token metadata reports the resulting permissions."
+            "description": "Built-in roles expanded at issuance. The session-task-runner role must be used alone, with no explicit permissions. Other roles can be combined with explicit permissions. The caller must be allowed to delegate every expanded permission. The token metadata reports the resulting permissions."
           },
           "permissions": {
             "type": "array",

@@ -2823,6 +2823,15 @@ func (m *KubernetesSessionManager) reconcileProvisionRequestStatus(ctx context.C
 // canonical Service, settings Secret, snapshot, and (when enabled) PVC remain.
 // It is invoked by authenticated GET traffic to the session chat routes.
 func (m *KubernetesSessionManager) EnsureSessionWorkload(ctx context.Context, id string) (entities.Session, bool, error) {
+	return m.ensureSessionWorkload(ctx, id, true)
+}
+
+func (m *KubernetesSessionManager) CheckRunningSessionWorkload(ctx context.Context, id string) error {
+	_, _, err := m.ensureSessionWorkload(ctx, id, false)
+	return err
+}
+
+func (m *KubernetesSessionManager) ensureSessionWorkload(ctx context.Context, id string, allowResume bool) (entities.Session, bool, error) {
 	session := m.GetSession(id)
 	if session == nil {
 		return nil, false, fmt.Errorf("session %s not found", id)
@@ -2865,6 +2874,12 @@ func (m *KubernetesSessionManager) EnsureSessionWorkload(ctx context.Context, id
 	}
 
 	suspended := svc.Annotations[sessionSuspendedAtAnnotation] != ""
+	if !allowResume {
+		if suspended || !readyEndpoint {
+			return session, false, fmt.Errorf("session workload is not running")
+		}
+		return session, false, nil
+	}
 	if m.isPVCEnabled() {
 		deployment, err := m.client.AppsV1().Deployments(m.namespace).Get(ctx, ks.DeploymentName(), metav1.GetOptions{})
 		switch {

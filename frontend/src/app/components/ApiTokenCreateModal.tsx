@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback } from 'react'
 import {
   API_TOKEN_PERMISSIONS,
   API_TOKEN_ROLES,
+  API_TOKEN_SESSION_TASK_RUNNER_ROLE,
   API_TOKEN_PERMISSION_LABELS,
   ApiTokenPermission,
   ApiTokenRole,
@@ -72,6 +73,7 @@ export default function ApiTokenCreateModal({
     )
   }
 
+  const taskRunnerSelected = selectedRoles.includes(API_TOKEN_SESSION_TASK_RUNNER_ROLE)
   const trimmedName = name.trim()
   const nameValid = trimmedName.length >= 1 && trimmedName.length <= NAME_MAX_LENGTH
   const canSubmit = nameValid && !isSubmitting
@@ -194,9 +196,15 @@ export default function ApiTokenCreateModal({
                 <input
                   type="checkbox"
                   checked={selectedRoles.includes(id)}
+                  disabled={taskRunnerSelected && id !== API_TOKEN_SESSION_TASK_RUNNER_ROLE}
                   onChange={(event) => {
                     const checked = event.currentTarget.checked
-                    setSelectedRoles((roles) => checked ? [...roles, id] : roles.filter((role) => role !== id))
+                    if (id === API_TOKEN_SESSION_TASK_RUNNER_ROLE && checked) {
+                      setSelectedRoles([id])
+                      setSelectedPermissions([])
+                    } else {
+                      setSelectedRoles((roles) => checked ? [...roles, id] : roles.filter((role) => role !== id))
+                    }
                   }}
                   className="mt-1"
                 />
@@ -209,7 +217,7 @@ export default function ApiTokenCreateModal({
           </fieldset>
 
           {/* Permissions */}
-          <details>
+          {!taskRunnerSelected && <details>
             <summary className="cursor-pointer text-sm font-medium text-gray-700 dark:text-gray-300">
               個別権限{selectedPermissions.length > 0 ? `（${selectedPermissions.length} 件選択）` : ''}
             </summary>
@@ -229,7 +237,7 @@ export default function ApiTokenCreateModal({
                 </label>
               ))}
             </div>
-          </details>
+          </details>}
 
           {/* Expiry */}
           <div>

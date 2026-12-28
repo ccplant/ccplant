@@ -81,6 +81,12 @@ func TestEnsureSessionWorkloadWaitsForSuspendedPodDeletionBeforeRecreate(t *test
 	manager.sessions[sessionID] = session
 	session.SetStatus("suspended")
 
+	if err := manager.CheckRunningSessionWorkload(context.Background(), sessionID); err == nil {
+		t.Fatal("running-workload check accepted a suspended session")
+	}
+	if deleteRequested.Load() {
+		t.Fatal("running-workload check deleted the suspended workload")
+	}
 	if _, restoring, err := manager.EnsureSessionWorkload(context.Background(), sessionID); err != nil || !restoring {
 		t.Fatalf("restoring=%v err=%v", restoring, err)
 	}

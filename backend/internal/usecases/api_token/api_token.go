@@ -33,6 +33,9 @@ type AuthService interface {
 // ErrUnknownAPITokenRole indicates that an issuance role is not defined.
 var ErrUnknownAPITokenRole = errors.New("unknown API token role")
 
+// ErrAPITokenRoleMustBeUsedAlone rejects extra grants on a restricted role.
+var ErrAPITokenRoleMustBeUsedAlone = errors.New("session-task-runner must be used alone")
+
 // --- Create ---
 
 // CreateAPITokenInput is the request to create a new token.
@@ -77,6 +80,9 @@ func (uc *CreateAPITokenUseCase) Execute(ctx context.Context, in *CreateAPIToken
 	g, owner, err := collection(ctx, entities.PermissionAPITokenIssue, in.Scope, in.TeamID)
 	if err != nil {
 		return nil, err
+	}
+	if slices.Contains(in.Roles, entities.APITokenRoleSessionTaskRunner) && (len(in.Roles) != 1 || len(in.Permissions) != 0) {
+		return nil, ErrAPITokenRoleMustBeUsedAlone
 	}
 	permissions := in.Permissions
 	if len(in.Roles) > 0 {

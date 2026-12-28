@@ -266,7 +266,7 @@ func (c *APITokenController) mapCreateError(err error) error {
 	if errors.Is(err, auth.ErrAPITokenDenied) {
 		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
-	if errors.Is(err, apitokenuc.ErrUnknownAPITokenRole) {
+	if errors.Is(err, apitokenuc.ErrUnknownAPITokenRole) || errors.Is(err, apitokenuc.ErrAPITokenRoleMustBeUsedAlone) {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
 	msg := err.Error()

@@ -89,6 +89,12 @@ type SessionWorkloadEnsurer interface {
 	EnsureSessionWorkload(ctx context.Context, id string) (session entities.Session, restoring bool, err error)
 }
 
+// RunningSessionWorkloadChecker validates access to an existing workload
+// without restoring it. Managers that normally restore on access can implement it.
+type RunningSessionWorkloadChecker interface {
+	CheckRunningSessionWorkload(ctx context.Context, id string) error
+}
+
 // SessionSuspender is implemented by managers that can checkpoint, when
 // required by their persistence policy, and suspend a session workload.
 type SessionSuspender interface {

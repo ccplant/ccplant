@@ -204,6 +204,30 @@ describe('ApiTokensSection — create (POST /api-tokens)', () => {
     expect(screen.queryByText('ap_secret_plaintext_123')).not.toBeInTheDocument()
   })
 
+  it('issues a task runner token without previously selected roles or permissions', async () => {
+    const user = userEvent.setup()
+    fakeClient.getApiTokens.mockResolvedValue({ items: [] })
+    fakeClient.createApiToken.mockResolvedValue({
+      token: sampleToken,
+      plaintext_token: 'ap_task_runner',
+    })
+    renderSection()
+    await user.click(await screen.findByText('トークンを作成'))
+    await user.type(screen.getByPlaceholderText('例: CI 用トークン'), 'task')
+    await user.click(screen.getByText('Workspace 閲覧'))
+    await user.click(screen.getByText('個別権限'))
+    await user.click(screen.getByText('セッション読み取り (session:read)'))
+    await user.click(screen.getByText('既存セッションでタスクを実行'))
+    expect(screen.getByRole('checkbox', { name: /Workspace 閲覧/ })).toBeDisabled()
+    expect(screen.queryByText(/個別権限（/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '作成' }))
+    await screen.findByTestId('api-token-plaintext')
+
+    const req = fakeClient.createApiToken.mock.calls[0][0] as CreateApiTokenRequest
+    expect(req.roles).toEqual(['session-task-runner'])
+    expect(req.permissions).toBeUndefined()
+  })
+
   it('POST with team scope includes team_id and omits permissions when none selected', async () => {
     const user = userEvent.setup()
     fakeClient.getApiTokens.mockResolvedValue({ items: [] })

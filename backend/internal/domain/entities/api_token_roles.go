@@ -1,5 +1,7 @@
 package entities
 
+const APITokenRoleSessionTaskRunner = "session-task-runner"
+
 // APITokenRolePermissions defines the permissions granted by each built-in
 // issuance role. Only the expanded permissions are stored on the token.
 func APITokenRolePermissions(role string) []Permission {
@@ -10,6 +12,11 @@ func APITokenRolePermissions(role string) []Permission {
 			PermissionSessionStatus, PermissionSessionStatusStream, PermissionSessionStatusWait,
 			PermissionSessionMessages, PermissionSessionMessageWait, PermissionSessionEvents,
 		}
+	case APITokenRoleSessionTaskRunner:
+		return append(APITokenRolePermissions("session-viewer"),
+			PermissionSessionSendMessage, PermissionSessionACPInitialize, PermissionSessionACPList,
+			PermissionSessionACPLoad, PermissionSessionACPPrompt, PermissionSessionACPCancel, PermissionSessionACPEvents,
+		)
 	case "session-operator":
 		return append(APITokenRolePermissions("session-viewer"),
 			PermissionSessionCreate, PermissionSessionStart, PermissionSessionSendMessage,
