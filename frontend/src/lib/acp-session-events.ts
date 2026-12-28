@@ -5,6 +5,7 @@ export interface ACPSessionEvent {
   subagent?: SessionMessage['subagent'];
   content?: unknown;
   asyncTaskId?: unknown;
+  toolCallId?: unknown;
   workType?: unknown;
   stopReason?: unknown;
   canStop?: unknown;
@@ -116,6 +117,7 @@ export function sessionEventMessage(update: ACPSessionEvent, id: number, time: s
       ...base,
       asyncTask: {
         id: update.asyncTaskId,
+        toolCallId: typeof update.toolCallId === 'string' ? update.toolCallId : undefined,
         workType: update.sessionUpdate === 'background_work_update' && typeof update.workType === 'string'
           ? update.workType : undefined,
         canStop: typeof update.canStop === 'boolean' ? update.canStop : undefined,
@@ -221,6 +223,7 @@ export function sessionEventMessages(messages: SessionMessage[]): SessionMessage
         ...(previous ?? message),
         asyncTask: {
           id: task.id,
+          toolCallId: current?.toolCallId ?? task.toolCallId,
           workType: task.workType,
           stopping: historicalPatch ? current?.stopping : task.stopping,
           canStop: historicalPatch ? current?.canStop : task.canStop ?? (sameLifecycle ? current?.canStop : undefined),

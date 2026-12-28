@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { Square } from 'lucide-react';
 import { actionClass, Alert, ResourceRow, StatusPill } from '@/design-system';
 import { isTerminalAsyncTask } from '../../lib/acp-session-events';
 import type { SessionMessage } from '../../types/agentapi';
@@ -17,9 +18,10 @@ const labels = new Map([
   ['cancelled', 'Cancelled'],
 ]);
 
-export default function ACPAsyncTaskCard({ task, onStop }: {
+export default function ACPAsyncTaskCard({ task, onStop, inline }: {
   task: NonNullable<SessionMessage['asyncTask']>;
   onStop?: () => Promise<void>;
+  inline?: boolean;
 }) {
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState('');
@@ -39,13 +41,32 @@ export default function ACPAsyncTaskCard({ task, onStop }: {
     }
   }
 
+  const stopButton = active && (task.canStop || pending) && onStop && (
+    <button
+      type="button"
+      className={inline
+        ? 'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-red-600 hover:bg-red-100 disabled:opacity-50 dark:text-red-400 dark:hover:bg-red-950'
+        : actionClass('quiet')}
+      disabled={pending}
+      aria-label={`Stop ${inline ? 'tool' : name}`}
+      title={inline ? (pending ? 'Stopping…' : 'Stop tool') : undefined}
+      onClick={() => void stop()}
+    >
+      {inline ? <Square size={12} aria-hidden="true" /> : pending ? 'Stopping…' : 'Stop task'}
+    </button>
+  );
+
+  if (inline) {
+    return (
+      <>
+        {stopButton}
+        {active && error && <span role="alert" className="text-xs text-red-600 dark:text-red-400">{error}</span>}
+      </>
+    );
+  }
+
   return (
-    <ResourceRow actions={active && (task.canStop || pending) && onStop && (
-      <button type="button" className={actionClass('quiet')} disabled={pending}
-        aria-label={`Stop ${name}`} onClick={() => void stop()}>
-        {pending ? 'Stopping…' : 'Stop task'}
-      </button>
-    )}>
+    <ResourceRow actions={stopButton}>
       <strong>{name}</strong>{' '}
       <StatusPill tone={task.state === 'failed' ? 'danger' : task.state === 'completed' ? 'success' : 'neutral'}>
         {task.state ? labels.get(task.state) ?? task.state : 'Background task'}
