@@ -122,7 +122,7 @@ ACP v2 runtime のブラウザーは `/messages?view=browser` と `/sse?view=bro
 
 `frontend.session.acp-v2-terminal-live` は `E2E_PARAM_POOL` で指定した Preview pool に一時セッションとプロファイルを作ります。模擬 ACP v2 adapter を同梱の `ccplant acp-server --negotiate-protocol` で起動し、実際のセッションの HTTP ルートとチャット画面を通じて表示、出力の置換と追記、破棄、カーソル再接続、履歴復元を検証します。モデル API は使用しません。作成したセッションとプロファイルは終了時に削除します。
 
-`api.session.acp-plan-operations` は専用 Pool で Codex、Claude、Pi の実セッションを起動し、Codex の Plan モードから識別子付き Markdown、Claude から識別子付きチェックリスト、Pi から通常応答が得られることを履歴 API で検証します。Claude は `E2E_PARAM_CLAUDE_SESSION_PROFILE_ID` を指定すると、その認証済み Profile を使用します。未指定時は一時的な個人 Profile を作成し、セッション内のループバックで認証付き Messages API の応答を再現します。チェックリストの操作と plan イベントの生成は実際の Claude ACP アダプターで行い、一時 Profile はセッション終了後に削除します。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要です。シナリオが作成したセッションは終了時に削除します。
+`api.session.acp-plan-operations` は専用 Pool で Codex、Claude、Pi の実セッションを起動し、Codex の Plan モードから識別子付き Markdown、Claude から識別子付きチェックリスト、Pi から通常応答が得られることを履歴 API で検証します。Claude は `E2E_PARAM_CLAUDE_SESSION_PROFILE_ID` を指定すると、対話用の `plan` を有効にした認証済み Profile を使用します。未指定時は一時的な個人 Profile を作成し、セッション内のループバックで認証付き Messages API の応答を再現します。チェックリストの操作と plan イベントの生成は実際の Claude ACP アダプターで行い、一時 Profile はセッション終了後に削除します。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要です。シナリオが作成したセッションは終了時に削除します。
 
 `api.session.github-broker-repository-routing` は preview の実 Session Pod で、`gh pr list --repo` と `gh api` の引数による追加リポジトリの選択、wrapper と Git credential helper の HTTP 403 診断、origin の拒否後に既定の broker リクエストを送る挙動を検証します。管理者認証と `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。GitHub には接続せず、一時テスト接続、プロファイル、セッションは終了時に削除します。
 

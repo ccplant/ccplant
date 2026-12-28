@@ -28,6 +28,20 @@ func TestACPCompactionIsNotUserMessage(t *testing.T) {
 
 	c := client(t)
 	marker := "acp-compaction-" + apitest.UniqueName()
+	var profile struct {
+		ID string `json:"id"`
+	}
+	request(t, c, http.MethodPost, "/session-profiles", map[string]any{
+		"name": marker, "scope": "user", "is_default": false,
+		"config": map[string]any{
+			"acp_capabilities": map[string][]string{"interactive": {"session.compaction"}},
+		},
+	}, &profile, http.StatusCreated)
+	if profile.ID == "" {
+		t.Fatal("missing compaction profile ID")
+	}
+	cleanupAuthorizationResource(t, c, "/session-profiles/"+url.PathEscape(profile.ID))
+
 	initialPrompt := "Reply with exactly this token and nothing else: " + marker
 	params := map[string]any{
 		"pool": pool, "agent_type": envOrDefault("E2E_PARAM_AGENT_TYPE", "codex-acp"),
@@ -40,22 +54,20 @@ func TestACPCompactionIsNotUserMessage(t *testing.T) {
 		SessionID string `json:"session_id"`
 	}
 	request(t, c, http.MethodPost, "/start", map[string]any{
-		"scope": "user", "tags": map[string]string{"e2e_run": marker}, "params": params,
+		"scope": "user", "session_profile_id": profile.ID, "tags": map[string]string{"e2e_run": marker}, "params": params,
 	}, &created, http.StatusOK, http.StatusCreated, http.StatusAccepted)
 	if created.SessionID == "" {
 		t.Fatal("start response did not contain session_id")
 	}
 	sessionPath := "/sessions/" + url.PathEscape(created.SessionID)
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
-		defer cancel()
-		if err := c.Do(ctx, http.MethodDelete, sessionPath, nil, nil,
-			http.StatusOK, http.StatusAccepted, http.StatusNoContent, http.StatusNotFound, http.StatusGone); err != nil {
-			t.Errorf("delete ACP compaction session: %v", err)
-		}
+		deleteAndWaitForNoRunnerOwner(t, c, sessionPath, created.SessionID, 2*time.Minute)
 	})
 
 	waitForConversationMarker(t, c, created.SessionID, marker, 4*time.Minute)
+	waitForACPBridgeStatus(t, c, created.SessionID, "stable", time.Minute)
+	assertACPClientOffer(t, c, created.SessionID,
+		`{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false,"session":{"compaction":{}}}`)
 	if _, err := c.SendACPTextPrompt(t.Context(), created.SessionID, 2, "/compact"); err != nil {
 		t.Fatal(err)
 	}
