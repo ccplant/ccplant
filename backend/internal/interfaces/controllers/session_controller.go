@@ -3271,6 +3271,13 @@ func (c *SessionController) deleteRemoteSession(ctx echo.Context, route *reposit
 			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to persist session deletion state")
 		}
 		c.recordSessionStatusUsage(ctx.Request().Context(), repositories.SessionStatusEvent{SessionID: route.SessionID, Status: route.Status, Timestamp: route.StatusUpdatedAt})
+		// The manager may have posted its final frame before Save made the
+		// request ID visible to AppendFrames. Check once without waiting.
+		if c.reconcileQueuedDeletion(ctx.Request().Context(), route) {
+			return ctx.JSON(http.StatusOK, map[string]interface{}{
+				"message": "Session terminated successfully", "session_id": sessionID, "status": "terminated",
+			})
+		}
 		return ctx.JSON(http.StatusAccepted, map[string]interface{}{
 			"message": "Session deletion queued", "session_id": sessionID, "status": "terminating",
 		})

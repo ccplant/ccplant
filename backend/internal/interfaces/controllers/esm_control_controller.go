@@ -16,6 +16,7 @@ import (
 )
 
 type ESMControlController struct {
+	sessions    *SessionController
 	store       core.Store
 	provisioner *ProvisionerController
 	managers    sessionrunner.Store
@@ -88,6 +89,10 @@ func (c *ESMControlController) issue(ctx echo.Context, method string) (esmGrant,
 func (g esmGrant) valid(c *ESMControlController, ctx echo.Context, method string) bool {
 	current, ok := c.issue(ctx, method)
 	return ok && current == g
+}
+
+func (c *ESMControlController) SetSessionController(sessions *SessionController) {
+	c.sessions = sessions
 }
 
 func (c *ESMControlController) SetRoutes(routes repositories.SessionRouteRepository) {
@@ -245,6 +250,7 @@ func (c *ESMControlController) AppendFrames(ctx echo.Context) error {
 	lookup, ok := c.store.(interface {
 		CommandAt(context.Context, string, string) (core.Command, error)
 	})
+	var deletion *core.Command
 	checked := map[string]bool{}
 	for _, frame := range request.Frames {
 		stream := frame.CommandStreamID
@@ -258,6 +264,9 @@ func (c *ESMControlController) AppendFrames(ctx echo.Context) error {
 		if e != nil || cmd.ID != requestID || !managementCommand(cmd, managerID) {
 			return ctx.NoContent(http.StatusForbidden)
 		}
+		if cmd.RemoteSessionID != "" {
+			deletion = &cmd
+		}
 		checked[stream] = true
 	}
 	if !grant.valid(c, ctx, http.MethodPost) {
@@ -268,6 +277,18 @@ func (c *ESMControlController) AppendFrames(ctx echo.Context) error {
 	}, telemetry.Int64("esm.response.frame_count", int64(len(request.Frames))), telemetry.Int64("esm.response.body.size", responseFrameBytes(request.Frames)))
 	if err != nil {
 		return ctx.JSON(http.StatusServiceUnavailable, map[string]string{"error": "manager control unavailable"})
+	}
+	// The manager may finish after the original DELETE returned 202.
+	// Use the authenticated command and durable result, never a client-supplied session ID.
+	if deletion != nil && c.sessions != nil && c.routes != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx.Request().Context()), 20*time.Second)
+		defer cancel()
+		route, err := freshSessionRoute(cleanup, c.routes, deletion.SessionID)
+		if err == nil && route != nil && route.Transport == repositories.SessionRouteTransportDirectRuntime &&
+			route.SessionID == deletion.SessionID && route.ManagerID == managerID &&
+			route.RemoteSessionID == deletion.RemoteSessionID && route.DeletionRequestID == requestID {
+			c.sessions.reconcileQueuedDeletion(cleanup, route)
+		}
 	}
 	for _, frame := range request.Frames {
 		if frame.CommandStreamID != "" {

@@ -382,6 +382,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 	}
 	if esmControlController != nil {
 		esmControlController.SetRoutes(server.sessionRouteRepo)
+		esmControlController.SetSessionController(sessionController)
 	}
 	// Direct Session Pod runtime transport only depends on the shared control
 	// store and durable session routes. Parent proxies using the unified

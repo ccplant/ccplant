@@ -141,3 +141,46 @@ func TestESMWorkloadDeleteAndStatus(t *testing.T) {
 	require.True(t, frames[0].Done)
 	require.Equal(t, http.StatusForbidden, frames[0].Status)
 }
+
+type deletionRecorder struct {
+	SessionCreator
+	deleted []string
+}
+
+func (r *deletionRecorder) DeleteSessionPoolAllocation(_ context.Context, id string) error {
+	r.deleted = append(r.deleted, id)
+	return nil
+}
+
+func TestESMCompletedDeletionReleasesOnlyMatchingRoute(t *testing.T) {
+	ctx := t.Context()
+	client := fake.NewSimpleClientset()
+	f := newPersistenceFixture(infra.NewStore(kvstore.NewKubernetesStore(client), "test"))
+	routes := repositories.NewKubernetesSessionRouteRepository(client, "test")
+	token, hash, err := newSessionRunnerToken()
+	require.NoError(t, err)
+	require.NoError(t, f.CreateManager(ctx, &core.Manager{ID: "manager", Enabled: true, ConnectionTokenHash: hash}))
+	f.add(t, routes, &portrepos.SessionRoute{SessionID: "session", RemoteSessionID: "runner", ManagerID: "manager", UserID: "alice", Status: "terminating", DeletionRequestID: "current"})
+	redisClient := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	t.Cleanup(func() { _ = redisClient.Close() })
+	store := queue.NewRedisStore(redisClient)
+	c := NewESMControlController(store, nil, f)
+	c.SetRoutes(routes)
+	creator := &deletionRecorder{}
+	c.SetSessionController(NewSessionController(nil, creator, WithSessionRouteRepository(routes), WithESMControlTunnel(queue.NewTunnel(store))))
+	for _, id := range []string{"stale", "current"} {
+		cmd := esm.Command{ID: id, ManagerID: "manager", SessionID: "session", RemoteSessionID: "runner", Method: http.MethodDelete, Path: "/api/v1/sessions/runner", CreatedAt: time.Now().UTC(), Deadline: time.Now().Add(time.Minute)}
+		stream, err := store.EnqueueCommand(ctx, "manager", cmd)
+		require.NoError(t, err)
+		frames := []esm.ResponseFrame{{ID: "start", RequestID: id, Status: 204}, {ID: "end", RequestID: id, Sequence: 1, CommandStreamID: stream, Done: true}}
+		result := callSessionPoolHandler(t, c.AppendFrames, http.MethodPost, "/", map[string]any{"frames": frames}, map[string]string{"managerId": "manager"}, map[string]string{"Authorization": "Bearer " + token})
+		require.Equal(t, 202, result.Code)
+		if id == "stale" {
+			require.Empty(t, creator.deleted)
+		}
+	}
+	require.Equal(t, []string{"session"}, creator.deleted)
+	route, err := routes.GetFresh(ctx, "session")
+	require.NoError(t, err)
+	require.Nil(t, route)
+}

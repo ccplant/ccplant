@@ -1823,3 +1823,16 @@ func TestReuseRechecksRouteAfterResume(t *testing.T) {
 		})
 	}
 }
+
+func TestDeleteDirectRuntimeAlreadyCompletedWhenRouteSaved(t *testing.T) {
+	creator := &fakeSessionCreator{}
+	routes := &deletionRouteRepo{route: &repositories.SessionRoute{SessionID: "public-id", RemoteSessionID: "runner", ManagerID: "manager-a", Transport: repositories.SessionRouteTransportDirectRuntime, UserID: "user-1", Scope: string(entities.ScopeUser)}}
+	controller := controllers.NewSessionController(&routeSessionManagerProvider{manager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}, creator, controllers.WithSessionRouteRepository(routes), controllers.WithESMControlTunnel(&lifecycleTunnel{done: true, status: http.StatusNoContent}))
+	ctx, rec := routeContext(echo.New(), http.MethodDelete, "/sessions/public-id", "public-id")
+	if err := controller.DeleteSession(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusOK || !routes.deleted || !reflect.DeepEqual(creator.deletedAllocations, []string{"public-id"}) {
+		t.Fatalf("completed delete: HTTP %d, removed=%t, released=%v", rec.Code, routes.deleted, creator.deletedAllocations)
+	}
+}
