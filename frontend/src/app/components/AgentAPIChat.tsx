@@ -2468,6 +2468,7 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
                   <ACPAsyncTaskCard
                     key={JSON.stringify([sessionId, task.workType, task.id])}
                     task={task}
+                    timestamp={formatTimestamp(message.timestamp || message.time || '')}
                     onStop={sessionId && isConnected ? async () => {
                       if (acpServerEnabled && acpServerClientRef.current) {
                         await acpServerClientRef.current.stopAsyncTask(sessionId, task.id, task.workType);

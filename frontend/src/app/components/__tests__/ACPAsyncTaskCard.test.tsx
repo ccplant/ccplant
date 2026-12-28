@@ -7,8 +7,8 @@ it('stops only the selected live task and lets the user retry a rejected stop', 
   const stopHistorical = vi.fn();
   render(
     <>
-      <ACPAsyncTaskCard task={{ id: 'live', name: 'Index files', state: 'queued', canStop: true }} onStop={stopLive} />
-      <ACPAsyncTaskCard task={{ id: 'old', name: 'Check files', state: 'running', canStop: true, replayed: true }} onStop={stopHistorical} />
+      <ACPAsyncTaskCard timestamp="12:00" task={{ id: 'live', name: 'Index files', state: 'queued', canStop: true }} onStop={stopLive} />
+      <ACPAsyncTaskCard timestamp="12:00" task={{ id: 'old', name: 'Check files', state: 'running', canStop: true, replayed: true }} onStop={stopHistorical} />
     </>,
   );
 

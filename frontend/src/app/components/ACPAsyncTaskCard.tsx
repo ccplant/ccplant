@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { actionClass, Alert, ResourceRow } from '@/design-system';
 import { isTerminalAsyncTask } from '../../lib/acp-session-events';
 import type { SessionMessage } from '../../types/agentapi';
+import ActivityHeader from './ActivityHeader';
 
 const labels = new Map([
   ['queued', 'Queued'],
@@ -17,8 +18,9 @@ const labels = new Map([
   ['cancelled', 'Cancelled'],
 ]);
 
-export default function ACPAsyncTaskCard({ task, onStop }: {
+export default function ACPAsyncTaskCard({ task, timestamp, onStop }: {
   task: NonNullable<SessionMessage['asyncTask']>;
+  timestamp: string;
   onStop?: () => Promise<void>;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -44,21 +46,25 @@ export default function ACPAsyncTaskCard({ task, onStop }: {
   const failure = task.state === 'failed' && task.error;
 
   return (
-    <div className="min-w-0 px-3">
-      <button type="button" aria-expanded={expanded} onClick={() => setExpanded(previous => !previous)}
-        className="flex w-full items-start gap-2 py-1.5 text-left text-xs text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200">
-        <span className="shrink-0">Background task</span>
-        <span className="min-w-0 flex-1">
-          <span className={expanded ? 'block [overflow-wrap:anywhere]' : 'block max-w-[48ch] truncate'}>{name}</span>
-        </span>
-        <span className="shrink-0">
-          {task.state ? labels.get(task.state) ?? task.state : null}
-          {task.replayed && ' (history)'}
-        </span>
-        <span className="shrink-0" aria-hidden="true">{expanded ? '−' : '+'}</span>
-      </button>
+    <div className="min-w-0 px-4 py-0.5 sm:px-6">
+      <ActivityHeader
+        title="Background task"
+        briefInfo={name}
+        wrapBrief={expanded}
+        timestamp={timestamp}
+        isExpanded={expanded}
+        onToggle={() => setExpanded(previous => !previous)}
+        hasResult={task.state === 'completed' || task.state === 'failed'}
+        isSuccess={task.state === 'completed'}
+        statusIndicator={
+          <span className="ml-2 shrink-0 text-xs text-gray-500 dark:text-gray-400">
+            {task.state ? labels.get(task.state) ?? task.state : null}
+            {task.replayed && ' (history)'}
+          </span>
+        }
+      />
       {expanded && (task.description || task.summary || failure || canStop || (active && error)) && (
-        <ResourceRow className="[overflow-wrap:anywhere]" actions={canStop && (
+        <ResourceRow className="ml-3 mt-1 mb-2 [overflow-wrap:anywhere]" actions={canStop && (
           <button type="button" className={actionClass('quiet')} disabled={pending}
             aria-label={`Stop ${name}`} onClick={() => void stop()}>
             {pending ? 'Stopping…' : 'Stop task'}
