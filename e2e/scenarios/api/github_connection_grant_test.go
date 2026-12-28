@@ -26,9 +26,10 @@ func TestGitHubConnectionGrant(t *testing.T) {
 	}
 	path := "/admin/github-connections/" + url.PathEscape(conn.ID)
 	cleanupAuthorizationResource(t, owner, path)
-	generic, _ := userFileToken(t, owner, "", "admin", "session:start", "session:read")
+	generic, _ := userFileToken(t, owner, "", "admin", "session:start", "session:read", "session_pool:use")
 	reader, revoke := userFileToken(t, owner, "", "admin", "github_connection:read")
-	use, _ := userFileToken(t, owner, "", "session:start", "session:read", "github_connection:use")
+	noPool, _ := userFileToken(t, owner, "", "session:start", "session:read", "github_connection:use")
+	use, _ := userFileToken(t, owner, "", "session:start", "session:read", "github_connection:use", "session_pool:use")
 	check := func(actor *apitest.Client, method, target string, body any, status int) {
 		t.Helper()
 		if err := actor.Do(t.Context(), method, target, body, nil, status); err != nil {
@@ -41,6 +42,7 @@ func TestGitHubConnectionGrant(t *testing.T) {
 	check(use, http.MethodGet, path, nil, 403)
 	start := map[string]any{"scope": "user", "params": map[string]string{"connection_id": conn.ID, "pool": pool, "agent_type": "claude-acp"}}
 	check(generic, http.MethodPost, "/start?dry_run=true", start, 403)
+	check(noPool, http.MethodPost, "/start?dry_run=true", start, 403)
 	check(use, http.MethodPost, "/start?dry_run=true", start, 200)
 	check(owner, http.MethodDelete, revoke, nil, 204)
 	check(reader, http.MethodGet, path, nil, 401)

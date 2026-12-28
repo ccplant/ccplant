@@ -12,7 +12,7 @@ KubernetesSettingsRepository が SettingsLookupAllowed または SettingsGranted
 
 |入口・操作|従来の条件|主体・対象と現在の検査|対応テスト|
 |---|---|---|---|
-|GET /settings/managers|session:read、本人と GitHub 所属|settings:list、候補ごとに本人または所属を照合。基底・管理者の越境なし|TestGetAvailableManagersReturnsExplicitlySelectableManagers、TestSettingsPermissions|
+|GET /settings/managers|session:read、本人と GitHub 所属|settings:list と session_manager:available、候補ごとに本人または所属を照合。基底・管理者の越境なし|TestGetAvailableManagersReturnsExplicitlySelectableManagers、TestSettingsPermissions|
 |GET /settings/:name|session:read と canAccess|settings:read と所有範囲。Secret と Slack の応答はそれぞれの許可証で制限|TestSettingsGrant、TestSettingsPermissions|
 |PUT /settings/:name|session:create と canModify|settings:write と所有範囲。作成は不在、更新は読み込んだ版が必要。Slack 変更は両許可証|TestSettingsGrantAtStorage、TestUpdateSettings、TestSettingsPermissions|
 |DELETE /settings/:name|session:create と canModify|settings:delete と所有範囲。Secret 残存時は拒否し、Slack 解除時には解除後の版を照合|TestSettingsGrantAtStorage、TestSettingsSecretSurvivesStaleSettingsSave|
