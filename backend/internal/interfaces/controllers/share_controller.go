@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -76,6 +77,12 @@ func (c *ShareController) sessionIdentity(ctx echo.Context, allowSharedRoute boo
 }
 
 func (c *ShareController) settingsGrant(ctx echo.Context, permissions ...entities.Permission) (auth.ShareTarget, auth.ShareLookupGrant, error) {
+	// Reject missing operation permissions before route visibility can reveal
+	// whether a session exists. The target-specific grant is still required.
+	actor, ok := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context())
+	if !ok || !slices.ContainsFunc(permissions, actor.HasPermission) {
+		return auth.ShareTarget{}, auth.ShareLookupGrant{}, echo.NewHTTPError(http.StatusForbidden, "Sharing denied")
+	}
 	owner, scope, team, err := c.sessionIdentity(ctx, false)
 	t := auth.ShareTarget{ID: ctx.Param("sessionId"), Owner: owner, Scope: scope, Team: team}
 	if err != nil {
