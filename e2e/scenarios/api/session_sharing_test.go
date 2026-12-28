@@ -97,8 +97,15 @@ func TestSessionSharing(t *testing.T) {
 	request(t, outsider, http.MethodGet, runtime+"/messages", nil, nil, http.StatusForbidden)
 	request(t, member, http.MethodGet, runtime+"/messages", nil, nil, http.StatusOK)
 	request(t, member, http.MethodPost, runtime+"/rpc", map[string]string{"method": "session/prompt"}, nil, http.StatusForbidden)
-	// Settings lookups hide personal routes from team-scoped recipients.
-	request(t, member, http.MethodDelete, path+"/share", nil, nil, http.StatusNotFound)
+	request(t, member, http.MethodDelete, path+"/share", nil, nil, http.StatusForbidden)
+	var retained struct {
+		Mode   string `json:"mode"`
+		TeamID string `json:"team_id"`
+	}
+	request(t, owner, http.MethodGet, path+"/share", nil, &retained, http.StatusOK)
+	if retained.Mode != "read_only" || retained.TeamID != team {
+		t.Fatal("denied revoke changed the share mode or recipient")
+	}
 	assertMode(member, "read_only")
 
 	setShare("read_write", team)

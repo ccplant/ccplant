@@ -121,3 +121,16 @@ func authenticateShareTest(t *testing.T, c echo.Context, u *entities.User) {
 		t.Fatal(err)
 	}
 }
+
+func TestShareRevokeDeniedBeforeSessionLookup(t *testing.T) {
+	actor := entities.NewServiceAccountUser("recipient", "team-a", []entities.Permission{entities.PermissionShareView, entities.PermissionSharePrompt})
+	ctx := echo.New().NewContext(httptest.NewRequest(http.MethodDelete, "/sessions/private/share", nil), httptest.NewRecorder())
+	ctx.SetParamNames("sessionId")
+	ctx.SetParamValues("private")
+	authenticateShareTest(t, ctx, actor)
+	// No session or share repository should be consulted for this credential.
+	err := NewShareController(nil, nil).DeleteShare(ctx)
+	if e, ok := err.(*echo.HTTPError); !ok || e.Code != http.StatusForbidden {
+		t.Fatalf("revoke without permission returned %v, want 403", err)
+	}
+}
