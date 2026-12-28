@@ -1773,3 +1773,53 @@ func TestConcurrentSuspendOnlyJoinsSameAssignment(t *testing.T) {
 		})
 	}
 }
+
+func TestReuseRechecksRouteAfterResume(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*repositories.SessionRoute)
+	}{
+		{"status advanced", nil},
+		{"generation changed", func(r *repositories.SessionRoute) { r.Generation++ }},
+		{"tags changed", func(r *repositories.SessionRoute) { r.Tags = nil }},
+		{"owner changed", func(r *repositories.SessionRoute) { r.UserID = "other" }},
+		{"another suspend", func(r *repositories.SessionRoute) { r.Status = "suspended" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			routes := &deletionRouteRepo{route: &repositories.SessionRoute{
+				SessionID: "existing", RemoteSessionID: "runner", ManagerID: "manager", Generation: 1,
+				Transport: repositories.SessionRouteTransportDirectRuntime, Status: "suspended",
+				UserID: "user-1", Scope: string(entities.ScopeUser), Tags: map[string]string{"schedule_id": "one"},
+			}}
+			var posted *repositories.SessionRoute
+			tunnel := &lifecycleTunnel{status: 204, onDo: func() {
+				next := *routes.route
+				next.Status = "starting"
+				next.Revision = &repositories.SessionRouteRevision{ResourceVersion: "2"}
+				if tc.change != nil {
+					tc.change(&next)
+				}
+				posted = &next
+				routes.route = posted
+			}}
+			controller := controllers.NewSessionController(&routeSessionManagerProvider{manager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}, nil, controllers.WithSessionRouteRepository(routes), controllers.WithESMControlTunnel(tunnel))
+			req := httptest.NewRequest(http.MethodPost, "/start", strings.NewReader(`{"reuse_match_tags":{"schedule_id":"one"},"reuse_message":"next"}`))
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			rec := httptest.NewRecorder()
+			ctx := echo.New().NewContext(req, rec)
+			ctx.Set("authz_context", &auth.AuthorizationContext{User: entities.NewUser("user-1", entities.UserTypeRegular, "user-1"), PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanCreate: true, CanRead: true}})
+			authenticateSessionFixture(ctx)
+			err := controller.StartSession(ctx)
+			require.NotNil(t, posted)
+			if tc.change != nil {
+				require.Error(t, err)
+				require.False(t, tunnel.enqueued)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, tunnel.enqueued)
+			require.Same(t, posted, routes.route)
+			require.Equal(t, "running", routes.route.Status)
+		})
+	}
+}
