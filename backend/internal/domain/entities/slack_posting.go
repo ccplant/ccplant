@@ -26,17 +26,18 @@ func (p *SlackPostingPolicy) Validate() error {
 	if p == nil {
 		return nil
 	}
-	if (strings.TrimSpace(p.SlackBotID) == "") == (strings.TrimSpace(p.SecretID) == "") {
-		return errors.New("slack_posting requires one credential source")
+	if p.SlackBotID != "" && p.SecretID != "" {
+		return errors.New("slack_posting accepts only one credential source")
+	}
+	if (p.SlackBotID != "" && strings.TrimSpace(p.SlackBotID) == "") ||
+		(p.SecretID != "" && strings.TrimSpace(p.SecretID) == "") {
+		return errors.New("slack_posting credential ID cannot be blank")
 	}
 	if p.AllowWebAPI {
 		if p.SecretID == "" || len(p.AllowedChannelIDs) != 0 {
 			return errors.New("slack_posting allow_web_api requires a settings secret and no channel IDs")
 		}
 		return nil
-	}
-	if len(p.AllowedChannelIDs) == 0 {
-		return errors.New("slack_posting requires channel IDs")
 	}
 	for _, channel := range p.AllowedChannelIDs {
 		if !slackChannelID.MatchString(channel) {
@@ -46,8 +47,15 @@ func (p *SlackPostingPolicy) Validate() error {
 	return nil
 }
 
+func (p *SlackPostingPolicy) EffectiveBotID() string {
+	if p.SlackBotID == "" && p.SecretID == "" {
+		return DefaultSlackPostingBotID
+	}
+	return p.SlackBotID
+}
+
 func (p *SlackPostingPolicy) Allows(channel string) bool {
-	return p != nil && slices.Contains(p.AllowedChannelIDs, channel)
+	return p != nil && !p.AllowWebAPI && (len(p.AllowedChannelIDs) == 0 || slices.Contains(p.AllowedChannelIDs, channel))
 }
 
 func (c SessionProfileConfig) SlackPosting() *SlackPostingPolicy {
