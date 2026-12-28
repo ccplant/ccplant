@@ -36,16 +36,22 @@ type slackBotRelayFrame struct {
 	Params struct {
 		Update struct {
 			Kind    string `json:"sessionUpdate"`
-			Content struct{ Type, Text string }
+			Content json.RawMessage
 		}
 	}
 }
 
 func (f slackBotRelayFrame) agentText() string {
-	if f.Method == "session/update" && f.Params.Update.Kind == "agent_message_chunk" && f.Params.Update.Content.Type == "text" {
-		return f.Params.Update.Content.Text
+	// ACP tool calls use an array for content. Decode only assistant text blocks.
+	update := f.Params.Update
+	if f.Method != "session/update" || update.Kind != "agent_message_chunk" {
+		return ""
 	}
-	return ""
+	var content struct{ Type, Text string }
+	if json.Unmarshal(update.Content, &content) != nil || content.Type != "text" {
+		return ""
+	}
+	return content.Text
 }
 
 // TestSlackBotOfflineDelivery verifies the production Slack event path without
@@ -385,4 +391,21 @@ func cleanupSlackBotDeliverySessions(t *testing.T, c *apitest.Client, searchPath
 		}
 		time.Sleep(2 * time.Second)
 	}
+}
+
+func Example_mixedSlackRelayHistory() {
+	var frames []slackBotRelayFrame
+	err := json.Unmarshal([]byte(`[
+		{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","content":[]}}},
+		{"method":"session/update","params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"prompt"}}}},
+		{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"reply"}}}}
+	]`), &frames)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	for _, frame := range frames {
+		fmt.Print(frame.agentText())
+	}
+	// Output: reply
 }
