@@ -324,7 +324,13 @@ test('AIR task cards preserve independent live and replayed state @acp-air-async
   await expect(page.getByText('After task completion', { exact: true })).toBeVisible()
   await expect(page.getByText('Completed', { exact: true })).toBeVisible()
   await expect(page.getByText('Failed', { exact: true })).toBeVisible()
+  const task = page.getByRole('button', { name: /Background task Background A/ })
+  await expect(task).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.getByText('Processed the batch', { exact: true })).toBeHidden()
+  await task.click()
   await expect(page.getByText('Processed the batch', { exact: true })).toBeVisible()
+  await task.click()
+  await expect(page.getByText('Processed the batch', { exact: true })).toBeHidden()
   await expect(page.getByRole('button', { name: 'Stop Background A' })).toHaveCount(0)
 
   await run.reloadHistory()
@@ -333,6 +339,9 @@ test('AIR task cards preserve independent live and replayed state @acp-air-async
   await expect(page.getByText('exec-fixture', { exact: true })).toHaveCount(1)
   await expect(page.getByText('Completed', { exact: true })).toBeVisible()
   await expect(page.getByText('Failed', { exact: true })).toBeVisible()
+  await expect(task).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.getByText('Processed the batch', { exact: true })).toBeHidden()
+  await task.click()
   await expect(page.getByText('Processed the batch', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Stop Background A' })).toHaveCount(0)
 })
@@ -361,6 +370,11 @@ test('ACP v2 separates foreground and background outcomes across suspend and rep
 
   await expect(page.getByLabel('Foreground work')).toHaveText('Foreground idle', { timeout: 30_000 })
   await expect(page.getByPlaceholder('Write a comment...')).toBeEnabled()
+  const watcher = page.getByRole('button', { name: /Background task Watcher/ })
+  await expect(watcher).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.getByText('Scanning files')).toBeHidden()
+  await expect(page.getByRole('button', { name: 'Stop Watcher' })).toBeHidden()
+  await watcher.click()
   await expect(page.getByText('Scanning files')).toBeVisible()
   await expect(page.getByTitle('Force Stop (ESC)')).toHaveCount(0)
 
@@ -376,8 +390,10 @@ test('ACP v2 separates foreground and background outcomes across suspend and rep
 
   const assertFinal = async () => {
     await expect(page.getByText('Cancelled', { exact: true })).toBeVisible({ timeout: 30_000 })
+    await page.getByRole('button', { name: /Background task Server/ }).click()
     await expect(page.getByText('Exited with code 3')).toBeVisible()
     await expect(page.getByText('Unconfirmed', { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: /Background task Detached child/ }).click()
     await expect(page.getByText('Restored child')).toBeVisible()
     await expect(page.getByRole('button', { name: 'Stop Unconfirmed watcher' })).toHaveCount(0)
     await expect(page.getByLabel('Foreground work')).toHaveText('Foreground idle')
