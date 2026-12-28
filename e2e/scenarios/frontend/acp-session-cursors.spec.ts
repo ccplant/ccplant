@@ -10,20 +10,27 @@ test('ACP forks at the chosen cursor and reopens the separate conversation @acp-
   await page.route('**/api/v1/**', route => route.fulfill({ json: {} }))
   let cursorRejected = false
   let supported = true
+  let restoring = true
   const requests: unknown[] = []
   const isFork = (url: string) => new URL(url).searchParams.get('acpFork') === forkId
-  await page.route(`**/api/v1/${sessionId}/session*`, route => route.fulfill({
-    json: isFork(route.request().url())
-      ? { sessionId: 'child', status: 'ready' }
-      : {
-        sessionId: 'source', status: 'ready', cursorForks: supported,
-        cursors: [
-          { cursorId: 'unavailable', fork: false },
-          ...(cursorRejected ? [] : [cursor]),
-          { cursorId: 'latest', fork: true },
-        ],
-      },
-  }))
+  await page.route(`**/api/v1/${sessionId}/session*`, route => {
+    if (isFork(route.request().url()) && restoring) {
+      restoring = false
+      return route.fulfill({ status: 503, json: { message: 'ACP fork could not be restored' } })
+    }
+    return route.fulfill({
+      json: isFork(route.request().url())
+        ? { sessionId: 'child', status: 'ready' }
+        : {
+          sessionId: 'source', status: 'ready', cursorForks: supported,
+          cursors: [
+            { cursorId: 'unavailable', fork: false },
+            ...(cursorRejected ? [] : [cursor]),
+            { cursorId: 'latest', fork: true },
+          ],
+        },
+    })
+  })
   await page.route(`**/api/v1/${sessionId}/messages*`, route => {
     const child = isFork(route.request().url())
     return route.fulfill({

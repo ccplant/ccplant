@@ -3089,6 +3089,26 @@ export class AgentAPIProxyClient {
     return response.result;
   }
 
+  // A newly forked adapter can take time to release its session. Retry
+  // only the child lookup, never the mutation that created the fork.
+  async waitForACPFork(sessionId: string, signal: AbortSignal): Promise<ACPSessionInfo> {
+    if (!this.acpForkId) throw new Error('Missing fork ID');
+    const deadline = Date.now() + 120_000;
+    let delay = 1000;
+    for (;;) {
+      signal.throwIfAborted();
+      try {
+        return await this.makeRequest<ACPSessionInfo>(this.withACPFork(`/${sessionId}/session`), { signal });
+      } catch (error) {
+        if (!(error instanceof AgentAPIProxyError) || error.status !== 503 || Date.now() + delay >= deadline) {
+          throw error;
+        }
+        await new Promise(resolve => setTimeout(resolve, delay));
+        delay = Math.min(delay * 2, 10_000);
+      }
+    }
+  }
+
   async saveForkAsWorkspace(sessionId: string, forkId: string, name: string): Promise<Workspace> {
     return this.makeRequest(`/sessions/${encodeURIComponent(sessionId)}/forks/${encodeURIComponent(forkId)}/workspace`, {
       method: 'POST', body: JSON.stringify({ name }),

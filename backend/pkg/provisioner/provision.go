@@ -361,6 +361,7 @@ func (s *Server) runProvision(parent context.Context, settings *sessionsettings.
 
 	restoreSource := settings.Session.ResumeFrom
 	restoreRequired := restoreSource != "" || settings.Restart
+	agentCWD := workdirRepoPath
 	restoredConnectionState := false
 	restoreCompleted := true
 	if restoreSource == "" && shouldImplicitlyRestoreSessionState(settings) {
@@ -408,6 +409,9 @@ func (s *Server) runProvision(parent context.Context, settings *sessionsettings.
 			s.setStatus(StatusError, fmt.Sprintf("session state restore failed: snapshot %s was not found", restoreSource))
 			return
 		} else if found {
+			// A snapshot can contain a repo/ directory even without a configured
+			// repository. Start beside the restored .acp-session-id in that case.
+			agentCWD = restoreCWD
 			restoredConnectionState = true
 			log.Printf("[PROVISIONER] Restored persisted ACP state for proxy session %s from %s", settings.Session.ID, restoreSource)
 		}
@@ -553,10 +557,10 @@ func (s *Server) runProvision(parent context.Context, settings *sessionsettings.
 
 	// ── Step 5: cd into cloned repo ───────────────────────────────────────────
 	s.setPhase("provision:chdir")
-	if _, err := os.Stat(workdirRepoPath); err == nil {
-		log.Printf("[PROVISIONER] Changing to repo directory %s", workdirRepoPath)
-		if err := os.Chdir(workdirRepoPath); err != nil {
-			log.Printf("[PROVISIONER] Warning: failed to chdir to %s: %v", workdirRepoPath, err)
+	if _, err := os.Stat(agentCWD); err == nil {
+		log.Printf("[PROVISIONER] Changing to session directory %s", agentCWD)
+		if err := os.Chdir(agentCWD); err != nil {
+			log.Printf("[PROVISIONER] Warning: failed to chdir to %s: %v", agentCWD, err)
 		}
 	}
 	if os.Getenv("AGENTAPI_NATIVE_SESSION_ROOT") != "" {

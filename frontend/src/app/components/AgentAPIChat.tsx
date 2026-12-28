@@ -950,15 +950,21 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
   const [workspaceName, setWorkspaceName] = useState('');
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
   const [workspaceSaved, setWorkspaceSaved] = useState(false);
+  const forkRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => forkRequest.current?.abort(), [sessionId, forkId]);
+
   async function forkConversation(asWorkspace = false) {
     if (!sessionId || !acpInfo?.sessionId || !agentAPIRef.current || !forkCursor || !canForkSelectedCursor || forkPending) return;
+    const request = new AbortController();
+    forkRequest.current = request;
     setForkPending(true);
     setForkError('');
     try {
       setWorkspaceSaved(false);
       const child = await agentAPIRef.current.forkACPSession(sessionId, acpInfo.sessionId, forkCursor);
       const client = createAgentAPIProxyClientFromStorage(undefined, child.forkId);
-      const info = await client.getACPSessionInfo(sessionId);
+      const info = await client.waitForACPFork(sessionId, request.signal);
+      if (request.signal.aborted) return;
       if (info?.sessionId !== child.sessionId) {
         setForkError('分岐した会話に接続できませんでした。');
         return;
@@ -972,9 +978,11 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
         openFork(child.forkId);
       }
     } catch {
+      if (request.signal.aborted) return;
       setForkError(asWorkspace ? 'ワークスペースを作成できませんでした。' : 'このチェックポイントから分岐できませんでした。');
       refreshACPCursors();
     } finally {
+      forkRequest.current = null;
       setForkPending(false);
     }
   }
@@ -3106,6 +3114,7 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
                             onClick={() => creatingWorkspace ? void forkConversation(true) : setCreatingWorkspace(true)}>
                             {forkPending && creatingWorkspace ? '作成中…' : 'ワークスペースを作成'}
                           </button>
+                          {forkPending && <p role="status" className="text-xs">分岐先を準備しています。数分かかる場合があります。</p>}
                           {workspaceSaved && <p role="status">ワークスペースを作成しました。</p>}
                         </section>
                       )}
