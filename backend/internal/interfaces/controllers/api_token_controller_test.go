@@ -335,48 +335,6 @@ func TestAPITokenController_Create_RolesAndPermissions(t *testing.T) {
 	}, token.Permissions())
 }
 
-func TestAPITokenController_Create_SessionTaskRunner(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		extraRole   string
-		permissions []string
-	}{
-		{name: "standalone"},
-		{name: "with another role", extraRole: "session-operator"},
-		{name: "with explicit permission", permissions: []string{"api_token:issue"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			role := entities.APITokenRoleSessionTaskRunner
-			roles := []string{role}
-			if tc.extraRole != "" {
-				roles = append(roles, tc.extraRole)
-			}
-			user := entities.NewUser("u1", entities.UserTypeRegular, "issuer")
-			user.SetPermissions(append(entities.APITokenRolePermissions(role), entities.PermissionSessionStart, entities.PermissionProfileUpdate))
-			ctx, rec := makeAPITokenEchoContext(t, http.MethodPost, "/api-tokens",
-				CreateAPITokenRequest{Name: "task", Roles: roles, Permissions: tc.permissions}, user)
-			ctrl, repo, authSvc := setupAPITokenController()
-			if tc.extraRole != "" || len(tc.permissions) > 0 {
-				assertHTTPError(t, ctrl.Create(ctx), http.StatusBadRequest)
-				assert.Empty(t, repo.byID)
-				return
-			}
-			require.NoError(t, ctrl.Create(ctx))
-			require.Equal(t, http.StatusCreated, rec.Code)
-			require.Len(t, authSvc.loaded, 1)
-			token := authSvc.loaded[0]
-			assert.True(t, token.HasPermission(entities.PermissionSessionSendMessage))
-			assert.True(t, token.HasPermission(entities.PermissionSessionMessages))
-			for _, p := range append(entities.ProfilePermissions(),
-				entities.PermissionSessionStart, entities.PermissionSessionCreate, entities.PermissionSessionResume,
-				entities.PermissionSessionRestart, entities.PermissionSessionACPNew, entities.PermissionAPITokenIssue,
-				entities.PermissionMembershipGrant, entities.PermissionAdmin) {
-				assert.False(t, token.HasPermission(p), "unexpected permission %s", p)
-			}
-		})
-	}
-}
-
 func TestAPITokenController_Create_RoleValidation(t *testing.T) {
 	for _, tc := range []struct {
 		role       string

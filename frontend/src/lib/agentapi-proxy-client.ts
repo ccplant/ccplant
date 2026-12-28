@@ -63,6 +63,8 @@ import {
   ApiTokenListParams,
   ApiTokenListResponse,
   ApiTokenRole,
+  ApiTokenRoleDocument,
+  AdminApiTokenRoleCatalog,
   CreateApiTokenRequest,
   CreateApiTokenResponse
 } from '../types/api_token';
@@ -2949,6 +2951,17 @@ export class AgentAPIProxyClient {
       return { items: result };
     }
     return { items: result.items || [] };
+  }
+
+  async getAdminApiTokenRoleCatalog(): Promise<AdminApiTokenRoleCatalog> {
+    return this.makeRequest<AdminApiTokenRoleCatalog>('/admin/api-token-roles');
+  }
+
+  async saveAdminApiTokenRoleCatalog(doc: ApiTokenRoleDocument): Promise<ApiTokenRoleDocument> {
+    return this.makeRequest<ApiTokenRoleDocument>('/admin/api-token-roles', {
+      method: 'PUT',
+      body: JSON.stringify(doc),
+    });
   }
 
   async getApiTokenRoles(): Promise<ApiTokenRole[]> {

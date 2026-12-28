@@ -615,13 +615,28 @@ export interface ApiTokenListResponse {
   items: ApiToken[];
 }
 
-export const API_TOKEN_SESSION_TASK_RUNNER_ROLE = 'session-task-runner';
-
 export interface ApiTokenRole {
   id: string;
   resource: string;
   resource_label: string;
   label: string;
+  permissions: string[];
+}
+
+export interface CustomApiTokenRole {
+  id: string;
+  label: string;
+  permissions: string[];
+  roles: string[];
+}
+
+export interface ApiTokenRoleDocument {
+  revision: string;
+  roles: CustomApiTokenRole[];
+}
+
+export interface AdminApiTokenRoleCatalog extends ApiTokenRoleDocument {
+  built_in_roles: ApiTokenRole[];
   permissions: string[];
 }
 

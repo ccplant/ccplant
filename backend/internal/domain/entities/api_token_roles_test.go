@@ -41,7 +41,7 @@ func TestAPITokenResourceRoles(t *testing.T) {
 		t.Fatal("schedule triggering must be an editor operation")
 	}
 	if !slices.Contains(byID["session-editor"], PermissionSessionStart) ||
-		slices.Contains(byID[APITokenRoleSessionTaskRunner], PermissionSessionStart) {
-		t.Fatal("session editors can start sessions; task runners cannot")
+		slices.Contains(byID["session-viewer"], PermissionSessionStart) {
+		t.Fatal("session editors can start sessions; viewers cannot")
 	}
 }

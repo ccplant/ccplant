@@ -48,10 +48,12 @@ type DeleteAPITokenUC interface {
 
 // APITokenController handles the unified /api-tokens endpoints.
 type APITokenController struct {
-	createUC CreateAPITokenUC
-	listUC   ListAPITokenUC
-	getUC    GetAPITokenUC
-	deleteUC DeleteAPITokenUC
+	createUC             CreateAPITokenUC
+	listUC               ListAPITokenUC
+	getUC                GetAPITokenUC
+	deleteUC             DeleteAPITokenUC
+	roleCatalog          *apitokenuc.RoleCatalog
+	roleCatalogNamespace string
 }
 
 // NewAPITokenController constructs an APITokenController.
@@ -62,6 +64,12 @@ func NewAPITokenController(createUC CreateAPITokenUC, listUC ListAPITokenUC, get
 		getUC:    getUC,
 		deleteUC: deleteUC,
 	}
+}
+
+func (c *APITokenController) WithRoleCatalog(catalog *apitokenuc.RoleCatalog, namespace string) *APITokenController {
+	c.roleCatalog = catalog
+	c.roleCatalogNamespace = namespace
+	return c
 }
 
 // CreateAPITokenRequest is the JSON body for POST /api-tokens.
@@ -112,9 +120,11 @@ func (c *APITokenController) ListRoles(ctx echo.Context) error {
 	if _, ok := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context()); !ok {
 		return echo.ErrUnauthorized
 	}
-	return ctx.JSON(http.StatusOK, map[string][]entities.APITokenRoleDefinition{
-		"items": entities.APITokenRoleDefinitions(),
-	})
+	roles, err := c.roleCatalog.Definitions(ctx.Request().Context())
+	if err != nil {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to load API token roles").SetInternal(err)
+	}
+	return ctx.JSON(http.StatusOK, map[string][]entities.APITokenRoleDefinition{"items": roles})
 }
 
 // Create handles POST /api-tokens.
@@ -276,7 +286,7 @@ func (c *APITokenController) mapCreateError(err error) error {
 	if errors.Is(err, auth.ErrAPITokenDenied) {
 		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
-	if errors.Is(err, apitokenuc.ErrUnknownAPITokenRole) || errors.Is(err, apitokenuc.ErrAPITokenRoleMustBeUsedAlone) {
+	if errors.Is(err, apitokenuc.ErrUnknownAPITokenRole) {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
 	msg := err.Error()

@@ -7729,16 +7729,62 @@
         }
       }
     },
+    "/admin/api-token-roles": {
+      "get": {
+        "summary": "Read the custom API token role catalog",
+        "description": "Requires system administrator access and system_settings:read.",
+        "operationId": "getAdminAPITokenRoleCatalog",
+        "tags": ["API Tokens"],
+        "security": [{"ApiKeyAuth": []}, {"BearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Current revision, custom definitions, built-in choices and token permissions",
+            "content": {"application/json": {"schema": {
+              "allOf": [
+                {"$ref": "#/components/schemas/APITokenRoleCatalogDocument"},
+                {"type": "object", "required": ["built_in_roles", "permissions"], "properties": {
+                  "built_in_roles": {"type": "array", "items": {"type": "object"}},
+                  "permissions": {"type": "array", "items": {"type": "string"}}
+                }}
+              ]
+            }}}
+          },
+          "403": {"description": "Forbidden"},
+          "503": {"description": "Catalog unavailable"}
+        }
+      },
+      "put": {
+        "summary": "Replace the custom API token role catalog",
+        "description": "Requires system administrator access and system_settings:update. Supply the revision from the GET response and the complete desired catalog. Nested roles are validated before the catalog is saved. Existing tokens retain the permissions stored at issuance.",
+        "operationId": "putAdminAPITokenRoleCatalog",
+        "tags": ["API Tokens"],
+        "security": [{"ApiKeyAuth": []}, {"BearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/APITokenRoleCatalogDocument"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Saved catalog and its new revision",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/APITokenRoleCatalogDocument"}}}
+          },
+          "400": {"description": "Invalid definition, unknown permission, missing referenced role or cycle"},
+          "403": {"description": "Forbidden"},
+          "409": {"description": "The catalog revision is stale"},
+          "503": {"description": "Catalog unavailable"}
+        }
+      }
+    },
     "/api-tokens/roles": {
       "get": {
         "summary": "List API token issuance roles",
-        "description": "Returns current built-in roles and their exact permissions. The issuer must be able to delegate the selected permissions when creating a token.",
+        "description": "Returns built-in and custom roles with their expanded permissions. The issuer must be able to delegate the selected permissions when creating a token.",
         "operationId": "listAPITokenRoles",
         "tags": ["API Tokens"],
         "security": [{"ApiKeyAuth": []}, {"BearerAuth": []}],
         "responses": {
           "200": {
-            "description": "Built-in role catalog",
+            "description": "API token role catalog",
             "content": {
               "application/json": {
                 "schema": {
@@ -13791,6 +13837,27 @@
           "plaintext_token"
         ]
       },
+      "APITokenRoleCatalogDocument": {
+        "type": "object",
+        "required": ["revision", "roles"],
+        "properties": {
+          "revision": {"type": "string", "description": "Opaque catalog revision returned by the server."},
+          "roles": {
+            "type": "array",
+            "maxItems": 128,
+            "items": {
+              "type": "object",
+              "required": ["id", "label"],
+              "properties": {
+                "id": {"type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"},
+                "label": {"type": "string", "minLength": 1, "maxLength": 64},
+                "permissions": {"type": "array", "items": {"type": "string"}},
+                "roles": {"type": "array", "items": {"type": "string"}}
+              }
+            }
+          }
+        }
+      },
       "CreateAPITokenRequest": {
         "type": "object",
         "description": "Request body for creating an API token.",
@@ -13822,7 +13889,7 @@
               "type": "string"
             },
             "example": ["session-viewer", "workspace-editor"],
-            "description": "Role IDs from GET /api-tokens/roles, expanded at issuance. The session-task-runner role must be used alone, with no explicit permissions. Other roles can be combined with explicit permissions. Existing session-operator, storage-manager and workspace-manager IDs remain accepted."
+            "description": "Role IDs from GET /api-tokens/roles. Issuance expands nested roles and unions their permissions with explicit permissions. Existing session-operator, storage-manager and workspace-manager IDs remain accepted."
           },
           "permissions": {
             "type": "array",
@@ -14099,6 +14166,14 @@
                 "sandbox_policy:create",
                 "sandbox_policy:update",
                 "sandbox_policy:assign",
+                "notification:webhook",
+                "one_time_secret:list",
+                "one_time_secret:create",
+                "one_time_secret:reauthorize",
+                "session_runner:admin_logs",
+                "slackbot:transfer",
+                "slackbot:connection",
+                "slackbot:identities",
                 "admin"
               ]
             },

@@ -33,9 +33,6 @@ type AuthService interface {
 // ErrUnknownAPITokenRole indicates that an issuance role is not defined.
 var ErrUnknownAPITokenRole = errors.New("unknown API token role")
 
-// ErrAPITokenRoleMustBeUsedAlone rejects extra grants on a restricted role.
-var ErrAPITokenRoleMustBeUsedAlone = errors.New("session-task-runner must be used alone")
-
 // --- Create ---
 
 // CreateAPITokenInput is the request to create a new token.
@@ -65,11 +62,17 @@ type CreateAPITokenOutput struct {
 type CreateAPITokenUseCase struct {
 	repo        repositories.APITokenRepository
 	authService AuthService
+	roleCatalog *RoleCatalog
 }
 
 // NewCreateAPITokenUseCase constructs a CreateAPITokenUseCase.
 func NewCreateAPITokenUseCase(repo repositories.APITokenRepository, authService AuthService) *CreateAPITokenUseCase {
 	return &CreateAPITokenUseCase{repo: repo, authService: authService}
+}
+
+func (uc *CreateAPITokenUseCase) WithRoleCatalog(catalog *RoleCatalog) *CreateAPITokenUseCase {
+	uc.roleCatalog = catalog
+	return uc
 }
 
 // Execute creates the token.
@@ -81,23 +84,13 @@ func (uc *CreateAPITokenUseCase) Execute(ctx context.Context, in *CreateAPIToken
 	if err != nil {
 		return nil, err
 	}
-	if slices.Contains(in.Roles, entities.APITokenRoleSessionTaskRunner) && (len(in.Roles) != 1 || len(in.Permissions) != 0) {
-		return nil, ErrAPITokenRoleMustBeUsedAlone
-	}
 	permissions := in.Permissions
-	if len(in.Roles) > 0 {
-		permissions = slices.Clone(permissions)
-		for _, role := range in.Roles {
-			grants := entities.APITokenRolePermissions(role)
-			if len(grants) == 0 {
-				return nil, ErrUnknownAPITokenRole
-			}
-			for _, permission := range grants {
-				if !slices.Contains(permissions, permission) {
-					permissions = append(permissions, permission)
-				}
-			}
+	if len(in.Roles) != 0 {
+		grants, err := uc.roleCatalog.expand(ctx, in.Roles)
+		if err != nil {
+			return nil, err
 		}
+		permissions = appendDistinct(slices.Clone(permissions), grants)
 	}
 	if len(permissions) == 0 {
 		return nil, errors.New("permissions cannot be empty")

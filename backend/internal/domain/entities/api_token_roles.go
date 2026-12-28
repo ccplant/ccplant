@@ -1,7 +1,5 @@
 package entities
 
-const APITokenRoleSessionTaskRunner = "session-task-runner"
-
 type APITokenRoleDefinition struct {
 	ID            string       `json:"id"`
 	Resource      string       `json:"resource"`
@@ -381,10 +379,7 @@ var apiTokenResourceRoleCatalog = []apiTokenResourceRoles{
 
 // APITokenRoleDefinitions lists the roles shown when issuing a token.
 func APITokenRoleDefinitions() []APITokenRoleDefinition {
-	roles := []APITokenRoleDefinition{{
-		ID: APITokenRoleSessionTaskRunner, Resource: "session", ResourceLabel: "セッション", Label: "既存セッションでタスクを実行",
-		Permissions: APITokenRolePermissions(APITokenRoleSessionTaskRunner),
-	}}
+	roles := make([]APITokenRoleDefinition, 0, 2*len(apiTokenResourceRoleCatalog))
 	for _, resource := range apiTokenResourceRoleCatalog {
 		roles = append(roles, APITokenRoleDefinition{
 			ID: resource.id + "-viewer", Resource: resource.id, ResourceLabel: resource.label, Label: resource.label + " 閲覧",
@@ -400,11 +395,6 @@ func APITokenRoleDefinitions() []APITokenRoleDefinition {
 // APITokenRolePermissions expands built-in role IDs at issuance.
 func APITokenRolePermissions(role string) []Permission {
 	switch role {
-	case APITokenRoleSessionTaskRunner:
-		return append(sessionViewerPermissions(),
-			PermissionSessionSendMessage, PermissionSessionACPInitialize, PermissionSessionACPList,
-			PermissionSessionACPLoad, PermissionSessionACPPrompt, PermissionSessionACPCancel, PermissionSessionACPEvents,
-		)
 	case "session-operator":
 		return append(sessionViewerPermissions(),
 			PermissionSessionCreate, PermissionSessionStart, PermissionSessionSendMessage,

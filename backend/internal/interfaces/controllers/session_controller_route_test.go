@@ -1566,7 +1566,7 @@ func TestRouteToSuspendedRemoteSessionTransparentlyStartsResume(t *testing.T) {
 	}
 }
 
-func TestSessionTaskRunnerRuntimeAccess(t *testing.T) {
+func TestRuntimeAccessWithoutResumePermission(t *testing.T) {
 	for _, tc := range []struct {
 		name, status string
 		remote       bool
@@ -1606,7 +1606,7 @@ func TestSessionTaskRunnerRuntimeAccess(t *testing.T) {
 			ctx, rec := routeContext(echo.New(), http.MethodPost, "/public-id/message", "public-id")
 			user := entities.NewUser("user-1", entities.UserTypeRegular, "user-1")
 			user.MarkNamedAPIToken()
-			user.SetPermissions(entities.APITokenRolePermissions(entities.APITokenRoleSessionTaskRunner))
+			user.SetPermissions([]entities.Permission{entities.PermissionSessionRead, entities.PermissionSessionSendMessage})
 			auth.GetAuthorizationContext(ctx).User = user
 			authenticateSessionFixture(ctx)
 

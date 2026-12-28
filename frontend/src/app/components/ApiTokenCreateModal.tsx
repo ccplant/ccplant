@@ -3,7 +3,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import {
   API_TOKEN_PERMISSIONS,
-  API_TOKEN_SESSION_TASK_RUNNER_ROLE,
   API_TOKEN_PERMISSION_LABELS,
   ApiTokenPermission,
   ApiTokenRole,
@@ -97,12 +96,10 @@ export default function ApiTokenCreateModal({
     )
   }
 
-  const taskRunnerSelected = selectedRoles.includes(API_TOKEN_SESSION_TASK_RUNNER_ROLE)
-  const taskRunner = roles?.find((role) => role.id === API_TOKEN_SESSION_TASK_RUNNER_ROLE)
   const resourceRoles = new Map<string, ApiTokenRole[]>()
   const search = roleSearch.trim().toLowerCase()
   for (const role of roles ?? []) {
-    if (role.id === API_TOKEN_SESSION_TASK_RUNNER_ROLE || (scope === 'team' && role.resource === 'personal-api-key')) continue
+    if (scope === 'team' && role.resource === 'personal-api-key') continue
     if (!role.resource_label.toLowerCase().includes(search) && !role.resource.includes(search)) continue
     const group = resourceRoles.get(role.resource) ?? []
     group.push(role)
@@ -110,11 +107,6 @@ export default function ApiTokenCreateModal({
   }
 
   function selectRole(id: string, checked: boolean) {
-    if (id === API_TOKEN_SESSION_TASK_RUNNER_ROLE && checked) {
-      setSelectedRoles([id])
-      setSelectedPermissions([])
-      return
-    }
     setSelectedRoles((current) => checked ? [...current, id] : current.filter((role) => role !== id))
   }
   const trimmedName = name.trim()
@@ -236,20 +228,6 @@ export default function ApiTokenCreateModal({
             </p>
             {roleLoadError && <p role="status" className="text-sm text-red-700 dark:text-red-400">ロール一覧を取得できませんでした。個別権限は選択できます。</p>}
             {roles === null && <p role="status" className="text-sm">ロールを読み込み中…</p>}
-            {taskRunner && (
-              <label className="flex items-start gap-2 text-sm text-gray-700 dark:text-gray-300">
-                <input
-                  type="checkbox"
-                  checked={taskRunnerSelected}
-                  onChange={(event) => selectRole(taskRunner.id, event.currentTarget.checked)}
-                  className="mt-1"
-                />
-                <span>
-                  {taskRunner.label}
-                  <span className="block text-xs text-gray-500 dark:text-gray-400">稼働中のセッションへのメッセージ送信と許可済みセッションの状態・履歴の参照。単独で指定します。</span>
-                </span>
-              </label>
-            )}
             {!!roles?.length && (
               <>
                 <input
@@ -274,7 +252,6 @@ export default function ApiTokenCreateModal({
                             <input
                               type="checkbox"
                               checked={selectedRoles.includes(id)}
-                              disabled={taskRunnerSelected}
                               onChange={(event) => selectRole(id, event.currentTarget.checked)}
                             />
                             {label}
@@ -295,7 +272,7 @@ export default function ApiTokenCreateModal({
           </fieldset>
 
           {/* Permissions */}
-          {!taskRunnerSelected && <details>
+          <details>
             <summary className="cursor-pointer text-sm font-medium text-gray-700 dark:text-gray-300">
               個別権限{selectedPermissions.length > 0 ? `（${selectedPermissions.length} 件選択）` : ''}
             </summary>
@@ -315,7 +292,7 @@ export default function ApiTokenCreateModal({
                 </label>
               ))}
             </div>
-          </details>}
+          </details>
 
           {/* Expiry */}
           <div>
