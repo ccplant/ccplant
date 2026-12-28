@@ -303,10 +303,13 @@ test('v2 display terminals stay attached to their tools through live updates and
   await verify()
 })
 
-test('AIR task cards preserve independent live and replayed state @acp-air-async-tasks', async ({ page }, testInfo) => {
+test('AIR tools stop inline while standalone tasks retain their lifecycle @acp-air-async-tasks', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const command = 'echo ' + 'long-command-'.repeat(30)
   const run = await openChat(page, new URL(String(testInfo.project.use.baseURL)).origin, [
     { sessionUpdate: 'async_task_spawned', asyncTaskId: 'a', name: 'Background A', canStop: true },
-    { sessionUpdate: 'async_task_spawned', asyncTaskId: 'exec-fixture' },
+    { sessionUpdate: 'tool_call', toolCallId: 'bash-call', kind: 'execute', title: 'Bash', rawInput: { command } },
+    { sessionUpdate: 'async_task_spawned', asyncTaskId: 'exec-fixture', toolCallId: 'bash-call', name: command, canStop: true },
     { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Before task completion' } },
   ], [
     { sessionUpdate: 'async_task_progress', asyncTaskId: 'a', summary: 'Processed the batch' },
@@ -315,24 +318,37 @@ test('AIR task cards preserve independent live and replayed state @acp-air-async
     { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'After task completion' } },
   ])
 
-  await expect(page.getByText('Before task completion', { exact: true })).toBeVisible()
+  await expect(page.getByText('Before task completion', { exact: true })).toBeVisible({ timeout: 30_000 })
   await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeVisible()
   await expect(page.getByText('Background A', { exact: true })).toHaveCount(1)
-  await expect(page.getByText('exec-fixture', { exact: true })).toHaveCount(1)
+  const stop = page.getByRole('button', { name: 'Stop tool', exact: true })
+  const tool = stop.locator('..').getByRole('button', { name: /echo long-command/ })
+  await expect(tool).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.getByText(command, { exact: true })).toHaveCount(0)
+
+  const cancel = page.waitForRequest(request => request.url().endsWith('/rpc') && request.method() === 'POST')
+  await page.route('**/rpc', route => route.fulfill({ json: { jsonrpc: '2.0', result: {} } }))
+  await stop.click()
+  expect((await cancel).postDataJSON()).toMatchObject({
+    method: '_session/async_task/stop',
+    params: { sessionId: 'acp-session-events-fixture', asyncTaskId: 'exec-fixture' },
+  })
+  await expect(tool).toHaveAttribute('aria-expanded', 'false')
 
   run.releaseEvents()
-  await expect(page.getByText('After task completion', { exact: true })).toBeVisible()
+  await expect(page.getByText('After task completion', { exact: true })).toBeVisible({ timeout: 30_000 })
   await expect(page.getByText('Completed', { exact: true })).toBeVisible()
-  await expect(page.getByText('Failed', { exact: true })).toBeVisible()
+  await expect(stop).toHaveCount(0)
+  await expect(page.getByText(command, { exact: true })).toHaveCount(0)
   await expect(page.getByText('Processed the batch', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Stop Background A' })).toHaveCount(0)
 
   await run.reloadHistory()
-  await expect(page.getByText('After task completion', { exact: true })).toBeVisible()
+  await expect(page.getByText('After task completion', { exact: true })).toBeVisible({ timeout: 30_000 })
   await expect(page.getByText('Background A', { exact: true })).toHaveCount(1)
-  await expect(page.getByText('exec-fixture', { exact: true })).toHaveCount(1)
   await expect(page.getByText('Completed', { exact: true })).toBeVisible()
-  await expect(page.getByText('Failed', { exact: true })).toBeVisible()
+  await expect(stop).toHaveCount(0)
+  await expect(page.getByText(command, { exact: true })).toHaveCount(0)
   await expect(page.getByText('Processed the batch', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Stop Background A' })).toHaveCount(0)
 })
@@ -346,6 +362,7 @@ test('ACP v2 separates foreground and background outcomes across suspend and rep
   })
   const run = await openChat(page, new URL(String(testInfo.project.use.baseURL)).origin, [
     foreground('running'),
+    { sessionUpdate: 'tool_call', toolCallId: 'same', kind: 'execute', title: 'Watcher', rawInput: { command: 'watch files' } },
     work('tool_call', 'same', 'Watcher', 'running', { canStop: true, summary: 'Scanning files' }),
     work('terminal', 'same', 'Server', 'running'),
     foreground('idle', 'end_turn'),
@@ -361,12 +378,12 @@ test('ACP v2 separates foreground and background outcomes across suspend and rep
 
   await expect(page.getByLabel('Foreground work')).toHaveText('Foreground idle', { timeout: 30_000 })
   await expect(page.getByPlaceholder('Write a comment...')).toBeEnabled()
-  await expect(page.getByText('Scanning files')).toBeVisible()
+  await expect(page.getByText('Scanning files')).toHaveCount(0)
   await expect(page.getByTitle('Force Stop (ESC)')).toHaveCount(0)
 
   const cancel = page.waitForRequest(request => request.url().endsWith('/rpc') && request.method() === 'POST')
   await page.route('**/rpc', route => route.fulfill({ json: { jsonrpc: '2.0', result: {} } }))
-  await page.getByRole('button', { name: 'Stop Watcher' }).click()
+  await page.getByRole('button', { name: 'Stop tool', exact: true }).click()
   expect((await cancel).postDataJSON()).toMatchObject({
     method: '_session/async_task/stop',
     params: { sessionId: 'acp-session-events-fixture', workType: 'tool_call', asyncTaskId: 'same' },
@@ -375,7 +392,8 @@ test('ACP v2 separates foreground and background outcomes across suspend and rep
   run.releaseEvents()
 
   const assertFinal = async () => {
-    await expect(page.getByText('Cancelled', { exact: true })).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByRole('button', { name: /watch files/ })).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByRole('button', { name: 'Stop tool', exact: true })).toHaveCount(0)
     await expect(page.getByText('Exited with code 3')).toBeVisible()
     await expect(page.getByText('Unconfirmed', { exact: true })).toBeVisible()
     await expect(page.getByText('Restored child')).toBeVisible()

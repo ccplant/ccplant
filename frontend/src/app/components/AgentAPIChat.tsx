@@ -2433,25 +2433,43 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
             const renderedMessages: ReactElement[] = [];
             const processedIds = new Set<number>();
 
+            type AsyncTask = NonNullable<SessionMessage['asyncTask']>;
+            const toolIds = new Set(timeline.filter(message => message.role === 'agent' && !message.asyncTask)
+              .map(message => message.toolUseId));
+            const tasksByTool = new Map<string, AsyncTask[]>();
+            const linkedTasks = new Set<AsyncTask>();
+            for (const { asyncTask: task } of timeline) {
+              if (!task || (task.workType && task.workType !== 'tool_call')) continue;
+              const toolId = task.toolCallId ?? task.id;
+              if (!toolIds.has(toolId)) continue;
+
+              const tasks = tasksByTool.get(toolId) ?? [];
+              tasks.push(task);
+              tasksByTool.set(toolId, tasks);
+              linkedTasks.add(task);
+            }
+
+            const renderTask = (task: AsyncTask, inline: boolean) => (
+              <ACPAsyncTaskCard
+                key={JSON.stringify([sessionId, task.workType, task.id])}
+                task={task}
+                inline={inline}
+                onStop={sessionId && isConnected ? async () => {
+                  if (acpServerEnabled && acpServerClientRef.current) {
+                    await acpServerClientRef.current.stopAsyncTask(sessionId, task.id, task.workType);
+                  } else if (agentAPIRef.current && acpInfo?.sessionId) {
+                    await agentAPIRef.current.stopACPAsyncTask(sessionId, acpInfo.sessionId, task.id, task.workType);
+                  } else {
+                    throw new Error('ACP connection unavailable');
+                  }
+                } : undefined}
+              />
+            );
+
             timeline.forEach((message) => {
               if (message.subagent || message.displayTerminal || message.displayTerminalRefs) return;
               if (message.asyncTask) {
-                const task = message.asyncTask;
-                renderedMessages.push(
-                  <ACPAsyncTaskCard
-                    key={JSON.stringify([sessionId, task.workType, task.id])}
-                    task={task}
-                    onStop={sessionId && isConnected ? async () => {
-                      if (acpServerEnabled && acpServerClientRef.current) {
-                        await acpServerClientRef.current.stopAsyncTask(sessionId, task.id, task.workType);
-                      } else if (agentAPIRef.current && acpInfo?.sessionId) {
-                        await agentAPIRef.current.stopACPAsyncTask(sessionId, acpInfo.sessionId, task.id, task.workType);
-                      } else {
-                        throw new Error('ACP connection unavailable');
-                      }
-                    } : undefined}
-                  />,
-                );
+                if (!linkedTasks.has(message.asyncTask)) renderedMessages.push(renderTask(message.asyncTask, false));
                 return;
               }
               // すでに処理済みのメッセージはスキップ
@@ -2480,6 +2498,7 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
                     message={message}
                     toolResult={toolResult}
                     displayTerminals={terminalsByTool.get(message.toolUseId)}
+                    toolActions={tasksByTool.get(message.toolUseId)?.map(task => renderTask(task, true))}
                     formatTimestamp={formatTimestamp}
                     fontSettings={fontSettings}
                     isClaudeAgent={agentType === 'claude' || agentType === 'codex' || isACPAgentType(agentType)}

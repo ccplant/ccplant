@@ -2003,7 +2003,7 @@ scenarios:
     capabilities: [chromium]
   - id: frontend.session.acp-air-async-tasks
     category: session
-    description: ライブ更新と履歴再読み込みで複数の AIR タスクの状態と進捗が個別に表示されることを検証する
+    description: モバイル幅のツール実行行から AIR タスクを停止でき、ライブ更新と履歴再読み込みで単独タスクの状態と進捗が表示されることを検証する
     kind: playwright
     tag: "@acp-air-async-tasks"
     timeout: 2m

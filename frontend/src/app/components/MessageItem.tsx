@@ -449,7 +449,7 @@ function ActivityHeader({ title, timestamp, isExpanded, onToggle, hasResult, isS
       type={onToggle ? "button" : undefined}
       onClick={onToggle}
       aria-expanded={onToggle ? isExpanded : undefined}
-      className="w-full flex items-center py-1 hover:opacity-80 transition-opacity group text-left"
+      className="w-full min-w-0 flex items-center py-1 hover:opacity-80 transition-opacity group text-left"
     >
       {/* 細い縦線 */}
       <div className={`w-px h-4 mr-2 flex-shrink-0 ${
@@ -510,6 +510,7 @@ function ActivityHeader({ title, timestamp, isExpanded, onToggle, hasResult, isS
 interface MessageItemProps {
   message: SessionMessage;
   displayTerminals?: ACPDisplayTerminal[];
+  toolActions?: React.ReactNode;
   toolResult?: SessionMessage; // 対応するツール結果（オプショナル）
   formatTimestamp: (timestamp: string) => string;
   fontSettings: {
@@ -523,6 +524,7 @@ function MessageItem({
   message,
   toolResult,
   displayTerminals,
+  toolActions,
   formatTimestamp,
   fontSettings,
   isClaudeAgent,
@@ -653,15 +655,18 @@ function MessageItem({
 
       return (
         <div className="px-4 sm:px-6 py-0.5">
-          <ActivityHeader
-            title={toolUse.name}
-            timestamp={formatTimestamp(message.timestamp || message.time || '')}
-            isExpanded={isExpanded}
-            onToggle={() => setIsExpanded(value => !value)}
-            hasResult={hasResult}
-            isSuccess={isSuccess}
-            briefInfo={briefInfo}
-          />
+          <div className="flex items-center gap-1">
+            <ActivityHeader
+              title={toolUse.name}
+              timestamp={formatTimestamp(message.timestamp || message.time || '')}
+              isExpanded={isExpanded}
+              onToggle={() => setIsExpanded(value => !value)}
+              hasResult={hasResult}
+              isSuccess={isSuccess}
+              briefInfo={briefInfo}
+            />
+            {toolActions}
+          </div>
 
           {/* 展開された詳細 */}
           {isExpanded && (
@@ -951,7 +956,8 @@ function areEqual(prevProps: MessageItemProps, nextProps: MessageItemProps): boo
 
   // Compare other props
   const otherPropsEqual =
-    prevProps.isClaudeAgent === nextProps.isClaudeAgent;
+    prevProps.isClaudeAgent === nextProps.isClaudeAgent &&
+    prevProps.toolActions === nextProps.toolActions;
 
   // formatTimestamp is a function - we assume it's stable
   // (they should be wrapped with useCallback in the parent component)
