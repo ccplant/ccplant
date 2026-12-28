@@ -71,7 +71,17 @@ func (c *SessionController) TemplateizeSession(ctx echo.Context) error {
 	if input.Name == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "name is required")
 	}
-	if session == nil {
+	forkID := ctx.Param("forkId")
+	if forkID != "" {
+		id, err := uuid.Parse(forkID)
+		if err != nil || id.String() != forkID {
+			return echo.NewHTTPError(http.StatusBadRequest, "invalid fork ID")
+		}
+		if c.sessionStateStore == nil {
+			return echo.NewHTTPError(http.StatusNotImplemented, "fork snapshots unavailable")
+		}
+	}
+	if session == nil && forkID == "" {
 		if recovered, recoverErr := c.recoverPendingContextTemplate(ctx.Request().Context(), sessionID, remoteRoute); recoverErr != nil {
 			return echo.NewHTTPError(http.StatusInternalServerError, "template created but finalization is pending").SetInternal(recoverErr)
 		} else if recovered != nil {
@@ -117,6 +127,13 @@ func (c *SessionController) TemplateizeSession(ctx echo.Context) error {
 	rollback := true
 	defer func() {
 		if rollback {
+			if forkID != "" {
+				if deleter, ok := c.sessionStateStore.(services.SessionStateDeleter); ok {
+					if deleteErr := deleter.Delete(context.WithoutCancel(ctx.Request().Context()), templateID); deleteErr != nil {
+						log.Printf("failed to remove fork snapshot %s: %v", templateID, deleteErr)
+					}
+				}
+			}
 			c.rollbackWorkspaceReservation(context.WithoutCancel(ctx.Request().Context()), template)
 		}
 	}()
@@ -143,6 +160,17 @@ func (c *SessionController) TemplateizeSession(ctx echo.Context) error {
 		if err := c.sessionStateStore.Save(ctx.Request().Context(), templateID, snapshot); err != nil {
 			return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to preserve template snapshot").SetInternal(err)
 		}
+	}
+	if forkID != "" {
+		requestCtx := ctx.Request().Context()
+		if err := c.promoteWorkspaceFork(requestCtx, templateID, forkID); err != nil {
+			return echo.NewHTTPError(http.StatusUnprocessableEntity, "fork snapshot unavailable").SetInternal(err)
+		}
+		if err := c.finalizeWorkspaceReservation(requestCtx, template); err != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, "failed to finalize workspace").SetInternal(err)
+		}
+		rollback = false
+		return ctx.JSON(http.StatusCreated, template)
 	}
 	if tunneledSnapshot {
 		if err := c.retireTunneledContextSource(ctx.Request().Context(), remoteRoute); err != nil {
@@ -1053,4 +1081,25 @@ func (c *SessionController) workspaceTombstone(ctx echo.Context, workspaceID str
 		}
 	}
 	return ctx.JSON(http.StatusGone, response)
+}
+
+func (c *SessionController) promoteWorkspaceFork(ctx context.Context, snapshotID, forkID string) error {
+	source, err := c.sessionStateStore.Load(ctx, snapshotID)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	archive, err := os.CreateTemp("", "workspace-fork-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(archive.Name())
+	defer archive.Close()
+	if err := sessionstate.PromoteFork(archive, source, forkID); err != nil {
+		return err
+	}
+	if _, err := archive.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	return c.sessionStateStore.Save(ctx, snapshotID, archive)
 }

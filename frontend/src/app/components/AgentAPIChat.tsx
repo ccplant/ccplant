@@ -591,7 +591,8 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
               // Open the real subscription as the ACP fast-path probe. Incoming
               // events stay buffered until history is installed, so a concurrent
               // history response cannot overwrite live updates.
-              const initializationSubscription = !acpServerEnabled
+              // Fork prompts require the child session ID before the composer becomes usable.
+              const initializationSubscription = !acpServerEnabled && !forkId
                 ? agentAPIRef.current.subscribeToACPSessionEventsForInitialization(
                     sessionId,
                     {
@@ -946,14 +947,32 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
     const search = query.toString();
     router.push(`${window.location.pathname}${search ? `?${search}` : ''}`);
   }
-  async function forkConversation() {
+  const [workspaceName, setWorkspaceName] = useState('');
+  const [creatingWorkspace, setCreatingWorkspace] = useState(false);
+  const [workspaceSaved, setWorkspaceSaved] = useState(false);
+  async function forkConversation(asWorkspace = false) {
     if (!sessionId || !acpInfo?.sessionId || !agentAPIRef.current || !forkCursor || !canForkSelectedCursor || forkPending) return;
     setForkPending(true);
     setForkError('');
     try {
-      openFork(await agentAPIRef.current.forkACPSession(sessionId, acpInfo.sessionId, forkCursor));
+      setWorkspaceSaved(false);
+      const child = await agentAPIRef.current.forkACPSession(sessionId, acpInfo.sessionId, forkCursor);
+      const client = createAgentAPIProxyClientFromStorage(undefined, child.forkId);
+      const info = await client.getACPSessionInfo(sessionId);
+      if (info?.sessionId !== child.sessionId) {
+        setForkError('分岐した会話に接続できませんでした。');
+        return;
+      }
+      if (asWorkspace) {
+        await client.saveForkAsWorkspace(sessionId, child.forkId, workspaceName.trim());
+        setWorkspaceSaved(true);
+        setCreatingWorkspace(false);
+        setWorkspaceName('');
+      } else {
+        openFork(child.forkId);
+      }
     } catch {
-      setForkError('このチェックポイントから分岐できませんでした。');
+      setForkError(asWorkspace ? 'ワークスペースを作成できませんでした。' : 'このチェックポイントから分岐できませんでした。');
       refreshACPCursors();
     } finally {
       setForkPending(false);
@@ -2825,27 +2844,8 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
           </div>
         )}
         
-        {(forkId || forkError || (acpInfo?.cursorForks && forkableCursors.length > 0)) && (
-          <section aria-label="ACP 会話の分岐" className="mb-3 flex flex-wrap items-center gap-2 text-sm">
-            {forkId && <button type="button" className="underline" onClick={() => openFork()}>元の会話に戻る</button>}
-            {acpInfo?.cursorForks && forkableCursors.length > 0 && (
-              <>
-                <label className="flex items-center gap-2">
-                  分岐元
-                  <select value={canForkSelectedCursor ? forkCursor : ''} onChange={event => setSelectedCursor(event.target.value)} disabled={forkPending}>
-                    {!canForkSelectedCursor && <option value="" disabled>チェックポイントを選択</option>}
-                    {forkableCursors.map((cursor, index) => (
-                      <option key={cursor.cursorId} value={cursor.cursorId}>チェックポイント {index + 1}</option>
-                    ))}
-                  </select>
-                </label>
-                <button type="button" className="underline" disabled={forkPending || !canForkSelectedCursor || agentStatus?.status === 'running'} onClick={() => void forkConversation()}>
-                  {forkPending ? '分岐中…' : '会話を分岐'}
-                </button>
-              </>
-            )}
-            {forkError && <p role="alert">{forkError}</p>}
-          </section>
+        {forkId && (
+          <button type="button" className="mb-2 text-sm text-blue-600 underline" onClick={() => openFork()}>元の会話に戻る</button>
         )}
 
         {sessionId && (
@@ -3071,7 +3071,45 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
                     </svg>
                   </button>
                   {showComposerMenu && (
-                    <div className="absolute bottom-full right-0 z-40 mb-2 w-48 overflow-hidden rounded-md border border-gray-200 bg-white py-1 shadow-lg dark:border-gray-700 dark:bg-gray-800">
+                    <div className="absolute bottom-full right-0 z-40 mb-2 w-56 max-w-[65vw] max-h-[60vh] overflow-y-auto rounded-md border border-gray-200 bg-white py-1 shadow-lg dark:border-gray-700 dark:bg-gray-800">
+                      {acpInfo?.cursorForks && forkableCursors.length > 0 && (
+                        <section className="space-y-2 border-b px-3 py-2 text-left text-sm text-gray-700 dark:border-gray-700 dark:text-gray-200">
+                          <label className="block">
+                            分岐元
+                            <select className="mt-1 w-full rounded border bg-white p-1 dark:bg-gray-800"
+                              value={canForkSelectedCursor ? forkCursor : ''} disabled={forkPending}
+                              onChange={event => {
+                                setSelectedCursor(event.target.value);
+                                setForkError('');
+                                setWorkspaceSaved(false);
+                              }}>
+                              {!canForkSelectedCursor && <option value="" disabled>チェックポイントを選択</option>}
+                              {forkableCursors.map((cursor, index) => (
+                                <option key={cursor.cursorId} value={cursor.cursorId}>チェックポイント {index + 1}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <button type="button" className="block text-blue-600 disabled:text-gray-400 dark:text-blue-400"
+                            disabled={forkPending || !canForkSelectedCursor || foregroundRunning}
+                            onClick={() => { setCreatingWorkspace(false); void forkConversation(); }}>
+                            {forkPending && !creatingWorkspace ? '分岐中…' : '会話を分岐'}
+                          </button>
+                          {creatingWorkspace && (
+                            <>
+                              <input className="w-full rounded border bg-transparent p-1" aria-label="ワークスペース名" placeholder="ワークスペース名"
+                                value={workspaceName} disabled={forkPending} onChange={event => setWorkspaceName(event.target.value)} />
+                              <p className="text-xs">選択した会話と現在のファイルを保存します。</p>
+                            </>
+                          )}
+                          <button type="button" className="block text-blue-600 disabled:text-gray-400 dark:text-blue-400"
+                            disabled={forkPending || !canForkSelectedCursor || foregroundRunning || (creatingWorkspace && !workspaceName.trim())}
+                            onClick={() => creatingWorkspace ? void forkConversation(true) : setCreatingWorkspace(true)}>
+                            {forkPending && creatingWorkspace ? '作成中…' : 'ワークスペースを作成'}
+                          </button>
+                          {workspaceSaved && <p role="status">ワークスペースを作成しました。</p>}
+                        </section>
+                      )}
+                      {forkError && <p className="px-3 text-sm text-red-600" role="alert">{forkError}</p>}
                       <button
                         type="button"
                         onClick={() => {
@@ -3120,7 +3158,7 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
                 )}
                 <button
                   onClick={() => void sendComposerMessage()}
-                  disabled={!isConnected || (selectedHerdrTerminal ? isHerdrActionPending || !inputValue.trim() : isLoading || (!inputValue.trim() && attachedImages.length === 0) || foregroundRunning)}
+                  disabled={!isConnected || (!!forkId && !acpInfo?.sessionId) || (selectedHerdrTerminal ? isHerdrActionPending || !inputValue.trim() : isLoading || (!inputValue.trim() && attachedImages.length === 0) || foregroundRunning)}
                   aria-label="Send"
                   className="shrink-0 px-3 sm:px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 disabled:bg-gray-300 dark:disabled:bg-gray-600 disabled:cursor-not-allowed text-sm font-medium"
                 >

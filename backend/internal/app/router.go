@@ -579,6 +579,7 @@ func (r *Router) registerCoreRoutes() error {
 	r.echo.POST("/sessions/:sessionId/suspend", r.handlers.sessionController.SuspendSession)
 	r.echo.POST("/sessions/:sessionId/templateize", r.handlers.sessionController.TemplateizeSession)
 	r.echo.POST("/sessions/:sessionId/workspace", r.handlers.sessionController.SaveSessionAsWorkspace)
+	r.echo.POST("/sessions/:sessionId/forks/:forkId/workspace", r.handlers.sessionController.SaveSessionAsWorkspace)
 	r.echo.POST("/workspaces/imports/claude", r.handlers.sessionController.ImportClaudeWorkspace)
 	r.echo.GET("/workspaces", r.handlers.sessionController.ListWorkspaces)
 	r.echo.GET("/workspaces/:workspaceId", r.handlers.sessionController.GetWorkspace)

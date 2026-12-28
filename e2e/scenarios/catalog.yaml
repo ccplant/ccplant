@@ -2001,7 +2001,7 @@ scenarios:
     capabilities: [chromium]
   - id: frontend.session.acp-session-cursors
     category: session
-    description: ACP カーソルの選択、古いカーソルの拒否、分岐した会話の再読み込み、未対応時の操作非表示を検証する
+    description: 三点メニューでの ACP カーソル選択、ワークスペース作成、分岐先への送信、古いカーソルの拒否、分岐した会話の再読み込み、未対応時の操作非表示を検証する
     kind: playwright
     tag: "@acp-session-cursors"
     timeout: 2m
