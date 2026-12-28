@@ -9,6 +9,7 @@ import (
 	"github.com/labstack/echo/v4"
 	esm "github.com/takutakahashi/agentapi-proxy/internal/core/esmcontrol"
 	runner "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 )
@@ -35,9 +36,17 @@ func (c *SessionController) runnerLifecycle(ctx context.Context, r *repositories
 	if err != nil {
 		return nil, echo.ErrBadGateway
 	}
-	if !c.routeCurrent(ctx, r) {
+	current, lookupErr := freshSessionRoute(ctx, c.sessionRouteRepo, r.SessionID)
+	if ctx.Err() != nil || !sameSessionRoute(current, r, lookupErr) || current.Transport != r.Transport {
 		_ = resp.Body.Close()
 		return nil, echo.ErrConflict
+	}
+	// The Runner only suspends an idle session. Its final stable report may
+	// have advanced the revision while suspend was waiting for the checkpoint.
+	// Commit against that observation, never against a new lifecycle transition.
+	if op == "suspend" && resp.StatusCode == http.StatusNoContent &&
+		r.Status == entities.SessionStatusRunning && current.Status == entities.SessionStatusActive {
+		*r = *current
 	}
 	return resp, nil
 }

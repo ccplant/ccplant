@@ -1836,3 +1836,53 @@ func TestDeleteDirectRuntimeAlreadyCompletedWhenRouteSaved(t *testing.T) {
 		t.Fatalf("completed delete: HTTP %d, removed=%t, released=%v", rec.Code, routes.deleted, creator.deletedAllocations)
 	}
 }
+
+// Both suspend requests have read "running" when the last turn completes.
+// Deliver the runtime's stable report before either Runner acknowledgement.
+func TestSuspendJoinsAfterRuntimeBecomesIdle(t *testing.T) {
+	for _, tc := range []struct {
+		report, final string
+		code          int
+	}{
+		{"stable", "suspended", http.StatusOK},
+		{"resuming", "resuming", http.StatusConflict},
+	} {
+		t.Run(tc.report, func(t *testing.T) {
+			ctx := t.Context()
+			store, err := kvstore.NewLibSQLStore(ctx, "file://"+filepath.Join(t.TempDir(), "suspend.db"), "")
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, store.Close()) })
+			client := kvstore.NewKubernetesAdapter(fake.NewSimpleClientset(), store)
+			routes := infrarepos.NewKubernetesSessionRouteRepository(client, "test")
+			require.NoError(t, routes.Save(ctx, &repositories.SessionRoute{
+				SessionID: "public-id", RemoteSessionID: "runner", ManagerID: "manager", Generation: 1,
+				Transport: repositories.SessionRouteTransportDirectRuntime, Status: "running",
+				UserID: "user-1", Scope: string(entities.ScopeUser),
+			}))
+			tunnel := &lifecycleTunnel{status: http.StatusNoContent}
+			controller := controllers.NewSessionController(&routeSessionManagerProvider{manager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}, nil, controllers.WithSessionRouteRepository(routes), controllers.WithESMControlTunnel(tunnel))
+			suspend := func() int {
+				c, rec := routeContext(echo.New(), http.MethodPost, "/sessions/public-id/suspend", "public-id")
+				if err := controller.SuspendSession(c); err != nil {
+					c.Echo().HTTPErrorHandler(err, c)
+				}
+				return rec.Code
+			}
+			var second int
+			tunnel.onDo = func() {
+				tunnel.onDo = func() {
+					current, err := routes.GetFresh(ctx, "public-id")
+					require.NoError(t, err)
+					require.Equal(t, "running", current.Status)
+					require.NoError(t, controller.RecordRemoteSessionStatus(ctx, current, tc.report))
+				}
+				second = suspend()
+			}
+			first := suspend()
+			got, err := routes.GetFresh(ctx, "public-id")
+			require.NoError(t, err)
+			require.Equal(t, []int{tc.code, tc.code}, []int{first, second})
+			require.Equal(t, tc.final, got.Status)
+		})
+	}
+}

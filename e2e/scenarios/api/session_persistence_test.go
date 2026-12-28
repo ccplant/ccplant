@@ -64,7 +64,15 @@ func TestSessionPersistenceSuspendResume(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	err := c.Do(ctx, http.MethodPost, sessionPath+"/resume", nil, nil, http.StatusOK, http.StatusAccepted)
+	// Resume waits synchronously for the checkpointed runtime. Honor this
+	// operation's context deadline instead of the generic 20s HTTP timeout.
+	resumeClient := *c
+	httpClient := *c.HTTP
+	httpClient.Timeout = 0
+	resumeClient.HTTP = &httpClient
+	started := time.Now()
+	err := resumeClient.Do(ctx, http.MethodPost, sessionPath+"/resume", nil, nil, http.StatusOK, http.StatusAccepted)
+	t.Logf("resume POST elapsed %s (context error: %v)", time.Since(started), ctx.Err())
 	cancel()
 	if err != nil {
 		t.Fatalf("resume session: %v", err)
