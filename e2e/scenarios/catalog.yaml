@@ -1531,7 +1531,7 @@ scenarios:
       pool: fly-dev
       agent_type: codex-acp
       repository_a: ccplant/ccplant
-      repository_b: ccplant/ccplant-deploy
+      repository_b: ccplant/addons
   - id: api.integration.storage-state-machine
     category: integration
     description: readyのStorageだけがattach・write可能でdelete後にattach・write・復活できない
