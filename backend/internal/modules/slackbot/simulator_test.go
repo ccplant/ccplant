@@ -260,3 +260,32 @@ func TestSimulateSlackBotEventAppliesProductionMentionFilter(t *testing.T) {
 	assert.Equal(t, simulationDecisionCreateOrReuse, accepted.Decision)
 	assert.Contains(t, accepted.SideEffects, "create_or_reuse_session")
 }
+
+func TestSlackHomeSimulationChecksSyntheticAssignment(t *testing.T) {
+	ctx := t.Context()
+	b := entities.NewSlackBot("selected", "test", "owner")
+	repo := newMockSlackBotRepository()
+	require.NoError(t, repo.Create(ctx, b))
+	target := &simulationRepo{SlackBotRepository: repo, id: b.ID(), owner: b.UserID(), scope: b.Scope(), home: true, valid: func(bot *entities.SlackBot) bool { return bot.ID() == b.ID() }}
+	settings := entities.NewSettings("owner")
+	settings.SetSlackIdentity(&entities.SlackMemberIdentity{ConnectionID: "managed", Assurance: "dm_verified", WorkspaceID: "T1", MemberID: "U1"})
+	settings.SetSlackHomeChannelEnabled(true)
+	home := simulationHome{localSlackHomeControl{repo: &simulationSettingsRepo{settings: settings}}, target}
+	m := &simulationSessionManager{target: target, home: home}
+	tags := map[string]string{"slackbot_id": "slack-home:owner", "slack_workspace_id": "T1", "slack_member_id": "U1", "slack_channel": "D1", "slack_thread_ts": "1.1", "slack_delivery_transport": "worker-rpc-v1"}
+	req := &entities.RunServerRequest{UserID: "owner", Scope: entities.ScopeUser, Tags: tags}
+	run := func() error { _, err := m.CreateSession(ctx, "session", req, nil); return err }
+	require.NoError(t, run())
+	require.False(t, req.SlackSimulation)
+	for k, v := range map[string]string{"slackbot_id": "slack-home:other", "slack_member_id": "U2", "slack_workspace_id": "T2", "slack_channel": "C1", "slack_thread_ts": ""} {
+		orig := tags[k]
+		tags[k] = v
+		require.Error(t, run(), k)
+		tags[k] = orig
+	}
+	m.execute = true
+	require.ErrorContains(t, run(), "assignment changed")
+	m.execute = false
+	settings.SetSlackHomeChannelEnabled(false)
+	require.Error(t, run())
+}

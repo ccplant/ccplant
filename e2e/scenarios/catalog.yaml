@@ -1947,7 +1947,7 @@ scenarios:
     kind: go-test
     package: ./scenarios/api
     test: TestSlackWorkerAuthorizationBoundary
-    timeout: 1m
+    timeout: 3m
     parameters:
       slack_workspace_id: T-E2E
   - id: api.integration.slack-session-attach

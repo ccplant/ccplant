@@ -3,6 +3,7 @@ package slackbot
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
@@ -299,10 +300,25 @@ func (s *simulationSessionManager) Ensure(_ context.Context, _ RelayAssignment, 
 func (s *simulationSessionManager) CreateSession(ctx context.Context, id string, req *entities.RunServerRequest, webhookPayload []byte) (entities.Session, error) {
 	if s.target != nil {
 		b, err := s.target.Get(ctx, s.target.id)
-		if err != nil || req.Tags["slackbot_id"] != b.ID() || req.UserID != b.UserID() || req.Scope != b.Scope() || req.TeamID != b.TeamID() {
+		if err != nil || req.UserID != b.UserID() || req.Scope != b.Scope() || req.TeamID != b.TeamID() {
 			return nil, fmt.Errorf("simulation assignment changed")
 		}
-		req.SlackSimulation = true
+		// Home has no persisted bot row. Only preview a verified personal DM;
+		// the selected bot's execution grant cannot launch another bot.
+		if req.Tags["slackbot_id"] != b.ID() {
+			if s.execute || !s.target.home || req.Scope != entities.ScopeUser || req.TeamID != "" ||
+				req.Tags["slackbot_id"] != slackHomeBotID(req.UserID) || req.Tags["slackbot_revision"] != "" ||
+				!strings.HasPrefix(req.Tags["slack_channel"], "D") || req.Tags["slack_thread_ts"] == "" ||
+				req.Tags["slack_delivery_transport"] != "worker-rpc-v1" {
+				return nil, fmt.Errorf("simulation assignment changed")
+			}
+			principal, err := s.home.ResolveSlackHome(ctx, req.Tags["slack_workspace_id"], req.Tags["slack_member_id"])
+			if err != nil || principal.Owner != req.UserID {
+				return nil, fmt.Errorf("simulation home identity changed")
+			}
+		} else {
+			req.SlackSimulation = true
+		}
 	}
 	s.sessionID, s.createRequest = id, req
 	if s.execute {

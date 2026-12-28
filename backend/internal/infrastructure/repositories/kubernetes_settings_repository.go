@@ -1067,14 +1067,14 @@ func (r *KubernetesSettingsRepository) fromSecret(ctx context.Context, secret *c
 	}
 	settings.SetEnabledTeamSessionProfileIDs(sj.TeamProfileIDs)
 	settings.SetTeamProfileCredentialSources(sj.TeamProfileCredentials)
-	settings.SetUpdatedAt(sj.UpdatedAt)
 	if sj.DefaultAgentType != "" {
 		settings.SetDefaultAgentType(sj.DefaultAgentType)
 	}
 	if sj.AutoSuspend != nil {
 		settings.SetAutoSuspend(sj.AutoSuspend)
-		settings.SetUpdatedAt(sj.UpdatedAt)
 	}
+	// Hydration must not invalidate an existing Slack posting grant.
+	settings.SetUpdatedAt(sj.UpdatedAt)
 
 	return settings, nil
 }
