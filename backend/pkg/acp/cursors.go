@@ -27,5 +27,12 @@ func (c *Client) ForkSession(ctx context.Context, cursorID string) (string, erro
 	if result.SessionId == "" || result.SessionId == sessionID {
 		return "", fmt.Errorf("adapter returned an invalid fork session ID")
 	}
+	// session/fork opens the child in this adapter. Release its writer lock
+	// before the dedicated fork adapter calls session/load.
+	if caps := c.AgentCaps().SessionCapabilities; caps != nil && caps.Supports("close") {
+		if _, err := c.rpc.Call(ctx, "session/close", map[string]string{"sessionId": result.SessionId}); err != nil {
+			return "", fmt.Errorf("release forked session for loading: %v", err)
+		}
+	}
 	return result.SessionId, nil
 }
