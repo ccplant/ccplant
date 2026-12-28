@@ -62,6 +62,7 @@ type SessionProfileConfig struct {
 	// profile graph and is never persisted as caller-controlled profile data.
 	resolvedSecretReferences []ProfileSecretReference
 	authorizedTeamIDs        []string
+	apiTokenRoles            []string
 	githubRepositories       []string
 	slackPosting             *SlackPostingPolicy
 	skills                   []string
@@ -604,6 +605,14 @@ func (c *SessionProfileConfig) SetPolicyYAML(value string) { c.policyYAML = valu
 func (c *SessionProfileConfig) AuthorizedTeamIDs() []string {
 	return copyStringSlice(c.authorizedTeamIDs)
 }
+func (c *SessionProfileConfig) APITokenRoles() []string {
+	return copyStringSlice(c.apiTokenRoles)
+}
+
+func (c *SessionProfileConfig) SetAPITokenRoles(values []string) {
+	c.apiTokenRoles = copyStringSlice(values)
+}
+
 func (c *SessionProfileConfig) SetAuthorizedTeamIDs(values []string) {
 	c.authorizedTeamIDs = copyStringSlice(values)
 }

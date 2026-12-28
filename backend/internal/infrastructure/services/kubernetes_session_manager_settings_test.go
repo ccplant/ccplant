@@ -55,6 +55,13 @@ func TestBuildSessionSettingsSignsAuthorizedTeamsForParentBroker(t *testing.T) {
 
 	require.Equal(t, []string{"acme/platform"}, got.AuthorizedTeamIDs)
 	require.Equal(t, deriveSessionTeamCapability("parent-provisioner-key", "session-1", []string{"acme/platform"}), got.AuthorizedTeamCapabilityToken)
+
+	req.ProfileAPIRoleCapability = "parent-signed-profile-roles"
+	req.Environment = map[string]string{"AGENTAPI_PROXY_ENDPOINT": "http://profile-env-override"}
+	manager.k8sConfig.ProvisionerProxyURL = "http://parent-api:8080"
+	got = manager.buildSessionSettings(context.Background(), session, req, nil)
+	require.Equal(t, req.ProfileAPIRoleCapability, got.AuthorizedTeamCapabilityToken)
+	require.Equal(t, "http://parent-api:8080", got.Env["AGENTAPI_PROXY_ENDPOINT"])
 }
 
 func TestBuildSessionSettings_ProjectsSelectedProfileSecrets(t *testing.T) {

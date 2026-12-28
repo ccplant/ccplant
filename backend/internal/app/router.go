@@ -289,11 +289,12 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 		if simpleAuth, ok := server.container.AuthService.(*services.SimpleAuthService); ok {
 			tokenAuthService = simpleAuth
 		}
-		createUC := apitokenuc.NewCreateAPITokenUseCase(server.apiTokenRepo, tokenAuthService)
+		roleCatalog := server.apiTokenRoleCatalog
+		createUC := apitokenuc.NewCreateAPITokenUseCase(server.apiTokenRepo, tokenAuthService).WithRoleCatalog(roleCatalog)
 		listUC := apitokenuc.NewListAPITokenUseCase(server.apiTokenRepo)
 		getUC := apitokenuc.NewGetAPITokenUseCase(server.apiTokenRepo)
 		deleteUC := apitokenuc.NewDeleteAPITokenUseCase(server.apiTokenRepo, tokenAuthService)
-		apiTokenController = controllers.NewAPITokenController(createUC, listUC, getUC, deleteUC)
+		apiTokenController = controllers.NewAPITokenController(createUC, listUC, getUC, deleteUC).WithRoleCatalog(roleCatalog, server.namespace)
 		if server.localUserRepo != nil {
 			adminLocalUserController = controllers.NewAdminLocalUserController(server.localUserRepo, server.apiTokenRepo, tokenAuthService)
 		}
@@ -337,7 +338,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 	// Create session profile controller if session profile repository is available
 	var sessionProfileController *controllers.SessionProfileController
 	if server.sessionProfileRepo != nil {
-		sessionProfileController = controllers.NewSessionProfileController(server.sessionProfileRepo, server.settingsRepo).WithPostingBots(slackBotRepo)
+		sessionProfileController = controllers.NewSessionProfileController(server.sessionProfileRepo, server.settingsRepo).WithPostingBots(slackBotRepo).WithRoleCatalog(server.apiTokenRoleCatalog)
 		sessionProfileController.SetSandboxPolicies(server.sandboxPolicyRepo)
 		log.Printf("[ROUTER] Session profile controller initialized")
 	}
@@ -1010,6 +1011,12 @@ func (r *Router) registerConditionalRoutes() error {
 		log.Printf("[ROUTES] Registering API token endpoints...")
 		r.echo.GET("/api-tokens", r.handlers.apiTokenController.List)
 		r.echo.POST("/api-tokens", r.handlers.apiTokenController.Create)
+		r.echo.GET("/api-tokens/roles", r.handlers.apiTokenController.ListRoles)
+		if r.server.kvStore != nil {
+			admin := auth.RequirePermission(entities.PermissionAdmin, r.server.container.AuthService)
+			r.echo.GET("/admin/api-token-roles", r.handlers.apiTokenController.GetRoleCatalog, admin)
+			r.echo.PUT("/admin/api-token-roles", r.handlers.apiTokenController.PutRoleCatalog, admin)
+		}
 		r.echo.GET("/api-tokens/:tokenId", r.handlers.apiTokenController.Get)
 		r.echo.DELETE("/api-tokens/:tokenId", r.handlers.apiTokenController.Delete)
 		log.Printf("[ROUTES] API token endpoints registered")

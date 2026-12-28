@@ -22,6 +22,7 @@ import { SandboxPolicy } from '../../types/sandbox_policy'
 import { LogicalSessionPool } from '../../types/session_pool'
 import { createAgentAPIProxyClientFromStorage } from '../../lib/agentapi-proxy-client'
 import { useTeamScope } from '../../contexts/TeamScopeContext'
+import type { ApiTokenRole } from '../../types/api_token'
 import type { SlackBot } from '../../types/slackbot'
 import type { SettingsSecret } from '../../types/settings'
 import type { APIMCPServerConfig } from '../../types/settings'
@@ -180,6 +181,10 @@ export default function SessionProfileEditor({
   const [systemPromptMode, setSystemPromptMode] = useState<'override' | 'append'>('override')
   const [policyYaml, setPolicyYaml] = useState('')
   const [authorizedTeamIds, setAuthorizedTeamIds] = useState('')
+  const [apiTokenRoles, setApiTokenRoles] = useState<string[]>([])
+  const [availableAPIRoles, setAvailableAPIRoles] = useState<ApiTokenRole[]>([])
+  const [apiRoleLoadError, setApiRoleLoadError] = useState(false)
+  const [apiRoleSearch, setApiRoleSearch] = useState('')
   const [slackCredential, setSlackCredential] = useState('')
   const [slackBots, setSlackBots] = useState<SlackBot[]>([])
   const [slackChannels, setSlackChannels] = useState('')
@@ -370,6 +375,7 @@ export default function SessionProfileEditor({
       setSystemPromptMode(cfg?.system_prompt_mode ?? 'override')
       setPolicyYaml(cfg?.policy_yaml ?? '')
       setAuthorizedTeamIds((cfg?.authorized_team_ids ?? []).join('\n'))
+      setApiTokenRoles(cfg?.api_token_roles ?? [])
       setSlackCredential(cfg?.slack_posting?.secret_id
         ? SLACK_SECRET_PREFIX + cfg.slack_posting.secret_id
         : cfg?.slack_posting ? cfg.slack_posting.slackbot_id || 'default' : '')
@@ -466,6 +472,7 @@ export default function SessionProfileEditor({
       setSystemPromptMode('override')
       setPolicyYaml('')
       setAuthorizedTeamIds('')
+      setApiTokenRoles([])
       setSlackCredential('')
       setSlackChannels('')
       setSlackWebAPI(false)
@@ -735,7 +742,7 @@ export default function SessionProfileEditor({
 
       const extraConfig = { ...editingProfile?.config }
       const parsedPiPackages = piPackages.split('\n').map(value => value.trim()).filter(Boolean)
-      for (const key of ['settings_team_id', 'compatible_api_secret_id', 'compatible_api_secret_ids', 'codex_connection', 'claude_connection', 'pi_connection', 'environment', 'tags', 'pool', 'mcp_servers', 'params', 'sandbox_policy_id', 'session_ttl', 'unsynced_file_paths', 'source_session_profile_id', 'secret_ids', 'authorized_team_ids', 'github_repositories', 'slack_posting', 'skills', 'pi_packages', 'files', 'repositories', 'command_wrapper_template', 'system_prompt', 'system_prompt_mode', 'session_state', 'acp_capabilities', 'policy_yaml'] as const) delete extraConfig[key]
+      for (const key of ['settings_team_id', 'compatible_api_secret_id', 'compatible_api_secret_ids', 'codex_connection', 'claude_connection', 'pi_connection', 'environment', 'tags', 'pool', 'mcp_servers', 'params', 'sandbox_policy_id', 'session_ttl', 'unsynced_file_paths', 'source_session_profile_id', 'secret_ids', 'authorized_team_ids', 'api_token_roles', 'github_repositories', 'slack_posting', 'skills', 'pi_packages', 'files', 'repositories', 'command_wrapper_template', 'system_prompt', 'system_prompt_mode', 'session_state', 'acp_capabilities', 'policy_yaml'] as const) delete extraConfig[key]
       const allowedSlackChannels = slackChannels.split('\n').map(value => value.trim()).filter(Boolean)
       const allowSlackWebAPI = slackWebAPI && slackCredential.startsWith(SLACK_SECRET_PREFIX)
       const parsedGitHubRepositories = githubRepositories.split('\n').map(value => value.trim()).filter(Boolean)
@@ -778,6 +785,7 @@ export default function SessionProfileEditor({
         ...(sourceProfileId.trim() ? { source_session_profile_id: sourceProfileId.trim() } : {}),
         ...(selectedSecretIds.length > 0 ? { secret_ids: selectedSecretIds } : {}),
         ...(parsedAuthorizedTeamIds.length > 0 ? { authorized_team_ids: parsedAuthorizedTeamIds } : {}),
+        ...(JSON.stringify(apiTokenRoles) !== JSON.stringify(editingProfile?.config?.api_token_roles ?? []) ? { api_token_roles: apiTokenRoles } : {}),
         ...(slackCredential ? {
           slack_posting: {
             ...(slackCredential.startsWith(SLACK_SECRET_PREFIX)
@@ -840,6 +848,34 @@ export default function SessionProfileEditor({
   }
 
   const active = profileSections.find(item => item.slug === section) ?? profileSections[0]
+  useEffect(() => {
+    if (active.slug !== 'runtime') return
+    let cancelled = false
+    async function loadRoles() {
+      try {
+        const roles = await createAgentAPIProxyClientFromStorage().getApiTokenRoles()
+        if (!cancelled) {
+          setAvailableAPIRoles(roles)
+          setApiRoleLoadError(false)
+        }
+      } catch {
+        if (!cancelled) setApiRoleLoadError(true)
+      }
+    }
+    void loadRoles()
+    return () => { cancelled = true }
+  }, [active.slug])
+  const apiRoleQuery = apiRoleSearch.trim().toLowerCase()
+  const filteredAPIRoles = availableAPIRoles.filter(role => {
+    if (role.permissions.includes('admin')) return false
+    if (scope === 'team' && role.resource === 'personal-api-key') return false
+    return role.id.includes(apiRoleQuery) || role.label.toLowerCase().includes(apiRoleQuery)
+  })
+  const apiRoleLabels = new Map(availableAPIRoles.map(role => [role.id, role.label]))
+  const displayedAPIRoles = [
+    ...apiTokenRoles.map(id => ({ id, label: apiRoleLabels.get(id) ?? id })),
+    ...filteredAPIRoles.filter(role => !apiTokenRoles.includes(role.id)),
+  ]
   const hrefFor = (slug: string) => {
     const query = new URLSearchParams(searchParams.toString())
     query.set('section', slug)
@@ -1677,6 +1713,28 @@ export default function SessionProfileEditor({
                   
             </div>}
             {active.slug === 'runtime' && <div className="space-y-5">
+              <fieldset className="space-y-2">
+                <legend className="text-sm font-medium text-gray-700 dark:text-gray-300">ロール</legend>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  選択したロールの権限を新しく起動するセッションの API 呼び出しに適用します。policy.yaml による制限も適用されます。
+                </p>
+                {apiRoleLoadError && <Alert tone="warning">ロールの候補を取得できませんでした。</Alert>}
+                <input type="search" aria-label="ロールを検索" placeholder="ロールを検索"
+                  value={apiRoleSearch} onChange={event => setApiRoleSearch(event.currentTarget.value)}
+                  className="w-full rounded-md border border-gray-300 bg-transparent px-3 py-2 text-sm dark:border-gray-600" />
+                <div className="max-h-48 space-y-1 overflow-auto">
+                  {displayedAPIRoles.map(({ id, label }) => (
+                    <label key={id} className="flex items-center gap-2 text-sm">
+                      <input type="checkbox" checked={apiTokenRoles.includes(id)} onChange={(event) => {
+                        const checked = event.currentTarget.checked
+                        setApiTokenRoles(current => checked ? [...current, id] : current.filter(value => value !== id))
+                        setDirty(true)
+                      }} />
+                      <span>{label} <code className="text-xs">{id}</code></span>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
               {scope !== 'team' && <div>
                 <label htmlFor="session-profile-authorized-teams" className="block text-sm font-medium text-gray-700 dark:text-gray-300">
                   認可するチーム

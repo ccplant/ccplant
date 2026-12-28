@@ -286,6 +286,14 @@ export const API_TOKEN_PERMISSIONS = [
   'github_identity:link',
   'google_identity:unlink',
   'github_identity:unlink',
+  'slack_identity:read',
+  'slack_identity:link',
+  'slack_identity:unlink',
+  'sandbox_policy:list',
+  'sandbox_policy:read',
+  'sandbox_policy:create',
+  'sandbox_policy:update',
+  'sandbox_policy:assign',
   'admin',
 ] as const;
 
@@ -560,6 +568,14 @@ export const API_TOKEN_PERMISSION_LABELS: Record<ApiTokenPermission, string> = {
   'github_identity:link': 'GitHub 本人の Identity リンク (github_identity:link)',
   'google_identity:unlink': 'Google 本人の Identity リンク解除 (google_identity:unlink)',
   'github_identity:unlink': 'GitHub 本人の Identity リンク解除 (github_identity:unlink)',
+  'slack_identity:read': 'Slack Identity の参照 (slack_identity:read)',
+  'slack_identity:link': 'Slack Identity のリンク (slack_identity:link)',
+  'slack_identity:unlink': 'Slack Identity のリンク解除 (slack_identity:unlink)',
+  'sandbox_policy:list': 'Sandbox Policy の一覧 (sandbox_policy:list)',
+  'sandbox_policy:read': 'Sandbox Policy の参照 (sandbox_policy:read)',
+  'sandbox_policy:create': 'Sandbox Policy の作成 (sandbox_policy:create)',
+  'sandbox_policy:update': 'Sandbox Policy の更新 (sandbox_policy:update)',
+  'sandbox_policy:assign': 'Sandbox Policy の割り当て (sandbox_policy:assign)',
   'admin': '管理者 (admin)',
 };
 
@@ -599,11 +615,37 @@ export interface ApiTokenListResponse {
   items: ApiToken[];
 }
 
+export interface ApiTokenRole {
+  id: string;
+  resource: string;
+  resource_label: string;
+  label: string;
+  permissions: string[];
+}
+
+export interface CustomApiTokenRole {
+  id: string;
+  label: string;
+  permissions: string[];
+  roles: string[];
+}
+
+export interface ApiTokenRoleDocument {
+  revision: string;
+  roles: CustomApiTokenRole[];
+}
+
+export interface AdminApiTokenRoleCatalog extends ApiTokenRoleDocument {
+  built_in_roles: ApiTokenRole[];
+  permissions: string[];
+}
+
 export interface CreateApiTokenRequest {
   name: string;
   scope: ApiTokenScope;
   team_id?: string;
   permissions?: string[];
+  roles?: string[];
   /** ISO 8601 expiry timestamp, or null/omitted for no expiration. */
   expires_at?: string | null;
 }

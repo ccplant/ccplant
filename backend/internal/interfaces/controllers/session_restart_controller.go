@@ -185,7 +185,7 @@ func (c *SessionController) changeSessionRuntime(ctx echo.Context, pause bool) e
 			profileID = *input.ProfileID
 		}
 		refresh = func(ctx context.Context) (*sessionsettings.SessionSettings, error) {
-			return c.reloadSessionSettings(ctx, cfg, profileID, az, old.Startup.AutonomousLaunch)
+			return c.reloadSessionSettings(ctx, cfg, profileID, az, old.Startup.AutonomousLaunch, nil)
 		}
 		next, err = refresh(ctx.Request().Context())
 		if err != nil {
@@ -502,7 +502,7 @@ func (c *SessionController) checkRestartHoldFor(ctx echo.Context, canAccess func
 	return nil
 }
 
-func (c *SessionController) reloadSessionSettings(ctx context.Context, cfg *core.Configuration, profileID string, az *auth.AuthorizationContext, autonomous bool) (*sessionsettings.SessionSettings, error) {
+func (c *SessionController) reloadSessionSettings(ctx context.Context, cfg *core.Configuration, profileID string, az *auth.AuthorizationContext, autonomous bool, retainedAPIRoleCapability *string) (*sessionsettings.SessionSettings, error) {
 	resolver, ok := c.sessionCreator.(restartSettingsResolver)
 	if !ok {
 		return nil, echo.NewHTTPError(501, "settings reload is unavailable")
@@ -558,6 +558,12 @@ func (c *SessionController) reloadSessionSettings(ctx context.Context, cfg *core
 				start.Params = &entities.SessionParams{}
 			}
 			start.Params.CredentialSource = source
+		}
+	}
+	if retainedAPIRoleCapability != nil {
+		start.ProfileAPITokenRoles = nil
+		if auth.IsSessionRoleCapability(*retainedAPIRoleCapability) {
+			start.ProfileAPIRoleCapability = *retainedAPIRoleCapability
 		}
 	}
 	// Never allow a team member to select another person's private credentials.

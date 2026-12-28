@@ -81,6 +81,7 @@ type LaunchRequest struct {
 	AutonomousLaunch          bool
 	ProfilePolicyYAML         string
 	ProfileAuthorizedTeamIDs  []string
+	ProfileAPIRoleCapability  string
 	ResolvedSessionProfileID  string
 	Storages                  []entities.ResolvedStorageAttachment
 
@@ -213,6 +214,9 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 			_, explicitWIF := req.Tags[sessionrunner.WorkloadIdentityTag]
 			_, profileWIF := cfg.Tags()[sessionrunner.WorkloadIdentityTag]
 			inheritsWorkloadIdentity = profileWIF && !explicitWIF
+			if len(cfg.APITokenRoles()) > 0 && req.ProfileAPIRoleCapability == "" {
+				return LaunchResult{}, fmt.Errorf("session profile API roles require an authenticated parent launch")
+			}
 			applyProfileToLaunchRequest(cfg, &req)
 			if profile.Scope() == entities.ScopeTeam && req.Scope != entities.ScopeTeam {
 				source, sourceErr := ResolvePersonalTeamProfileCredentialSource(ctx, uc.settingsRepo, req.UserID, profile.ID())
@@ -337,6 +341,7 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 		ProfileACPCapabilities:   req.ProfileACPCapabilities,
 		AutonomousLaunch:         req.AutonomousLaunch,
 		ProfileAuthorizedTeamIDs: append([]string(nil), req.ProfileAuthorizedTeamIDs...),
+		ProfileAPIRoleCapability: req.ProfileAPIRoleCapability,
 		ResolvedSessionProfileID: resolvedSessionProfileID,
 		Storages:                 append([]entities.ResolvedStorageAttachment(nil), req.Storages...),
 	}

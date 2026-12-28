@@ -256,6 +256,8 @@ type StartRequest struct {
 	AutonomousLaunch              bool                               `json:"-"`
 	ProfileACPCapabilities        *[]string                          `json:"-"`
 	ProfilePolicyYAML             string                             `json:"-"`
+	ProfileAPITokenRoles          []string                           `json:"-"`
+	ProfileAPIRoleCapability      string                             `json:"-"`
 	ProfileAuthorizedTeamIDs      []string                           `json:"-"`
 	ResolvedSessionProfileID      string                             `json:"-"`
 	ResolvedSessionProfileVersion int                                `json:"-"`
@@ -391,6 +393,7 @@ type RunServerRequest struct {
 	ProfileACPCapabilities   *[]string
 	ProfilePolicyYAML        string
 	ProfileAuthorizedTeamIDs []string
+	ProfileAPIRoleCapability string
 	// ProfileSecretIDs limits settings Secret access to the references stored on
 	// the resolved session profile. Empty fails closed for get-secret requests.
 	ProfileSecretIDs         []string

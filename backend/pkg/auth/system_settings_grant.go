@@ -35,6 +35,16 @@ func AuthorizeSystemSettings(ctx context.Context, op entities.Permission, t Syst
 	return g, true
 }
 
+// AuthorizeAPITokenRoleCatalog limits shared role administration to
+// system administrators acting outside team and session capabilities.
+func AuthorizeAPITokenRoleCatalog(ctx context.Context, op entities.Permission, t SystemSettingsTarget) (SystemSettingsGrant, bool) {
+	actor, ok := AuthenticatedPrincipalFromContext(ctx)
+	if !ok || actor.snapshot.teamOnly || actor.snapshot.tokenService || actor.snapshot.sessionTeamCapability {
+		return SystemSettingsGrant{}, false
+	}
+	return AuthorizeSystemSettings(ctx, op, t)
+}
+
 func (g SystemSettingsGrant) Matches(ctx context.Context, op entities.Permission, t SystemSettingsTarget) bool {
 	actor, ok := AuthenticatedPrincipalFromContext(ctx)
 	p, present := authzscope.FromContext(ctx)

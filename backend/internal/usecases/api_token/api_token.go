@@ -7,7 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-
+	"slices"
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
@@ -30,6 +30,9 @@ type AuthService interface {
 	RevokeAPIToken(secret string)
 }
 
+// ErrUnknownAPITokenRole indicates that an issuance role is not defined.
+var ErrUnknownAPITokenRole = errors.New("unknown API token role")
+
 // --- Create ---
 
 // CreateAPITokenInput is the request to create a new token.
@@ -43,6 +46,8 @@ type CreateAPITokenInput struct {
 	// Permissions is the requested permission set; each must be granted by
 	// the caller (no broader than caller).
 	Permissions []entities.Permission
+	// Roles are expanded before delegation is checked.
+	Roles []string
 	// ExpiresAt is the optional expiration time.
 	ExpiresAt *time.Time
 }
@@ -57,11 +62,17 @@ type CreateAPITokenOutput struct {
 type CreateAPITokenUseCase struct {
 	repo        repositories.APITokenRepository
 	authService AuthService
+	roleCatalog *RoleCatalog
 }
 
 // NewCreateAPITokenUseCase constructs a CreateAPITokenUseCase.
 func NewCreateAPITokenUseCase(repo repositories.APITokenRepository, authService AuthService) *CreateAPITokenUseCase {
 	return &CreateAPITokenUseCase{repo: repo, authService: authService}
+}
+
+func (uc *CreateAPITokenUseCase) WithRoleCatalog(catalog *RoleCatalog) *CreateAPITokenUseCase {
+	uc.roleCatalog = catalog
+	return uc
 }
 
 // Execute creates the token.
@@ -73,7 +84,15 @@ func (uc *CreateAPITokenUseCase) Execute(ctx context.Context, in *CreateAPIToken
 	if err != nil {
 		return nil, err
 	}
-	if len(in.Permissions) == 0 {
+	permissions := in.Permissions
+	if len(in.Roles) != 0 {
+		grants, err := uc.roleCatalog.expand(ctx, in.Roles)
+		if err != nil {
+			return nil, err
+		}
+		permissions = appendDistinct(slices.Clone(permissions), grants)
+	}
+	if len(permissions) == 0 {
 		return nil, errors.New("permissions cannot be empty")
 	}
 	actor, _ := auth.AuthenticatedPrincipalFromContext(ctx)
@@ -96,7 +115,7 @@ func (uc *CreateAPITokenUseCase) Execute(ctx context.Context, in *CreateAPIToken
 		token = entities.NewAPIToken(
 			id, secret, apitoken.DisplayPrefix(secret), in.Name,
 			scope, userID, in.TeamID,
-			in.Permissions, in.ExpiresAt, createdBy,
+			permissions, in.ExpiresAt, createdBy,
 		)
 		if err := CreateGranted(ctx, uc.repo, g, entities.PermissionAPITokenIssue, token); err != nil {
 			if errors.Is(err, entities.ErrAPITokenAlreadyExists) {

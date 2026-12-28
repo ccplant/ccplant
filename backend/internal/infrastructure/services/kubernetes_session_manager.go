@@ -2823,6 +2823,15 @@ func (m *KubernetesSessionManager) reconcileProvisionRequestStatus(ctx context.C
 // canonical Service, settings Secret, snapshot, and (when enabled) PVC remain.
 // It is invoked by authenticated GET traffic to the session chat routes.
 func (m *KubernetesSessionManager) EnsureSessionWorkload(ctx context.Context, id string) (entities.Session, bool, error) {
+	return m.ensureSessionWorkload(ctx, id, true)
+}
+
+func (m *KubernetesSessionManager) CheckRunningSessionWorkload(ctx context.Context, id string) error {
+	_, _, err := m.ensureSessionWorkload(ctx, id, false)
+	return err
+}
+
+func (m *KubernetesSessionManager) ensureSessionWorkload(ctx context.Context, id string, allowResume bool) (entities.Session, bool, error) {
 	session := m.GetSession(id)
 	if session == nil {
 		return nil, false, fmt.Errorf("session %s not found", id)
@@ -2865,6 +2874,12 @@ func (m *KubernetesSessionManager) EnsureSessionWorkload(ctx context.Context, id
 	}
 
 	suspended := svc.Annotations[sessionSuspendedAtAnnotation] != ""
+	if !allowResume {
+		if suspended || !readyEndpoint {
+			return session, false, fmt.Errorf("session workload is not running")
+		}
+		return session, false, nil
+	}
 	if m.isPVCEnabled() {
 		deployment, err := m.client.AppsV1().Deployments(m.namespace).Get(ctx, ks.DeploymentName(), metav1.GetOptions{})
 		switch {
@@ -8256,7 +8271,14 @@ fi`,
 	settings.Startup.CommandWrapperTemplate = req.ProfileCommandWrapper
 	settings.PolicyYAML = req.ProfilePolicyYAML
 	settings.AuthorizedTeamIDs = append([]string(nil), req.ProfileAuthorizedTeamIDs...)
-	settings.AuthorizedTeamCapabilityToken = deriveSessionTeamCapability(m.k8sConfig.ProvisionerToken, session.id, settings.AuthorizedTeamIDs)
+	settings.AuthorizedTeamCapabilityToken = req.ProfileAPIRoleCapability
+	if settings.AuthorizedTeamCapabilityToken == "" {
+		settings.AuthorizedTeamCapabilityToken = deriveSessionTeamCapability(m.k8sConfig.ProvisionerToken, session.id, settings.AuthorizedTeamIDs)
+	} else if m.k8sConfig.ProvisionerProxyURL != "" {
+		// The provisioner uses this value for broker traffic. Its bootstrap URL
+		// can point at an isolated manager that does not serve resource APIs.
+		settings.Env[sessionsettings.ProxyEndpointEnv] = m.k8sConfig.ProvisionerProxyURL
+	}
 
 	// Slack integration: embed SlackParams so the provisioner can launch
 	// acp-posts as a subprocess. This enables stock sessions (which have no

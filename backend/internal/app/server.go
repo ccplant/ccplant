@@ -44,6 +44,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/sessioncount"
 	"github.com/takutakahashi/agentapi-proxy/internal/runtimeconfig"
 	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
+	apitokenuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/api_token"
 	personalapikeyuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/personal_api_key"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	serviceaccountuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/service_account"
@@ -109,6 +110,7 @@ type Server struct {
 	sessionProfileRepo          portrepos.SessionProfileRepository // Session profile repository
 	contextTemplateRepo         portrepos.SessionContextTemplateRepository
 	scheduleManager             schedule.Manager
+	apiTokenRoleCatalog         *apitokenuc.RoleCatalog
 	apiTokenRepo                portrepos.APITokenRepository // Named API token repository
 	localUserRepo               portrepos.LocalUserRepository
 	apiTokenDeps                *apiTokenInitDeps // Wiring for bootstrap/reconcile
@@ -475,6 +477,10 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 		persistenceClient,
 		namespace,
 	)
+	var apiTokenRoleCatalog *apitokenuc.RoleCatalog
+	if applicationKVStore != nil {
+		apiTokenRoleCatalog = apitokenuc.NewRoleCatalog(repositories.NewAPITokenRoleCatalogRepository(applicationKVStore, namespace))
+	}
 	log.Printf("[SERVER] API token repository initialized")
 	localUserRepo := repositories.NewKubernetesLocalUserRepository(persistenceClient, namespace)
 	log.Printf("[SERVER] Local user repository initialized")
@@ -551,6 +557,9 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 		settingsBuilder.SetCredentialsRepository(credentialsRepo)
 		settingsBuilder.SetTeamConfigRepository(teamConfigRepo)
 		settingsBuilder.SetPersonalAPIKeyRepository(personalAPIKeyRepo)
+		if simpleAuth, ok := container.AuthService.(*services.SimpleAuthService); ok {
+			settingsBuilder.SetPersonalAPIKeyLoader(simpleAuth)
+		}
 		settingsBuilder.SetSandboxPolicyRepository(sandboxPolicyRepo)
 		settingsBuilder.SetUserFileRepository(userFileRepo)
 		settingsBuilder.SetSessionProfileRepository(sessionProfileRepo)
@@ -635,6 +644,7 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 		contextTemplateRepo:         contextTemplateRepo,
 		scheduleManager:             scheduleManager,
 		apiTokenRepo:                apiTokenRepo,
+		apiTokenRoleCatalog:         apiTokenRoleCatalog,
 		localUserRepo:               localUserRepo,
 		namespace:                   namespace,
 		personalAPIKeyRepo:          personalAPIKeyRepo,
@@ -1383,6 +1393,9 @@ func (s *Server) CreateSession(ctx context.Context, sessionID string, startReq e
 // PreviewSession resolves placement and provision settings without creating or
 // persisting any session resources. The returned session ID is only a candidate.
 func (s *Server) PreviewSession(ctx context.Context, sessionID string, startReq entities.StartRequest, userID, userRole string, teams []string) (*entities.SessionStartPreview, error) {
+	if err := s.prepareProfileAPIRoles(ctx, sessionID, userID, teams, &startReq); err != nil {
+		return nil, err
+	}
 	subject := placementSubject(startReq, userID)
 	_, poolAllowed := auth.AuthorizeSessionPoolUse(ctx, subject)
 	if s.sessionRunnerStore != nil && !poolAllowed && !s.mayCheckLocalFallback(ctx, startReq, subject) {
@@ -1504,6 +1517,9 @@ func (s *Server) previewWithPlacement(ctx context.Context, sessionID string, sta
 	if settings == nil {
 		return nil, fmt.Errorf("session manager returned no provision settings")
 	}
+	if err := requireProfileRoleSettings(startReq.ProfileAPIRoleCapability, settings); err != nil {
+		return nil, err
+	}
 	settings.WebhookPayload = string(startReq.WebhookPayload)
 	if placement.Pool != "" {
 		s.applyPoolAutoSuspendPolicy(ctx, settings, startReq.Scope, userID, startReq.TeamID)
@@ -1512,6 +1528,9 @@ func (s *Server) previewWithPlacement(ctx context.Context, sessionID string, sta
 }
 
 func (s *Server) createSession(ctx context.Context, sessionID string, startReq entities.StartRequest, userID, userRole string, teams []string) (entities.Session, error) {
+	if err := s.prepareProfileAPIRoles(ctx, sessionID, userID, teams, &startReq); err != nil {
+		return nil, err
+	}
 	if s.sessionRunnerStore == nil {
 		return nil, fmt.Errorf("authorized session routing is unavailable")
 	}
@@ -1647,6 +1666,7 @@ func (s *Server) createLocalSession(ctx context.Context, route sessionrunnercore
 		ProfileACPCapabilities:   startReq.ProfileACPCapabilities,
 		AutonomousLaunch:         startReq.AutonomousLaunch,
 		ProfileAuthorizedTeamIDs: append([]string(nil), startReq.ProfileAuthorizedTeamIDs...),
+		ProfileAPIRoleCapability: startReq.ProfileAPIRoleCapability,
 		Storages:                 startReq.ResolvedStorages,
 	})
 	if err != nil {
@@ -1744,6 +1764,9 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 		})
 	}
 	if err := preflight.Wait(); err != nil {
+		return nil, err
+	}
+	if err := requireProfileRoleSettings(startReq.ProfileAPIRoleCapability, settings); err != nil {
 		return nil, err
 	}
 	if settings == nil {
@@ -2414,6 +2437,7 @@ func (s *Server) runRequestForStart(sessionID string, startReq entities.StartReq
 		ProfileACPCapabilities:   startReq.ProfileACPCapabilities,
 		AutonomousLaunch:         startReq.AutonomousLaunch,
 		ProfileAuthorizedTeamIDs: append([]string(nil), startReq.ProfileAuthorizedTeamIDs...),
+		ProfileAPIRoleCapability: startReq.ProfileAPIRoleCapability,
 		ProfileSecretIDs:         append([]string(nil), startReq.ProfileSecretIDs...),
 		ProfileSecretReferences:  append([]entities.ProfileSecretReference(nil), startReq.ProfileSecretReferences...),
 		SettingsTeamID:           startReq.SettingsTeamID,
@@ -2448,9 +2472,19 @@ func (s *Server) resolveStorageAttachments(ctx context.Context, startReq entitie
 }
 
 func (s *Server) ResolveRestartSettings(ctx context.Context, id string, input entities.StartRequest, userID string, teams []string) (*sessionsettings.SessionSettings, error) {
+	if err := s.prepareProfileAPIRoles(ctx, id, userID, teams, &input); err != nil {
+		return nil, err
+	}
 	builder, ok := s.sessionManager.(portrepos.RemoteProvisionSettingsBuilder)
 	if !ok {
 		return nil, fmt.Errorf("settings reload is not supported")
 	}
-	return builder.BuildRemoteProvisionSettings(ctx, id, s.runRequestForStart(id, input, userID, teams))
+	settings, err := builder.BuildRemoteProvisionSettings(ctx, id, s.runRequestForStart(id, input, userID, teams))
+	if err != nil {
+		return nil, err
+	}
+	if err := requireProfileRoleSettings(input.ProfileAPIRoleCapability, settings); err != nil {
+		return nil, err
+	}
+	return settings, nil
 }

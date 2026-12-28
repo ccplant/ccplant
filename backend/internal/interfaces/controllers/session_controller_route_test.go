@@ -1566,6 +1566,64 @@ func TestRouteToSuspendedRemoteSessionTransparentlyStartsResume(t *testing.T) {
 	}
 }
 
+func TestRuntimeAccessWithoutResumePermission(t *testing.T) {
+	for _, tc := range []struct {
+		name, status string
+		remote       bool
+		want         int
+	}{
+		{"active local", "active", false, http.StatusOK},
+		{"active remote", "active", true, http.StatusOK},
+		{"suspended local", "suspended", false, http.StatusForbidden},
+		{"suspended remote", "suspended", true, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/message" {
+					t.Errorf("unexpected local runtime request %s %s", r.Method, r.URL.Path)
+				}
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer upstream.Close()
+
+			manager := &ensuringSessionManager{fakeSessionManager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}
+			tunnel := &directRuntimeTunnel{}
+			provider := &routeSessionManagerProvider{manager: manager}
+			controller := controllers.NewSessionController(provider, nil)
+			if tc.remote {
+				route := &repositories.SessionRoute{
+					SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a",
+					Transport: repositories.SessionRouteTransportDirectRuntime, Generation: 1,
+					UserID: "user-1", Scope: "user", Status: tc.status,
+				}
+				controller = controllers.NewSessionController(provider, nil,
+					controllers.WithSessionRouteRepository(&deletionRouteRepo{route: route}),
+					controllers.WithESMControlTunnel(tunnel))
+			} else {
+				manager.sessions["public-id"] = &fakeSession{id: "public-id", userID: "user-1", scope: entities.ScopeUser, status: tc.status, addr: strings.TrimPrefix(upstream.URL, "http://")}
+			}
+
+			ctx, rec := routeContext(echo.New(), http.MethodPost, "/public-id/message", "public-id")
+			user := entities.NewUser("user-1", entities.UserTypeRegular, "user-1")
+			user.MarkNamedAPIToken()
+			user.SetPermissions([]entities.Permission{entities.PermissionSessionRead, entities.PermissionSessionSendMessage})
+			auth.GetAuthorizationContext(ctx).User = user
+			authenticateSessionFixture(ctx)
+
+			if err := controller.RouteToSession(ctx); err != nil {
+				ctx.Echo().HTTPErrorHandler(err, ctx)
+			}
+			require.Equal(t, tc.want, rec.Code, rec.Body.String())
+			require.Empty(t, manager.ensuredIDs)
+			if tc.remote && tc.status == "active" {
+				require.Equal(t, "/message", tunnel.path)
+			} else {
+				require.Empty(t, tunnel.path)
+			}
+		})
+	}
+}
+
 func TestRouteToSuspendedRemoteSessionStatusDoesNotResume(t *testing.T) {
 	tunnel := &lifecycleTunnel{}
 	controller := controllers.NewSessionController(

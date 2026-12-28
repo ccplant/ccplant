@@ -288,13 +288,16 @@ func (c *Client) CreateSession(ctx context.Context, id string, request *entities
 }
 
 func (c *Client) createSession(ctx context.Context, id string, request *entities.RunServerRequest, webhookPayload []byte) (entities.Session, error) {
-	if c.provisionSettingsBuilder != nil && request.ProvisionSettings == nil {
-		settings, err := c.provisionSettingsBuilder.BuildRemoteProvisionSettings(ctx, id, request)
+	if request.ProvisionSettings == nil && (c.provisionSettingsBuilder != nil || request.ProfileAPIRoleCapability != "") {
+		settings, err := c.BuildRemoteProvisionSettings(ctx, id, request)
 		if err != nil {
 			return nil, fmt.Errorf("build API-side provision settings: %w", err)
 		}
 		request = cloneRunServerRequest(request)
 		request.ProvisionSettings = settings
+	}
+	if request.ProfileAPIRoleCapability != "" && (request.ProvisionSettings == nil || request.ProvisionSettings.AuthorizedTeamCapabilityToken != request.ProfileAPIRoleCapability) {
+		return nil, fmt.Errorf("session manager does not support profile API roles")
 	}
 	var response SessionDTO
 	input := createSessionRequest{Request: request, WebhookPayload: webhookPayload}

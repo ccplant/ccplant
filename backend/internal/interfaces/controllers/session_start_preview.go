@@ -12,7 +12,7 @@ import (
 var previewSecretKeys = map[string]struct{}{
 	"api_key": {}, "token": {}, "access_token": {}, "refresh_token": {}, "password": {},
 	"secret": {}, "credential": {}, "credentials": {}, "content": {}, "github_token": {},
-	"webhook_payload": {}, "hmac_secret": {},
+	"webhook_payload": {}, "hmac_secret": {}, "authorized_team_capability_token": {},
 }
 
 // redactSessionStartPreview converts a typed value to its public preview form.

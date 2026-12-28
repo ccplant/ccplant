@@ -25,6 +25,7 @@ import { ToastProvider } from '@/contexts/ToastContext'
 // --- Mock the proxy client -------------------------------------------------
 const fakeClient = {
   getApiTokens: vi.fn(),
+  getApiTokenRoles: vi.fn(),
   createApiToken: vi.fn(),
   getApiToken: vi.fn(),
   deleteApiToken: vi.fn(),
@@ -47,6 +48,10 @@ vi.mock('@/lib/agentapi-proxy-client', () => ({
 // --- Mock clipboard ---------------------------------------------------------
 const clipboardWrite = vi.fn()
 beforeEach(() => {
+  fakeClient.getApiTokenRoles.mockResolvedValue([
+    { id: 'workspace-viewer', resource: 'workspace', resource_label: 'Workspace', label: 'Workspace 閲覧', permissions: ['workspace:list', 'workspace:read'] },
+    { id: 'workspace-editor', resource: 'workspace', resource_label: 'Workspace', label: 'Workspace 編集', permissions: ['workspace:list', 'workspace:read', 'workspace:update'] },
+  ])
   Object.defineProperty(navigator, 'clipboard', {
     value: { writeText: clipboardWrite },
     configurable: true,
@@ -168,7 +173,11 @@ describe('ApiTokensSection — create (POST /api-tokens)', () => {
     const nameInput = await screen.findByPlaceholderText('例: CI 用トークン')
     await user.type(nameInput, 'My Token')
 
-    // Select a canonical permission (session:read) — not session:list/access.
+    await user.click(await screen.findByText('Workspace', { exact: true }))
+    await user.click(screen.getByText('workspace-editor の権限'))
+    expect(screen.getByText('workspace:update')).toBeInTheDocument()
+    await user.click(screen.getByText('Workspace 編集'))
+    await user.click(screen.getByText('個別権限'))
     await user.click(screen.getByText('セッション読み取り (session:read)'))
 
     // Submit
@@ -180,7 +189,7 @@ describe('ApiTokensSection — create (POST /api-tokens)', () => {
     expect(screen.getByText(/今度一度だけ/)).toBeInTheDocument()
 
     // Exact create request: canonical scope, no team_id for personal, only
-    // the selected canonical permission, and an ISO-8601 expires_at.
+    // the selected role and permission, and an ISO-8601 expires_at.
     expect(fakeClient.createApiToken).toHaveBeenCalledTimes(1)
     const req = fakeClient.createApiToken.mock.calls[0][0] as CreateApiTokenRequest
     expect(req).toEqual(
@@ -188,6 +197,7 @@ describe('ApiTokensSection — create (POST /api-tokens)', () => {
         name: 'My Token',
         scope: 'personal',
         permissions: ['session:read'],
+        roles: ['workspace-editor'],
       })
     )
     expect(req.team_id).toBeUndefined()
@@ -222,6 +232,7 @@ describe('ApiTokensSection — create (POST /api-tokens)', () => {
       expect.objectContaining({ name: 'T', scope: 'team', team_id: 'org/team' })
     )
     expect(req.permissions).toBeUndefined()
+    expect(req.roles).toBeUndefined()
   })
 
   it('copies plaintext token to clipboard', async () => {
@@ -280,6 +291,7 @@ describe('ApiTokensSection — create (POST /api-tokens)', () => {
     renderSection()
     await user.click(await screen.findByText('トークンを作成'))
 
+    await user.click(screen.getByText('個別権限'))
     const labels = [
       'session:create', 'session:read', 'session:update', 'session:delete',
       'session_secret:list', 'session_secret:create', 'session_secret:reauthorize',

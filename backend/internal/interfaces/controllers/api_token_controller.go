@@ -48,10 +48,12 @@ type DeleteAPITokenUC interface {
 
 // APITokenController handles the unified /api-tokens endpoints.
 type APITokenController struct {
-	createUC CreateAPITokenUC
-	listUC   ListAPITokenUC
-	getUC    GetAPITokenUC
-	deleteUC DeleteAPITokenUC
+	createUC             CreateAPITokenUC
+	listUC               ListAPITokenUC
+	getUC                GetAPITokenUC
+	deleteUC             DeleteAPITokenUC
+	roleCatalog          *apitokenuc.RoleCatalog
+	roleCatalogNamespace string
 }
 
 // NewAPITokenController constructs an APITokenController.
@@ -64,6 +66,12 @@ func NewAPITokenController(createUC CreateAPITokenUC, listUC ListAPITokenUC, get
 	}
 }
 
+func (c *APITokenController) WithRoleCatalog(catalog *apitokenuc.RoleCatalog, namespace string) *APITokenController {
+	c.roleCatalog = catalog
+	c.roleCatalogNamespace = namespace
+	return c
+}
+
 // CreateAPITokenRequest is the JSON body for POST /api-tokens.
 //
 // Scope uses the public vocabulary "personal" (default) or "team". The
@@ -73,6 +81,7 @@ type CreateAPITokenRequest struct {
 	Scope       string   `json:"scope"`             // "personal" (default) or "team"
 	TeamID      string   `json:"team_id,omitempty"` // required when scope=="team"
 	Permissions []string `json:"permissions,omitempty"`
+	Roles       []string `json:"roles,omitempty"`
 	ExpiresAt   *string  `json:"expires_at,omitempty"` // RFC3339
 }
 
@@ -106,6 +115,18 @@ type APITokenListResponse struct {
 	Items []*APITokenMetadata `json:"items"`
 }
 
+// ListRoles handles GET /api-tokens/roles.
+func (c *APITokenController) ListRoles(ctx echo.Context) error {
+	if _, ok := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context()); !ok {
+		return echo.ErrUnauthorized
+	}
+	roles, err := c.roleCatalog.Definitions(ctx.Request().Context())
+	if err != nil {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to load API token roles").SetInternal(err)
+	}
+	return ctx.JSON(http.StatusOK, map[string][]entities.APITokenRoleDefinition{"items": roles})
+}
+
 // Create handles POST /api-tokens.
 func (c *APITokenController) Create(ctx echo.Context) error {
 	user := auth.GetUserFromContext(ctx)
@@ -135,7 +156,7 @@ func (c *APITokenController) Create(ctx echo.Context) error {
 	for _, p := range req.Permissions {
 		perms = append(perms, entities.Permission(p))
 	}
-	if len(perms) == 0 {
+	if len(perms) == 0 && len(req.Roles) == 0 {
 		actor, ok := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context())
 		if !ok || !actor.HasPermission(entities.PermissionAPITokenIssue) {
 			return echo.NewHTTPError(http.StatusForbidden, "access denied")
@@ -156,6 +177,7 @@ func (c *APITokenController) Create(ctx echo.Context) error {
 		Scope:       internalScope,
 		TeamID:      req.TeamID,
 		Permissions: perms,
+		Roles:       req.Roles,
 		ExpiresAt:   expiresAt,
 	})
 	if err != nil {
@@ -263,6 +285,9 @@ func (c *APITokenController) Delete(ctx echo.Context) error {
 func (c *APITokenController) mapCreateError(err error) error {
 	if errors.Is(err, auth.ErrAPITokenDenied) {
 		return echo.NewHTTPError(http.StatusForbidden, "access denied")
+	}
+	if errors.Is(err, apitokenuc.ErrUnknownAPITokenRole) {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
 	msg := err.Error()
 	switch {

@@ -5,6 +5,7 @@ import {
   API_TOKEN_PERMISSIONS,
   API_TOKEN_PERMISSION_LABELS,
   ApiTokenPermission,
+  ApiTokenRole,
   ApiTokenScope,
   CreateApiTokenRequest,
   CreateApiTokenResponse,
@@ -37,6 +38,10 @@ export default function ApiTokenCreateModal({
   onCreated,
 }: ApiTokenCreateModalProps) {
   const [name, setName] = useState('')
+  const [selectedRoles, setSelectedRoles] = useState<string[]>([])
+  const [roles, setRoles] = useState<ApiTokenRole[] | null>(null)
+  const [roleLoadError, setRoleLoadError] = useState(false)
+  const [roleSearch, setRoleSearch] = useState('')
   const [selectedPermissions, setSelectedPermissions] = useState<string[]>([])
   const [expiryDays, setExpiryDays] = useState<number | null>(30)
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -44,6 +49,8 @@ export default function ApiTokenCreateModal({
 
   const resetForm = useCallback(() => {
     setName('')
+    setSelectedRoles([])
+    setRoleSearch('')
     setSelectedPermissions([])
     setExpiryDays(30)
     setError(null)
@@ -52,6 +59,27 @@ export default function ApiTokenCreateModal({
   useEffect(() => {
     if (isOpen) resetForm()
   }, [isOpen, resetForm])
+
+  useEffect(() => {
+    if (!isOpen) return
+    let cancelled = false
+    async function loadRoles() {
+      try {
+        const catalog = await createAgentAPIProxyClientFromStorage().getApiTokenRoles()
+        if (!cancelled) {
+          setRoles(catalog)
+          setRoleLoadError(false)
+        }
+      } catch {
+        if (!cancelled) {
+          setRoles([])
+          setRoleLoadError(true)
+        }
+      }
+    }
+    void loadRoles()
+    return () => { cancelled = true }
+  }, [isOpen])
 
   // ESC to close
   useEffect(() => {
@@ -68,6 +96,19 @@ export default function ApiTokenCreateModal({
     )
   }
 
+  const resourceRoles = new Map<string, ApiTokenRole[]>()
+  const search = roleSearch.trim().toLowerCase()
+  for (const role of roles ?? []) {
+    if (scope === 'team' && role.resource === 'personal-api-key') continue
+    if (!role.resource_label.toLowerCase().includes(search) && !role.resource.includes(search)) continue
+    const group = resourceRoles.get(role.resource) ?? []
+    group.push(role)
+    resourceRoles.set(role.resource, group)
+  }
+
+  function selectRole(id: string, checked: boolean) {
+    setSelectedRoles((current) => checked ? [...current, id] : current.filter((role) => role !== id))
+  }
   const trimmedName = name.trim()
   const nameValid = trimmedName.length >= 1 && trimmedName.length <= NAME_MAX_LENGTH
   const canSubmit = nameValid && !isSubmitting
@@ -96,6 +137,7 @@ export default function ApiTokenCreateModal({
       name: trimmedName,
       scope,
       team_id: scope === 'team' ? teamId : undefined,
+      roles: selectedRoles.length > 0 ? selectedRoles : undefined,
       permissions: selectedPermissions.length > 0 ? selectedPermissions : undefined,
       expires_at,
     }
@@ -179,15 +221,62 @@ export default function ApiTokenCreateModal({
             </div>
           </div>
 
-          {/* Permissions */}
-          <div>
-            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-              権限 (パーミッション)
-            </label>
-            <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">
-              付与する権限を選択してください。未選択の場合は既定の権限が適用されます。
+          <fieldset className="space-y-2" disabled={isSubmitting}>
+            <legend className="text-sm font-medium text-gray-700 dark:text-gray-300">ロール</legend>
+            <p className="text-xs text-gray-500 dark:text-gray-400">
+              ロールと個別権限を組み合わせて付与できます。どちらも未選択の場合は既定の権限が適用されます。
             </p>
-            <div className="space-y-2">
+            {roleLoadError && <p role="status" className="text-sm text-red-700 dark:text-red-400">ロール一覧を取得できませんでした。個別権限は選択できます。</p>}
+            {roles === null && <p role="status" className="text-sm">ロールを読み込み中…</p>}
+            {!!roles?.length && (
+              <>
+                <input
+                  type="search"
+                  aria-label="ロールのリソースを検索"
+                  placeholder="リソースを検索"
+                  value={roleSearch}
+                  onChange={(event) => setRoleSearch(event.currentTarget.value)}
+                  className="w-full px-3 py-2 text-sm rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-700"
+                />
+                {resourceRoles.size === 0 && <p className="text-sm">該当するリソースがありません。</p>}
+                <div className="max-h-56 overflow-y-auto space-y-2">
+                  {[...resourceRoles].map(([resource, group]) => (
+                    <details key={resource} className="rounded-md border border-gray-200 dark:border-gray-700 p-2 text-sm">
+                      <summary className="cursor-pointer">
+                        {group[0].resource_label}
+                        {group.some(({ id }) => selectedRoles.includes(id)) && '（選択済み）'}
+                      </summary>
+                      {group.map(({ id, label, permissions }) => (
+                        <div key={id} className="mt-2">
+                          <label className="flex items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={selectedRoles.includes(id)}
+                              onChange={(event) => selectRole(id, event.currentTarget.checked)}
+                            />
+                            {label}
+                          </label>
+                          <details className="ml-5 text-xs text-gray-500 dark:text-gray-400">
+                            <summary className="cursor-pointer">{id} の権限</summary>
+                            <ul className="list-disc pl-4">
+                              {permissions.map((permission) => <li key={permission}><code>{permission}</code></li>)}
+                            </ul>
+                          </details>
+                        </div>
+                      ))}
+                    </details>
+                  ))}
+                </div>
+              </>
+            )}
+          </fieldset>
+
+          {/* Permissions */}
+          <details>
+            <summary className="cursor-pointer text-sm font-medium text-gray-700 dark:text-gray-300">
+              個別権限{selectedPermissions.length > 0 ? `（${selectedPermissions.length} 件選択）` : ''}
+            </summary>
+            <div className="space-y-2 mt-2">
               {API_TOKEN_PERMISSIONS.filter((perm) => scope !== 'team' || !perm.startsWith('personal_api_key:')).map((perm) => (
                 <label
                   key={perm}
@@ -203,7 +292,7 @@ export default function ApiTokenCreateModal({
                 </label>
               ))}
             </div>
-          </div>
+          </details>
 
           {/* Expiry */}
           <div>
