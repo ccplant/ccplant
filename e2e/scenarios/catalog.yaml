@@ -1113,6 +1113,19 @@ scenarios:
       live_session: true
       pool: fly-dev
       agent_type: codex-acp
+  - id: api.session.profile-roles
+    category: auth
+    description: 入れ子のロールをプロファイルに割り当て、実セッションの API ブローカーで許可と拒否を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionProfileRoles
+    timeout: 8m
+    capabilities: [kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      kube_context: ""
+      kube_namespace: ""
+      pool: ""
   - id: api.session.profile-team-authorization
     category: auth
     description: 個人profileのteam API認可がsession起動時snapshotに限定され後続sessionへ越境しない

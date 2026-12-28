@@ -457,6 +457,8 @@ Antigravity CLI の外部ログイン待ちから状態遷移を切り離す場�
 
 workerを介さず直接実行する場合は、実セッションの起動を明示的に許可します。
 
+`api.session.profile-roles` は隔離 Kubernetes 環境で入れ子のロールを作成し、プロファイルに割り当てたうえで実セッションを起動します。Pod 内の API ブローカーを通じ、ポリシーが許可する二つの読み取り操作のうち、ロールに含まれる一覧取得が 200、含まれない詳細取得が 403 になることを確認します。ロールとセッションの管理権限を持つテスト用認証情報、`E2E_TARGET_API_URL`、`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_KUBE_CONTEXT`、`E2E_PARAM_KUBE_NAMESPACE` が必要です。作成したリソースは終了時に削除します。
+
 `api.session.native-state-machine` は Linux の検証ホストで専用の Native Session Manager と実 provisioner を起動します。HTTP fixture をエージェントとして使い、session 管理ログが `state/sessions/<id>/runtime/provisioner.log` から取得できること、稼働時の socket 転送、終了状態の保存、終了中の転送拒否、daemon の強制再起動後にプロセスグループ、状態ディレクトリ、route が消えることを確認します。課金されるチャットや親 API のリソース作成はありません。preview の完全な version を `E2E_NATIVE_EXPECTED_VERSION` に、同じ preview image から取り出した実行ファイルを `E2E_NATIVE_CCPLANT_BINARY` に指定し、`E2E_TARGET_API_URL` と `E2E_PARAM_LIVE_SESSION=true` を設定します。テストは preview の health と実行ファイルの version が指定値と一致することを検査します。検証用 daemon はループバックにだけ bind し、テストがプロセスと一時ディレクトリを削除します。
 
 ```bash

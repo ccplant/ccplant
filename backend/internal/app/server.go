@@ -557,6 +557,9 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 		settingsBuilder.SetCredentialsRepository(credentialsRepo)
 		settingsBuilder.SetTeamConfigRepository(teamConfigRepo)
 		settingsBuilder.SetPersonalAPIKeyRepository(personalAPIKeyRepo)
+		if simpleAuth, ok := container.AuthService.(*services.SimpleAuthService); ok {
+			settingsBuilder.SetPersonalAPIKeyLoader(simpleAuth)
+		}
 		settingsBuilder.SetSandboxPolicyRepository(sandboxPolicyRepo)
 		settingsBuilder.SetUserFileRepository(userFileRepo)
 		settingsBuilder.SetSessionProfileRepository(sessionProfileRepo)

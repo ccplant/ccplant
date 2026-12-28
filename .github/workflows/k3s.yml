@@ -3,7 +3,17 @@ name: k3s development stack
 on:
   push:
     branches: [main]
+  pull_request:
+    paths:
+      - .github/workflows/k3s.yml
+      - e2e/scenarios/api/session_profile_roles_test.go
   workflow_dispatch:
+    inputs:
+      scenario:
+        description: Session scenario to run
+        type: choice
+        default: all
+        options: [all, profile-roles]
 
 permissions:
   contents: read
@@ -35,7 +45,24 @@ jobs:
           helm lint backend/helm/agentapi-proxy --strict -f dev/k3s/values.yaml
       - name: Build and start API, session-manager and worker on k3s
         run: make k3s-up
+      - name: Verify session profile role permissions
+        run: |
+          set -euo pipefail
+          kubectl --context k3d-ccplant-dev -n ccplant-dev port-forward --address 127.0.0.1 service/ccplant 8080:8080 > /tmp/ccplant-role-forward.log 2>&1 &
+          forward_pid=$!
+          trap 'kill "$forward_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8080/health >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8080/health >/dev/null
+          admin_key=$(kubectl --context k3d-ccplant-dev -n ccplant-dev get secret ccplant-local -o jsonpath='{.data.admin-key}' | base64 -d)
+          cd e2e
+          E2E_TARGET_API_URL=http://127.0.0.1:8080 E2E_AUTH_TYPE=api-key E2E_AUTH_VALUE="$admin_key" \
+            E2E_PARAM_LIVE_SESSION=true E2E_PARAM_KUBE_CONTEXT=k3d-ccplant-dev E2E_PARAM_KUBE_NAMESPACE=ccplant-dev \
+            go test -tags=e2e -v ./scenarios/api -run '^TestSessionProfileRoles$' -count=1 -timeout 8m
       - name: Create and route a session
+        if: github.event_name != 'pull_request' && inputs.scenario != 'profile-roles'
         run: |
           make k3s-forward > /tmp/ccplant-forward.log 2>&1 &
           for attempt in $(seq 1 60); do

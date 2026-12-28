@@ -677,10 +677,15 @@ spec:
             # Settings base secret (proxy-side merge of settings.json)
             - name: AGENTAPI_K8S_SESSION_SETTINGS_BASE_SECRET
               value: {{ .Values.kubernetesSession.settingsBaseSecret | quote }}
-            {{- with .Values.kubernetesSession.provisioner.tokenSecretRef.name }}
-            - name: AGENTAPI_K8S_SESSION_PROVISIONER_TOKEN
-              valueFrom: {secretKeyRef: {name: {{ . | quote }}, key: {{ $.Values.kubernetesSession.provisioner.tokenSecretRef.key | quote }}}}
             {{- end }}
+            {{- /* The API signs session broker authorization, including with an isolated manager. */}}
+            {{- $brokerTokenRef := dig "provisioner" "tokenSecretRef" (dict) .Values.kubernetesSession }}
+            {{- if and $sessionManagerEnabled (not $brokerTokenRef.name) }}
+              {{- $brokerTokenRef = dig "kubernetesSession" "provisioner" "tokenSecretRef" (dict) .Values.sessionManager }}
+            {{- end }}
+            {{- if $brokerTokenRef.name }}
+            - name: AGENTAPI_K8S_SESSION_PROVISIONER_TOKEN
+              valueFrom: {secretKeyRef: {name: {{ $brokerTokenRef.name | quote }}, key: {{ $brokerTokenRef.key | default "provisioner-token" | quote }}}}
             {{- end }}
             {{- with .Values.kubernetesSession.mcpServersBaseSecret }}
             - name: AGENTAPI_K8S_SESSION_MCP_SERVERS_BASE_SECRET
