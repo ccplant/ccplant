@@ -15,6 +15,8 @@ it('stops only the selected live task and lets the user retry a rejected stop', 
   expect(screen.getByText('Queued')).toBeInTheDocument();
   expect(screen.getByText('Running (history)')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Stop Check files' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Stop Index files' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /Background task Index files/ }));
   const stop = screen.getByRole('button', { name: 'Stop Index files' });
   fireEvent.click(stop);
   expect(await screen.findByRole('alert')).toHaveTextContent('Could not stop');
