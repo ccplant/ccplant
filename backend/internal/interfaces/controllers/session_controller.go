@@ -2405,7 +2405,13 @@ func (c *SessionController) suspendRemoteSession(ctx echo.Context, route *reposi
 				}
 			}
 			if err := c.recordRemoteLifecycleStatus(ctx.Request().Context(), route, "suspended"); err != nil {
-				return echo.ErrConflict
+				// Concurrent suspend callers can receive the same idempotent Runner
+				// acknowledgement. Join only an already committed suspension for
+				// this exact assignment. Never overwrite a newer transition.
+				current, lookupErr := freshSessionRoute(ctx.Request().Context(), c.sessionRouteRepo, route.SessionID)
+				if !sameSessionRoute(current, route, lookupErr) || current.Status != "suspended" {
+					return echo.ErrConflict
+				}
 			}
 		}
 		return ctx.JSON(http.StatusOK, map[string]string{"session_id": route.SessionID, "status": "suspended"})

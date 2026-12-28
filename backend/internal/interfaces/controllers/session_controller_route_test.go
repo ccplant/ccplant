@@ -1735,3 +1735,41 @@ func TestDirectSessionLifecycleResponses(t *testing.T) {
 		})
 	}
 }
+
+type concurrentSuspendRepo struct {
+	*deletionRouteRepo
+	winner repositories.SessionRoute
+}
+
+func (r *concurrentSuspendRepo) Save(context.Context, *repositories.SessionRoute) error {
+	r.route = &r.winner
+	return echo.ErrConflict
+}
+
+func TestConcurrentSuspendOnlyJoinsSameAssignment(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     string
+		generation int64
+		want       int
+	}{
+		{"joined", "suspended", 1, 200},
+		{"replacement", "suspended", 2, 409},
+		{"already resuming", "resuming", 1, 409},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			route := repositories.SessionRoute{
+				SessionID: "public-id", RemoteSessionID: "runner", ManagerID: "m", Transport: repositories.SessionRouteTransportDirectRuntime,
+				UserID: "user-1", Scope: string(entities.ScopeUser), Generation: 1, Status: "active",
+			}
+			repo := &concurrentSuspendRepo{deletionRouteRepo: &deletionRouteRepo{route: &route}, winner: route}
+			repo.winner.Status, repo.winner.Generation = tc.status, tc.generation
+			controller := controllers.NewSessionController(&routeSessionManagerProvider{manager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}, nil, controllers.WithSessionRouteRepository(repo), controllers.WithESMControlTunnel(&lifecycleTunnel{status: 204}))
+			ctx, rec := routeContext(echo.New(), http.MethodPost, "/sessions/public-id/suspend", "public-id")
+			if err := controller.SuspendSession(ctx); err != nil {
+				ctx.Echo().HTTPErrorHandler(err, ctx)
+			}
+			require.Equal(t, tc.want, rec.Code)
+		})
+	}
+}

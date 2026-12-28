@@ -1427,6 +1427,7 @@ scenarios:
     test: TestScheduleSuspendResume
     timeout: 10m
     parameters:
+      pool: ""
       live_session: true
   - id: api.session.persistence-suspend-resume
     category: session
@@ -1437,6 +1438,7 @@ scenarios:
     timeout: 8m
     capabilities: [session-manager-multi-replica, volume-session-persistence, billable-agent]
     parameters:
+      pool: ""
       live_session: true
       agent_type: claude-acp
   - id: api.session.suspend-restore-failure

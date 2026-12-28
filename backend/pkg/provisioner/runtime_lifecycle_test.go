@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -74,4 +76,31 @@ func TestRuntimeSuspendCheckpointFailureKeepsAgentReady(t *testing.T) {
 	require.Equal(t, http.StatusBadGateway, worker.lifecycle(t.Context(), cmd))
 	require.NoError(t, child.Err())
 	require.Equal(t, StatusReady, s.GetStatus())
+}
+
+func TestUnpromptedSuspendRequiresPositiveEvidence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history")
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{`{"status":"stable","conversation":"unprompted"}`, true},
+		{`{"status":"running","conversation":"unprompted"}`, false},
+		{`{"status":"stable"}`, false},
+		{"", false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(tc.body)) }))
+		worker := &directRuntimeWorker{agentURL: srv.URL, client: srv.Client()}
+		before, ok := worker.unpromptedConversation(t.Context(), path)
+		srv.Close()
+		require.Equal(t, tc.want, ok)
+		require.True(t, unchangedHistory(path, before))
+	}
+	require.NoError(t, os.WriteFile(path, []byte("turn"), 0600))
+	require.False(t, unchangedHistory(path, nil))
+	before, err := os.Stat(path)
+	require.NoError(t, err)
+	require.True(t, unchangedHistory(path, before))
+	require.NoError(t, os.WriteFile(path, []byte("late prompt"), 0600))
+	require.False(t, unchangedHistory(path, before))
 }

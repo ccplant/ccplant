@@ -60,15 +60,16 @@ type StatusResponse struct {
 
 // Server is the agent-provisioner HTTP server.
 type Server struct {
-	lifecycleMu    sync.Mutex
-	processMu      sync.Mutex // Orders ready and exit notifications.
-	processExited  bool
-	agentCancel    context.CancelFunc
-	provisionDone  chan struct{}
-	agentExited    chan struct{}
-	agentWorkers   sync.WaitGroup
-	activeSettings *sessionsettings.SessionSettings
-	restartID      string
+	lifecycleMu       sync.Mutex
+	unpromptedSuspend *sessionsettings.SessionSettings // protected by lifecycleMu; never accepted from a request
+	processMu         sync.Mutex                       // Orders ready and exit notifications.
+	processExited     bool
+	agentCancel       context.CancelFunc
+	provisionDone     chan struct{}
+	agentExited       chan struct{}
+	agentWorkers      sync.WaitGroup
+	activeSettings    *sessionsettings.SessionSettings
+	restartID         string
 
 	port                    int
 	host                    string
