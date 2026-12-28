@@ -122,7 +122,7 @@ ACP v2 runtime のブラウザーは `/messages?view=browser` と `/sse?view=bro
 
 `frontend.session.acp-v2-terminal-live` は `E2E_PARAM_POOL` で指定した Preview pool に一時セッションとプロファイルを作ります。模擬 ACP v2 adapter を同梱の `ccplant acp-server --negotiate-protocol` で起動し、実際のセッションの HTTP ルートとチャット画面を通じて表示、出力の置換と追記、破棄、カーソル再接続、履歴復元を検証します。モデル API は使用しません。作成したセッションとプロファイルは終了時に削除します。
 
-`api.session.acp-plan-operations` は専用 Pool で Codex、Claude、Pi の実セッションを起動し、Codex の Plan モードから識別子付き Markdown、Claude から識別子付きチェックリスト、Pi から通常応答が得られることを履歴 API で検証します。Claude の既定 Profile にモデル認証がない環境では、認証済みの Claude Session Profile を `E2E_PARAM_CLAUDE_SESSION_PROFILE_ID` に指定できます。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要です。シナリオが作成したセッションは終了時に削除します。
+`api.session.acp-plan-operations` は専用 Pool で Codex、Claude、Pi の実セッションを起動し、Codex の Plan モードから識別子付き Markdown、Claude から識別子付きチェックリスト、Pi から通常応答が得られることを履歴 API で検証します。Claude は `E2E_PARAM_CLAUDE_SESSION_PROFILE_ID` を指定すると、対話用の `plan` を有効にした認証済み Profile を使用します。未指定時は一時的な個人 Profile を作成し、セッション内のループバックで認証付き Messages API の応答を再現します。チェックリストの操作と plan イベントの生成は実際の Claude ACP アダプターで行い、一時 Profile はセッション終了後に削除します。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要です。シナリオが作成したセッションは終了時に削除します。
 
 `api.session.github-broker-repository-routing` は preview の実 Session Pod で、`gh pr list --repo` と `gh api` の引数による追加リポジトリの選択、wrapper と Git credential helper の HTTP 403 診断、origin の拒否後に既定の broker リクエストを送る挙動を検証します。管理者認証と `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。GitHub には接続せず、一時テスト接続、プロファイル、セッションは終了時に削除します。
 
@@ -322,7 +322,7 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.pool-supplier-weighted-routing` は同じ一時poolへ `E2E_PARAM_MANAGER_ID` と `E2E_PARAM_MANAGER_ID_2` の online Session Manager 2台をsupplierとして登録します。supplier weightを1と9へ設定し、weight 0が拒否されること、明示poolのdry-run 100回で両managerが選ばれ、weight 9側が多いことを確認します。厳密な比率は要求せず、実Sessionは作成しません。
 
-`api.session.team-pool` は、`E2E_PARAM_MANAGER_ID` で指定したインストール済み Session Manager が `E2E_PARAM_TEAM_ID` のteam所有であることを確認します。team IDを省略した場合は認証ユーザーの先頭teamを使います。一時的なteam manager登録と、同じteamへ`manage_and_use` bindingを持つPool、既存ManagerのSupplierを作成し、`available-session-pools` の選択team向け候補にそのPoolが現れることと、そのPoolを明示したteam scopeのPi Sessionがactive/runningになることを確認します。`E2E_PARAM_LIVE_SESSION=true`が必要です。Session、Supplier、Pool、一時Managerは失敗時も削除します。
+`api.session.team-pool` は、`E2E_PARAM_MANAGER_ID` で指定したインストール済み Session Manager が `E2E_PARAM_TEAM_ID` のteam所有であることを確認します。専用のteam IDを必ず指定します。Pi の起動には個人認証を継承しない一時的なチームプロファイルを使い、終了時に削除します。一時的なteam manager登録と、同じteamへ`manage_and_use` bindingを持つPool、既存ManagerのSupplierを作成し、`available-session-pools` の選択team向け候補にそのPoolが現れることと、そのPoolを明示したteam scopeのPi Sessionがactive/runningになることを確認します。`E2E_PARAM_LIVE_SESSION=true`が必要です。Session、Supplier、Pool、一時Managerは失敗時も削除します。
 
 `api.session.secret-authorized-routing` は XSM-06 専用シナリオです。一時profileが選択した settings Secret だけを実runtimeがroute capability経由で取得し、env/fileへ投影されることをone-time Secretとの照合で証明します。同じシナリオ内の独立したplain routeをsuspendして通常転送が拒否されること、resume後に同じ公開IDへ収束すること、delete後に検索とproxyから消えることを確認します。agent credentialの有無がroute guardの判定へ混ざらないよう2つのsessionを分離します。`E2E_PARAM_LIVE_SESSION=true` とpreview専用の `E2E_PARAM_POOL` が必要です。profile、settings Secret、sessionは成功・失敗を問わず削除します。
 
@@ -383,7 +383,7 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.acp-cancel`はPR専用pool上の実ACPセッションでbash toolと同じ`executor-client`経路からTERMを無視するbash親子を起動し、さらにCodexへ実際の`sleep 300` terminalを開始させます。実ACP turnへの`session/cancel`後20秒以内にexecutor内のbash親子と`sleep 300`の全PIDが消滅し、tool call（adapterがasync taskを通知した場合はそのtaskも）が`cancelled`へ収束してbridgeが`stable`へ戻ることを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE`が必須で、`E2E_PARAM_AGENT_TYPE`の既定値は`codex-acp`です。作成したsessionは失敗時も削除を試みます。
 
-`api.session.acp-gateway-auth` は専用 pool の Codex、Claude、Pi セッションで gateway 認証の対応差、再接続後の状態取得、取消、期限、完了、応答・SSE・履歴・Pod ログへの資格情報の非露出を検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` が必要です。専用のダミー資格情報を使い、モデルへの prompt は送信しません。
+`api.session.acp-gateway-auth` は専用 pool の Codex、Claude、Pi セッションで gateway 認証の対応差、再接続後の状態取得、取消、期限、完了、応答・SSE・履歴・Pod ログへの資格情報の非露出を検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` が必要です。対話用の能力として `auth.gateway` のみを指定した一時プロファイルで、各アダプターの初期化時の提示内容も確認します。専用のダミー資格情報を使い、モデルへの prompt は送信しません。
 
 `api.session.acp-profile-launch-capabilities` は一時プロファイルを使って Pi を手動起動し、同じプロファイルのスケジュールも実行します。それぞれの ACP initialize に選択した capability が反映され、Pi 非対応の capability が送信されないことを確認します。`E2E_PARAM_LIVE_SESSION=true` と preview 専用の `E2E_PARAM_POOL` が必要です。作成したセッション、スケジュール、プロファイルは終了時に削除します。
 `api.session.acp-launch-capability-defaults` は ACP 設定を省略した一時プロファイルで Codex を起動し、手動起動の initialize が質問機能だけを通知し、同じプロファイルのスケジュール実行ではすべて無効になることを確認します。同じ preview 専用 Pool と live session の設定が必要です。作成したリソースは終了時に削除します。

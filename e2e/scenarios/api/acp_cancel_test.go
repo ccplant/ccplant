@@ -59,16 +59,17 @@ func TestACPSessionCancel(t *testing.T) {
 	pids := waitForCancelledBashPIDs(t, namespace, podName, pidFile, logFile, 20*time.Second)
 
 	const promptID = 91001
-	sendACPTextPrompt(t, c, created.SessionID, promptID, "Use the terminal tool now to run exactly this command: sleep 300. Do not explain or perform any other action.")
+	prompt, err := c.SendACPTextPrompt(t.Context(), created.SessionID, promptID, "Use the terminal tool now to run exactly this command: sleep 300. Do not explain or perform any other action.")
+	if err != nil {
+		t.Fatal(err)
+	}
 	waitForACPBridgeStatus(t, c, created.SessionID, "running", time.Minute)
 	asyncTaskID, toolCallID := waitForACPTerminalRunning(t, c, created.SessionID, 90*time.Second)
 	sleepPID := waitForExecutorSleepPID(t, namespace, podName, 20*time.Second)
 
-	cancelBody := map[string]any{
-		"jsonrpc": "2.0", "method": "session/cancel",
-		"params": map[string]any{"sessionId": created.SessionID},
+	if err := prompt.Cancel(t.Context()); err != nil {
+		t.Fatal(err)
 	}
-	request(t, c, http.MethodPost, "/"+url.PathEscape(created.SessionID)+"/rpc", cancelBody, nil, http.StatusOK)
 	waitForBashPIDsToExit(t, namespace, podName, append(pids, sleepPID), 20*time.Second)
 	waitForACPBridgeStatus(t, c, created.SessionID, "stable", 20*time.Second)
 	waitForACPAsyncTaskCancelled(t, c, created.SessionID, asyncTaskID, toolCallID, 20*time.Second)

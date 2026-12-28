@@ -1538,7 +1538,9 @@ scenarios:
     kind: go-test
     package: ./scenarios/api
     test: TestSessionPoolSupplierWeightedRouting
-    timeout: 3m
+    # Preview #1113 では3分で2回タイムアウトし、6分に延ばすと208秒で完了した。
+    # 100回の逐次dry-runは維持し、応答時間の変動と後片付けに余裕を持たせる。
+    timeout: 6m
     capabilities: [external-session-manager]
     parameters:
       manager_id: ""
