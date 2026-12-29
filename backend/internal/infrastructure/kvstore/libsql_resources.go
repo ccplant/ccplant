@@ -594,6 +594,11 @@ func (s *LibSQLStore) tableContaining(ctx context.Context, kind Kind, namespace,
 	if cached, ok := s.tableLocations.Load(locationKey); ok {
 		return cached.(string), nil
 	}
+	return s.lookupTableContaining(ctx, kind, namespace, key)
+}
+
+// A cached location cannot prove existence because another store may have deleted the row.
+func (s *LibSQLStore) lookupTableContaining(ctx context.Context, kind Kind, namespace, key string) (string, error) {
 	var statement strings.Builder
 	var args []any
 	wroteTable := false
@@ -629,7 +634,7 @@ func (s *LibSQLStore) tableContaining(ctx context.Context, kind Kind, namespace,
 		}
 		return "", fmt.Errorf("locate libSQL resource: %w", err)
 	}
-	s.tableLocations.Store(locationKey, table)
+	s.tableLocations.Store(libSQLLocationKey(kind, namespace, key), table)
 	return table, nil
 }
 

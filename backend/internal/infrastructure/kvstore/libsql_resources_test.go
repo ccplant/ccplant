@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/labels"
 )
@@ -796,5 +797,45 @@ func TestLibSQLAllocationTablesFenceRecreation(t *testing.T) {
 		if err := s.Delete(ctx, r.Kind, r.Namespace, r.Key, old.Version); !errors.Is(err, ErrConflict) {
 			t.Fatalf("stale delete %s: %v", tc.key, err)
 		}
+	}
+}
+
+func TestLibSQLReacquireLockAfterAnotherStoreReleasesIt(t *testing.T) {
+	ctx := t.Context()
+	url := "file://" + filepath.Join(t.TempDir(), "locks.db")
+	holder, err := NewLibSQLStore(ctx, url, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Close() }()
+	waiter, err := NewLibSQLStore(ctx, url, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = waiter.Close() }()
+
+	target := Record{Kind: KindSecret, Namespace: "ns", Key: "runner-pool"}
+	lock, owner, err := acquireRecordLock(ctx, holder, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The waiter caches the lock location while the holder still owns it.
+	if _, err := waiter.Get(ctx, lock.Kind, lock.Namespace, lock.Key); err != nil {
+		t.Fatal(err)
+	}
+	releaseRecordLock(ctx, holder, lock, owner)
+	if _, err := waiter.Get(ctx, lock.Kind, lock.Namespace, lock.Key); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Get after release = %v, want ErrNotFound", err)
+	}
+
+	timeout, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	current, newOwner, err := acquireRecordLock(timeout, waiter, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseRecordLock(ctx, waiter, current, newOwner)
+	if err := holder.Delete(ctx, lock.Kind, lock.Namespace, lock.Key, lock.Version); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale delete = %v, want ErrConflict", err)
 	}
 }
