@@ -96,6 +96,12 @@
 
 Addon は `api.integration.addon-security-boundary` でcatalog認証とresource labelの分離を、`api.integration.team-addon-security-boundary` と `api.integration.system-addon-management` で外部permission manifestの取得・digest承認・永続化を検証します。APIシナリオには実manifestを返す公開HTTPS originを `E2E_PARAM_ADDON_MANIFEST_ORIGIN` で指定します。`frontend.integration.addon-trusted-shell` はiframe sandbox、実行直前のmanifest再照合、宣言変更時の起動拒否、team scope固定、固定タグ強制、非許可タグ拒否を検証します。`frontend.integration.addon-responsive-shell` はaddonのiframeを開いたまま、PCではトップバーとサイドバー、スマホではトップバーとナビゲーションドロップダウンが表示され続けることを検証します。`frontend.integration.team-addon-management` と `frontend.integration.system-addon-management` はmanifestに宣言されたcapability・tag policyを確認し、登録フォームから権限を直接指定せずdigestだけを承認登録することを検証します。`frontend.integration.addon-session-profile-selection` はprofile一覧を選択用fieldだけへ削減し、configやsecretをaddonへ渡さず、選択したprofile IDだけをWebhookへ反映します。`frontend.integration.code-review-addon-live` は実際に外部配備したCode Review addonをiframeで読み込み、ccplant認証を外部originへ送らず、`E2E_PARAM_ADDON_SCOPE=operator` のsystem-wide登録または`team`登録からskill限定Webhookを作成して自身で削除します。team登録時だけ`E2E_PARAM_TEAM_ID`が必要です。`frontend.integration.addon-resource-dropdown` はリソースドロップダウン内のaddonグループ表示を検証します。
 
+`frontend.integration.personal-assistant-addon-live` は実際の iframe で平日フォローをオフのまま個人用プロファイルを選び、単発起動完了後のチャットと再訪時の URL・実行 ID が一致し、実行回数が 1 回のままであることを確認します。実セッションと課金対象になり得る初回の依頼が 1 件発生します。
+
+- `E2E_TARGET_FRONTEND_URL` にワーカーが稼働している専用 Preview の HTTPS オリジン、`E2E_PARAM_ADDON_ORIGIN` に別ホストに配備したアドオンの HTTPS オリジンを指定してください。Preview に `personal-assistant` の operator 登録と実行可能な個人用プロファイルを用意し、その ID を `E2E_PARAM_SESSION_PROFILE_ID` に指定します。
+- `E2E_PARAM_LIVE_SESSION=true` で明示的に有効化してください。`E2E_AUTH_TYPE=bearer` と `E2E_AUTH_VALUE` を設定し、`e2e/scenarios/frontend/` で `bun run test -- --grep '@personal-assistant-addon-live'` を実行します。認証値は Preview のログイン API にだけ渡します。
+- 既存のアシスタントがない専用アカウントで単独実行してください。既存の登録が見つかると作成前に失敗します。成功・失敗を問わず、このテストで作成したスケジュールと紐づく個人セッションを削除します。アドオンの登録とプロファイルは保持します。
+
 `frontend.session.opening` はセッション一覧からチャットを開き、アクセス権の応答が届く前にチャットの見出しと一覧に戻るリンクが表示されることを確認します。API の応答をブラウザー内で差し替えます。
 
 `frontend.session.sharing` は通常のセッション URL を表示し、公開チームと権限を保存・再表示できること、閲覧者の権限に応じて ACP 履歴とメッセージ送信欄が表示されることを確認します。ブラウザー内で API 応答を固定します。
