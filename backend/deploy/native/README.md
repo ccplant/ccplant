@@ -1,8 +1,10 @@
 # Native External Session Manager
 
-The default direct-process mode requires a dedicated Linux or macOS host for one user or a mutually trusted team. For Linux shared execution, see [opt-in native isolation](isolation.md) before installation. The macOS filesystem profile is a trusted-host safeguard only.
+The default direct-process mode requires a dedicated Linux or macOS host for one user or a mutually trusted team. For experimental shared execution, see [Linux isolation](isolation.md) or the [macOS operator guide](macos.md). The optional LaunchAgent filesystem profile alone is a trusted-host safeguard.
 
-## One-command installation
+Before enabling shared execution on macOS, check the [Native isolation on Darwin](../../../.github/workflows/native-isolation-darwin.yml) GitHub Actions job for the exact revision you intend to run. Repeat the privileged cross-UID E2E test on the intended test Mac. Enable shared execution only after both checks pass.
+
+## One-command installation for trusted hosts
 
 Use the management command to register the machine with the parent proxy, install the daemon, start it, and verify both local health and the parent heartbeat:
 
@@ -35,6 +37,6 @@ private state directory. Labels such as
 `os`, `arch`, and `pool` are submitted during enrollment. A session tag such
 as `allocator.os=linux` is matched against those labels.
 
-On Linux, copy `agentapi-native.service` to `/etc/systemd/system/`, create the `agentapi` user and `/etc/agentapi-native/environment` with mode `0600`, then enable the unit. On macOS, replace all `REPLACE_*` values in the plist, store it as `~/Library/LaunchAgents/com.agentapi.native.plist`, and load it with `launchctl bootstrap gui/$(id -u) ...`.
+On Linux, copy `agentapi-native.service` to `/etc/systemd/system/`, create the `agentapi` user and `/etc/agentapi-native/environment` with mode `0600`, then enable the unit. On macOS, replace all `REPLACE_*` values in `com.agentapi.native.plist`, store it as `~/Library/LaunchAgents/com.agentapi.native.plist`, and load it with `launchctl bootstrap gui/$(id -u) ...`.
 
 Each session is placed below `<state-dir>/sessions/<session-id>/`, with independent `home`, `workdir`, ports, logs, and persisted runtime state. Deleting the public session terminates the provisioner process group and removes that directory.

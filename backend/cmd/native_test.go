@@ -374,3 +374,35 @@ func TestNativeUpdateRefusesActiveSessions(t *testing.T) {
 	err = runNativeUpdate(nil, nil)
 	require.ErrorContains(t, err, "refusing to update daemon with 1 active session(s)")
 }
+
+func TestNativeRotationPayload(t *testing.T) {
+	cfg := nativeDaemonConfig{InstanceID: "machine", Name: "manager", Labels: map[string]string{"zone": "old"}}
+	for _, response := range []string{
+		`{"registration_token":"token","manager":{"labels":{"zone":"new"}}}`,
+		`{"registration_token":"token"}`,
+	} {
+		payload, err := nativeRotationPayload(cfg, strings.NewReader(response))
+		require.NoError(t, err)
+		require.Equal(t, map[string]any{"registration_token": "token", "instance_id": "machine", "name": "manager"}, payload)
+	}
+
+	const isolated = `{"registration_token":"token","manager":{"labels":{"native_isolation":"linux-v1","zone":"new"}}}`
+	_, err := nativeRotationPayload(cfg, strings.NewReader(isolated))
+	require.Error(t, err)
+
+	cfg.IsolationHelper = "/helper"
+	cfg.Labels["native_isolation"] = "linux-v1"
+	payload, err := nativeRotationPayload(cfg, strings.NewReader(isolated))
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"native_isolation": "linux-v1", "zone": "new"}, payload["labels"])
+
+	for _, response := range []string{
+		`{"registration_token":"token"}`,
+		`{"registration_token":"token","manager":{"labels":{"zone":"new"}}}`,
+		`{"registration_token":"token","manager":{"labels":{"native_isolation":"darwin-v1"}}}`,
+		`{"registration_token":"token","manager":{"labels":{"native_isolation":"linux-v1","os":"darwin"}}}`,
+	} {
+		_, err := nativeRotationPayload(cfg, strings.NewReader(response))
+		require.Error(t, err, response)
+	}
+}

@@ -11,12 +11,15 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/pkg/client"
+	"github.com/takutakahashi/agentapi-proxy/pkg/provisioner"
+	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"github.com/takutakahashi/agentapi-proxy/pkg/usagecollector"
 )
 
@@ -248,7 +251,9 @@ func init() {
 	sendNotificationClientCmd.Flags().StringVar(&clientNotifyUserID, "notify-user-id", "", "User ID to send the notification to")
 
 	// cycle flags
-	cycleCmd.Flags().IntVar(&cycleMaxCount, "max-count", 10, "Maximum number of cycles (0 means unlimited, default: 10). Exits when the count in /tmp/check/CYCLE_COUNT reaches this limit.")
+	marker, count := provisioner.CyclePaths()
+	cycleCmd.Long = strings.ReplaceAll(cycleCmd.Long, "/tmp/check", filepath.Dir(marker))
+	cycleCmd.Flags().IntVar(&cycleMaxCount, "max-count", 10, "Maximum number of cycles (0 means unlimited, default: 10). Exits when the count in "+count+" reaches this limit.")
 	reportUsageCmd.Flags().StringVar(&usageAgentType, "agent-type", "", "Agent type recorded with usage events")
 
 	ClientCmd.AddCommand(cycleCmd)
@@ -430,10 +435,19 @@ rm -f /tmp/check/CYCLE_ENABLED
 
 条件を満たしていない場合は、引き続き作業を行ってください。`
 
+func cycleSuffix(marker string) string {
+	if marker == cycleEnabledPath {
+		return cycleConditionCheckSuffix
+	}
+	quoted := sessionsettings.ShellJoin([]string{marker})
+	return strings.Replace(cycleConditionCheckSuffix, cycleEnabledPath, quoted, 1)
+}
+
 // readCycleCount reads the current cycle count from cycleCountPath.
 // Returns 0 if the file does not exist.
 func readCycleCount() (int, error) {
-	data, err := os.ReadFile(cycleCountPath)
+	_, countPath := provisioner.CyclePaths()
+	data, err := os.ReadFile(countPath)
 	if os.IsNotExist(err) {
 		return 0, nil
 	}
@@ -442,37 +456,39 @@ func readCycleCount() (int, error) {
 	}
 	var count int
 	if _, err := fmt.Sscanf(strings.TrimSpace(string(data)), "%d", &count); err != nil {
-		return 0, fmt.Errorf("invalid cycle count in %s: %w", cycleCountPath, err)
+		return 0, fmt.Errorf("invalid cycle count in %s: %w", countPath, err)
 	}
 	return count, nil
 }
 
 // writeCycleCount writes the given count to cycleCountPath.
 func writeCycleCount(count int) error {
-	if err := os.MkdirAll("/tmp/check", 0o755); err != nil {
-		return fmt.Errorf("failed to create /tmp/check: %w", err)
+	_, countPath := provisioner.CyclePaths()
+	dir := filepath.Dir(countPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("failed to create %s: %w", dir, err)
 	}
-	if err := os.WriteFile(cycleCountPath, []byte(fmt.Sprintf("%d\n", count)), 0o644); err != nil {
+	if err := os.WriteFile(countPath, []byte(fmt.Sprintf("%d\n", count)), 0o644); err != nil {
 		return fmt.Errorf("failed to write cycle count: %w", err)
 	}
 	return nil
 }
 
 func runCycle(cmd *cobra.Command, args []string) error {
-	// Read /tmp/check/CYCLE_ENABLED. Its content is the message to send.
+	markerPath, _ := provisioner.CyclePaths()
 	// If the file does not exist the cycle is disabled — exit without doing anything.
-	messageBytes, err := os.ReadFile(cycleEnabledPath)
+	messageBytes, err := os.ReadFile(markerPath)
 	if os.IsNotExist(err) {
 		fmt.Println("CYCLE_ENABLED not found, skipping cycle")
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("failed to read %s: %w", cycleEnabledPath, err)
+		return fmt.Errorf("failed to read %s: %w", markerPath, err)
 	}
 
 	message := strings.TrimSpace(string(messageBytes))
 	if message == "" {
-		return fmt.Errorf("%s exists but is empty; write the cycle message into it", cycleEnabledPath)
+		return fmt.Errorf("%s exists but is empty; write the cycle message into it", markerPath)
 	}
 
 	// Read and check the cycle count when --max-count is set
@@ -484,7 +500,7 @@ func runCycle(cmd *cobra.Command, args []string) error {
 		if count >= cycleMaxCount {
 			fmt.Printf("Cycle count limit reached (%d/%d), removing CYCLE_ENABLED\n", count, cycleMaxCount)
 			// Remove CYCLE_ENABLED so the hook becomes a no-op from now on.
-			_ = os.Remove(cycleEnabledPath)
+			_ = os.Remove(markerPath)
 			return nil
 		}
 		// Increment and persist the counter before sending
@@ -508,7 +524,7 @@ func runCycle(cmd *cobra.Command, args []string) error {
 	}
 
 	msg := &client.Message{
-		Content: message + cycleConditionCheckSuffix,
+		Content: message + cycleSuffix(markerPath),
 		Type:    "user",
 	}
 

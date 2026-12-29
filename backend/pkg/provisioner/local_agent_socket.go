@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 const defaultLocalAgentSocketPath = "/tmp/ccplant/agent.sock"
@@ -62,4 +63,28 @@ func unixSocketHTTPClient(socketPath string) *http.Client {
 		},
 	}
 	return &http.Client{Transport: transport, Timeout: localAgentRequestTimeout}
+}
+
+// nativeControlTransport treats the manager URL as a virtual origin only.
+// Never fall back to DNS, TCP, or an environment proxy.
+type nativeControlTransport struct{ unix http.RoundTripper }
+
+func (t nativeControlTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Scheme != "http" || req.URL.Host != "127.0.0.1:9080" || req.URL.User != nil {
+		return nil, errors.New("unexpected isolated control origin")
+	}
+	return t.unix.RoundTrip(req)
+}
+
+// ConfigureNativeControlSocket is called before the isolated server starts.
+func (s *Server) ConfigureNativeControlSocket(path string) {
+	s.nativeControl = &http.Client{Transport: nativeControlTransport{unixSocketHTTPClient(path).Transport}, Timeout: 35 * time.Second, CheckRedirect: denyPersistenceRedirect}
+	s.httpClient = s.nativeControl
+}
+
+func (s *Server) pullClient(ctx context.Context, caFile string) (*http.Client, error) {
+	if s.nativeControl != nil {
+		return s.nativeControl, nil
+	}
+	return newPullHTTPClient(ctx, caFile)
 }

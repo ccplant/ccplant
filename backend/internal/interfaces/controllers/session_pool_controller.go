@@ -12,7 +12,9 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -452,6 +454,9 @@ func (c *SessionPoolController) IssueManagerRegistrationToken(ctx echo.Context) 
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to create registration token")
 	}
+	if !core.ValidNativeIsolationLabels(input.Labels) {
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid native isolation policy")
+	}
 	manager := &core.Manager{
 		Name: input.Name, Scope: input.Scope, OwnerID: ownerID, Labels: input.Labels,
 		Enabled: false, RegistrationTokenHash: tokenHash,
@@ -504,6 +509,9 @@ func (c *SessionPoolController) EnrollManager(ctx echo.Context) error {
 				return echo.NewHTTPError(http.StatusBadRequest, "name must be 100 characters or fewer")
 			}
 			manager.Name = name
+		}
+		if !core.NativeIsolationMatches(manager.Labels, &core.Manager{Labels: input.Labels}) {
+			return echo.NewHTTPError(http.StatusBadRequest, "invalid or changed native isolation policy")
 		}
 		if input.Labels != nil {
 			manager.Labels = input.Labels
@@ -621,6 +629,9 @@ func (c *SessionPoolController) PatchOwnedManager(ctx echo.Context) error {
 		manager.Name = *patch.Name
 	}
 	if patch.Labels != nil {
+		if !core.ValidNativeIsolationLabels(patch.Labels) {
+			return echo.NewHTTPError(http.StatusBadRequest, "invalid native isolation policy")
+		}
 		manager.Labels = patch.Labels
 	}
 	if patch.Capabilities != nil {
@@ -778,6 +789,9 @@ func (c *SessionPoolController) CreateLogicalPool(ctx echo.Context) error {
 		if input.Enabled != nil {
 			enabled = *input.Enabled
 		}
+		if !core.ValidNativeIsolationLabels(input.Labels) {
+			return echo.NewHTTPError(http.StatusBadRequest, "invalid native isolation policy")
+		}
 		pool := core.LogicalPool{Name: input.Name, Labels: input.Labels, Enabled: enabled}
 		if err := c.store.CreateLogicalPool(ctx.Request().Context(), &pool); err != nil {
 			return sessionRunnerStoreError(err)
@@ -868,6 +882,9 @@ func (c *SessionPoolController) patchLogicalPool(ctx echo.Context, g poolGrant[p
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request")
 	}
 	if patch.Labels != nil {
+		if !core.ValidNativeIsolationLabels(patch.Labels) {
+			return echo.NewHTTPError(http.StatusBadRequest, "invalid native isolation policy")
+		}
 		pool.Labels = patch.Labels
 	}
 	if patch.Enabled != nil {
@@ -2378,7 +2395,7 @@ func (c *SessionPoolController) deliverRunnerSettings(ctx echo.Context, grant ru
 		return echo.ErrForbidden
 	}
 	latest, err := c.store.GetAllocation(ctx.Request().Context(), grant.session)
-	if err != nil || !grant.allows(ctx.Request(), latest, c.now()) || latest.RunnerRegistration != allocation.RunnerRegistration || latest.RuntimeToken != allocation.RuntimeToken || !bytes.Equal(latest.ProvisionSettings, allocation.ProvisionSettings) {
+	if err != nil || !grant.allows(ctx.Request(), latest, c.now()) || !maps.Equal(latest.Requirements, allocation.Requirements) || !slices.Equal(latest.AuthorizedManagerIDs, allocation.AuthorizedManagerIDs) || latest.RunnerRegistration != allocation.RunnerRegistration || latest.RuntimeToken != allocation.RuntimeToken || !bytes.Equal(latest.ProvisionSettings, allocation.ProvisionSettings) {
 		return echo.ErrConflict
 	}
 	ctx.Response().Header().Set("Cache-Control", "no-store")

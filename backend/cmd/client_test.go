@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/takutakahashi/agentapi-proxy/pkg/client"
+	"github.com/takutakahashi/agentapi-proxy/pkg/provisioner"
 )
 
 func TestClientCmd(t *testing.T) {
@@ -813,4 +816,43 @@ func TestSendNotificationNeverReplaysAmbiguousFailure(t *testing.T) {
 		return nil, &client.HTTPStatusError{StatusCode: http.StatusServiceUnavailable, Body: "unavailable"}
 	}, func(context.Context, time.Duration) error { t.Fatal("ambiguous send replayed"); return nil })
 	assert.Error(t, err)
+}
+
+func TestIsolatedCyclePaths(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AGENTAPI_NATIVE_SESSION_ROOT", root)
+	t.Setenv("CCPLANT_ISOLATED", "")
+	marker, countPath := provisioner.CyclePaths()
+	assert.Equal(t, cycleEnabledPath, marker)
+	assert.Equal(t, cycleCountPath, countPath)
+	t.Setenv("CCPLANT_ISOLATED", "1")
+	marker, countPath = provisioner.CyclePaths()
+	if runtime.GOOS != "darwin" {
+		assert.Equal(t, cycleEnabledPath, marker)
+		assert.Equal(t, cycleCountPath, countPath)
+		return
+	}
+	if marker != filepath.Join(root, "runtime", "CYCLE_ENABLED") || countPath != filepath.Join(root, "runtime", "CYCLE_COUNT") {
+		t.Fatalf("unexpected paths %q %q", marker, countPath)
+	}
+	assert.Contains(t, cycleSuffix(marker), "rm -f '"+marker+"'")
+	if err := writeCycleCount(2); err != nil {
+		t.Fatal(err)
+	}
+	count, err := readCycleCount()
+	if err != nil || count != 2 {
+		t.Fatalf("count=%d err=%v", count, err)
+	}
+	if err := os.WriteFile(marker, []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	old := cycleMaxCount
+	cycleMaxCount = 2
+	t.Cleanup(func() { cycleMaxCount = old })
+	if err := runCycle(cycleCmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("cycle marker still present: %v", err)
+	}
 }

@@ -8,12 +8,15 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/spf13/cobra"
 	"github.com/takutakahashi/agentapi-proxy/internal/buildinfo"
+	core "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	infrasessioncontrol "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/sessioncontrol"
 	"github.com/takutakahashi/agentapi-proxy/internal/interfaces/controllers"
@@ -64,8 +67,8 @@ type nativeDaemonConfig struct {
 func init() {
 	f := NativeSessionManagerCmd.Flags()
 	NativeSessionManagerCmd.AddCommand(&cobra.Command{Use: "init-isolated", Hidden: true, Args: cobra.NoArgs, RunE: func(*cobra.Command, []string) error { return nativeisolation.Init() }})
-	f.StringVar(&nativeSessionManagerOptions.isolationHelper, "isolation-helper", "", "Linux isolated launcher socket (required for shared hosts)")
-	f.StringArrayVar(&nativeSessionManagerOptions.isolationHosts, "isolation-https-host", nil, "allow isolated HTTPS to this public hostname")
+	f.StringVar(&nativeSessionManagerOptions.isolationHelper, "isolation-helper", "", "Linux or macOS isolated launcher socket (required for shared hosts)")
+	f.StringArrayVar(&nativeSessionManagerOptions.isolationHosts, "isolation-https-host", nil, "Linux only: allow isolated HTTPS to this public hostname")
 	f.StringVar(&nativeSessionManagerOptions.listen, "listen", ":8080", "HTTP listen address")
 	f.StringVar(&nativeSessionManagerOptions.upstreamURL, "upstream-url", "", "parent agentapi-proxy URL")
 	f.StringVar(&nativeSessionManagerOptions.connectionToken, "connection-token", "", "ESM connection/HMAC token")
@@ -85,8 +88,11 @@ func runNativeSessionManager(command *cobra.Command, _ []string) error {
 		if err != nil {
 			return fmt.Errorf("read native daemon config: %w", err)
 		}
-		if label, ok := cfg.Labels["native_isolation"]; ok && (label != "linux-v1" || cfg.IsolationHelper == "" && o.isolationHelper == "") {
-			return fmt.Errorf("native isolation registration requires a Linux helper")
+		if err := cfg.validateIsolation(runtime.GOOS); err != nil {
+			return err
+		}
+		if cfg.IsolationHelper == "" && o.isolationHelper != "" {
+			return fmt.Errorf("helper requires matching configured isolation policy")
 		}
 		if cfg.IsolationHelper != "" {
 			if command.Flags().Changed("isolation-helper") && o.isolationHelper != cfg.IsolationHelper {
@@ -124,6 +130,9 @@ func runNativeSessionManager(command *cobra.Command, _ []string) error {
 		if !command.Flags().Changed("inherit-runtime-profile") {
 			o.inheritRuntimeProfile = cfg.InheritRuntimeProfile
 		}
+	}
+	if err := validateNativeHelper(runtime.GOOS, o.isolationHelper, o.isolationHosts, o.filesystemSandbox); err != nil {
+		return err
 	}
 	if o.upstreamURL == "" || o.connectionToken == "" {
 		return fmt.Errorf("--upstream-url and --connection-token are required")
@@ -169,7 +178,12 @@ func runNativeSessionManager(command *cobra.Command, _ []string) error {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	worker := sessionmanager.NewRunnerWorker(manager, o.upstreamURL, o.managerID, o.connectionToken)
+	var worker *sessionmanager.RunnerWorker
+	if isolation != nil {
+		worker = sessionmanager.NewIsolatedRunnerWorker(manager, o.upstreamURL, o.managerID, o.connectionToken, core.NativeIsolationForOS(runtime.GOOS))
+	} else {
+		worker = sessionmanager.NewRunnerWorker(manager, o.upstreamURL, o.managerID, o.connectionToken)
+	}
 	go worker.Start(ctx)
 	controlWorker := sessionmanager.NewControlWorker(o.upstreamURL, o.connectionToken, o.upstreamAuthToken, localURL, o.managerID, o.connectionToken)
 	go controlWorker.Start(ctx)
@@ -205,4 +219,28 @@ func registerNativeSessionControlRoutes(e *echo.Echo, manager *services.NativeSe
 	control := controllers.NewSessionControlController(infrasessioncontrol.NewMemoryStore(), manager)
 	e.GET("/internal/session-control/:sessionId/commands", control.WaitCommands)
 	e.POST("/internal/session-control/:sessionId/events", control.AppendEvents)
+}
+
+func validateNativeHelper(goos, helper string, hosts []string, sandbox bool) error {
+	if helper == "" {
+		if len(hosts) > 0 {
+			return fmt.Errorf("nonempty isolation helper required")
+		}
+		return nil
+	}
+	if core.NativeIsolationForOS(goos) == "" || !filepath.IsAbs(helper) || sandbox {
+		return fmt.Errorf("isolation requires an absolute Linux or macOS helper socket without filesystem sandbox")
+	}
+	if goos == "darwin" && len(hosts) > 0 {
+		return fmt.Errorf("isolation HTTPS egress requires Linux")
+	}
+	return nil
+}
+
+func (cfg nativeDaemonConfig) validateIsolation(goos string) error {
+	policy, pinned := cfg.Labels[core.NativeIsolationLabel]
+	if !core.ValidNativeIsolationLabels(cfg.Labels) || pinned != (cfg.IsolationHelper != "") || pinned && policy != core.NativeIsolationForOS(goos) {
+		return fmt.Errorf("native isolation registration requires a matching helper and OS policy")
+	}
+	return validateNativeHelper(goos, cfg.IsolationHelper, cfg.IsolationHosts, cfg.FilesystemSandbox.Enabled)
 }

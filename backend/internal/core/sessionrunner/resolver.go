@@ -47,10 +47,11 @@ type ManagerLiveness interface {
 // Candidates only contains pools the subject is authorized to use, so the trace
 // does not disclose pools belonging to other users or teams.
 type ResolutionTrace struct {
-	RequestedPool string                    `json:"requested_pool,omitempty"`
-	SelectedPool  string                    `json:"selected_pool,omitempty"`
-	Reason        string                    `json:"reason"`
-	Candidates    []PoolCandidateResolution `json:"candidates"`
+	isolationRequired bool
+	RequestedPool     string                    `json:"requested_pool,omitempty"`
+	SelectedPool      string                    `json:"selected_pool,omitempty"`
+	Reason            string                    `json:"reason"`
+	Candidates        []PoolCandidateResolution `json:"candidates"`
 }
 
 type PoolCandidateResolution struct {
@@ -169,9 +170,10 @@ func (r *Resolver) ResolveRoute(ctx context.Context, subject Subject, request Ro
 	requestedPool := strings.TrimSpace(request.RequestedPool)
 	managerID := strings.TrimSpace(request.RequiredManagerID)
 	var resolved *ResolvedPool
+	var trace *ResolutionTrace
 	var err error
 	if managerID == "" || requestedPool != "" {
-		resolved, err = r.Resolve(ctx, subject, requestedPool, request.Tags)
+		resolved, trace, err = r.ResolveWithTrace(ctx, subject, requestedPool, request.Tags)
 	} else {
 		// A manager may supply several logical pools; its install pool is not an
 		// authorization boundary. Resolve each supplied pool through the normal
@@ -201,7 +203,7 @@ func (r *Resolver) ResolveRoute(ctx context.Context, subject Subject, request Ro
 		if err != nil {
 			return nil, err
 		}
-		if managerID == "" && r.localFallback && requestedPool == "" && len(allocatorLabels(request.Tags)) == 0 {
+		if managerID == "" && r.localFallback && requestedPool == "" && trace != nil && !trace.isolationRequired && len(allocatorLabels(request.Tags)) == 0 {
 			return &authorizedRoute{kind: RouteKindLocal}, nil
 		}
 		return nil, nil
@@ -301,6 +303,10 @@ func (r *Resolver) ResolveWithTrace(ctx context.Context, subject Subject, reques
 		// Do not expose the existence or state of pools the caller cannot use.
 		if binding == nil || !binding.GrantsUse() || !binding.Enabled {
 			continue
+		}
+		// An unavailable isolated binding must not silently become local execution.
+		if _, pinned := pool.Labels[NativeIsolationLabel]; pinned && pool.Enabled && !binding.ExplicitOnly {
+			trace.isolationRequired = true
 		}
 		candidate := PoolCandidateResolution{Pool: pool.Name, BindingID: binding.ID, Weight: normalizedWeight(binding.Weight), ExplicitOnly: binding.ExplicitOnly, HealthySuppliers: healthySuppliers[pool.Name], RequiredLabels: allocatorLabels(tags)}
 		if !pool.Enabled {
@@ -499,7 +505,7 @@ func poolMatchesTags(pool *LogicalPool, tags map[string]string) bool {
 			continue
 		}
 		label := strings.TrimPrefix(key, "allocator.")
-		if (label == NativeIsolationLabel && value != linuxIsolation) || pool.Labels[label] != value {
+		if (label == NativeIsolationLabel && !validNativePolicy(value)) || pool.Labels[label] != value {
 			return false
 		}
 	}
@@ -535,7 +541,25 @@ func (r *Resolver) RevalidateRoute(ctx context.Context, subject Subject, route A
 }
 
 const NativeIsolationLabel = "native_isolation"
-const linuxIsolation = "linux-v1"
+
+func NativeIsolationForOS(goos string) string {
+	switch goos {
+	case "linux", "darwin":
+		return goos + "-v1"
+	default:
+		return ""
+	}
+}
+
+func validNativePolicy(policy string) bool {
+	return policy == NativeIsolationForOS("linux") || policy == NativeIsolationForOS("darwin")
+}
+
+func ValidNativeIsolationLabels(labels map[string]string) bool {
+	policy, present := labels[NativeIsolationLabel]
+	os, specified := labels["os"]
+	return !present || validNativePolicy(policy) && (!specified || NativeIsolationForOS(os) == policy)
+}
 
 // NativeIsolationMatches uses the admin pool and manager records only.
 // A supplier label or a runner-provided capability cannot opt into isolation.
@@ -544,9 +568,9 @@ func NativeIsolationMatches(labels map[string]string, manager *Manager) bool {
 		return false
 	}
 	required, requested := labels[NativeIsolationLabel]
-	advertised, present := manager.Labels[NativeIsolationLabel]
-	if present && advertised != linuxIsolation {
+	advertised := manager.Labels[NativeIsolationLabel]
+	if !ValidNativeIsolationLabels(manager.Labels) || !ValidNativeIsolationLabels(labels) {
 		return false
 	}
-	return !requested || required == linuxIsolation && advertised == required
+	return !requested || advertised == required
 }

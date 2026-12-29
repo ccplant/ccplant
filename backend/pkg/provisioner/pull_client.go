@@ -50,7 +50,7 @@ func RunPullClient(ctx context.Context, srv *Server, cfg PullClientConfig) error
 	if cfg.ProxyURL == "" || cfg.Token == "" || cfg.SessionID == "" {
 		return fmt.Errorf("pull provisioner requires proxy URL, token, and session ID")
 	}
-	client, err := newPullHTTPClient(ctx, cfg.CAFile)
+	client, err := srv.pullClient(ctx, cfg.CAFile)
 	if err != nil {
 		return err
 	}

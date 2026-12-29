@@ -43,12 +43,16 @@ func cleanRestartFiles(settings *sessionsettings.SessionSettings, home string) e
 	for _, f := range settings.Files {
 		active[f.Path] = true
 	}
-	if !active[acp.ProfileInstructionsPath] {
-		if err := os.Remove(acp.ProfileInstructionsPath); err != nil && !os.IsNotExist(err) {
+	profile := isolatedRuntimePath("acp-profile-instructions", acp.ProfileInstructionsPath)
+	if !active[profile] {
+		if err := os.Remove(profile); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}
 	for _, path := range sessionsettings.ManagedFileTypes {
+		if os.Getenv("CCPLANT_ISOLATED") == "1" {
+			path = filepath.Join(home, strings.TrimPrefix(path, "/home/agentapi/"))
+		}
 		if !active[path] {
 			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 				return err
@@ -56,14 +60,13 @@ func cleanRestartFiles(settings *sessionsettings.SessionSettings, home string) e
 		}
 	}
 	// A persisted cycle marker would automatically issue a new prompt after restart.
-	for _, path := range []string{"/tmp/check/CYCLE_ENABLED"} {
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return err
-		}
+	cycle, _ := CyclePaths()
+	if err := os.Remove(cycle); err != nil && !os.IsNotExist(err) {
+		return err
 	}
 	files := settings.Files[:0]
 	for _, f := range settings.Files {
-		if f.Path != "/tmp/check/CYCLE_ENABLED" {
+		if f.Path != cycle {
 			files = append(files, f)
 		}
 	}

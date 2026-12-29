@@ -540,21 +540,37 @@ func TestManagerCommitFencesReplayAndReplacement(t *testing.T) {
 }
 
 func TestNativeIsolationClaimRechecksPinnedManager(t *testing.T) {
+	for _, policy := range []string{"linux-v1", "darwin-v1"} {
+		t.Run(policy, func(t *testing.T) {
+			ctx := context.Background()
+			store := NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
+			labels := map[string]string{core.NativeIsolationLabel: policy}
+			manager := &core.Manager{ID: "manager", Enabled: true, Labels: labels}
+			require.NoError(t, store.CreateManager(ctx, manager))
+			require.NoError(t, store.CreateRunner(ctx, &core.Runner{ID: "runner", ManagerID: "manager", Pool: "linux", Capabilities: labels}))
+			require.NoError(t, store.Enqueue(ctx, &core.Allocation{SessionID: "session", Pool: "linux", Requirements: labels, AuthorizedManagerIDs: []string{"manager"}}))
+			manager.Labels = map[string]string{core.NativeIsolationLabel: map[string]string{"linux-v1": "darwin-v1", "darwin-v1": "linux-v1"}[policy]}
+			require.NoError(t, store.UpdateManager(ctx, manager))
+			_, found, err := store.ClaimNext(testRunnerClaim(ctx, store, "runner"), "linux", "runner", time.Minute)
+			require.ErrorIs(t, err, core.ErrUnauthorized)
+			require.False(t, found)
+			manager.Labels = labels
+			require.NoError(t, store.UpdateManager(ctx, manager))
+			_, found, err = store.ClaimNext(testRunnerClaim(ctx, store, "runner"), "linux", "runner", time.Minute)
+			require.NoError(t, err)
+			require.True(t, found)
+		})
+	}
+}
+
+func TestNativeIsolationLegacyClaimDenied(t *testing.T) {
 	ctx := context.Background()
 	store := NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
-	labels := map[string]string{core.NativeIsolationLabel: "linux-v1"}
-	manager := &core.Manager{ID: "manager", Enabled: true, Labels: labels}
-	require.NoError(t, store.CreateManager(ctx, manager))
-	require.NoError(t, store.CreateRunner(ctx, &core.Runner{ID: "runner", ManagerID: "manager", Pool: "linux", Capabilities: labels}))
-	require.NoError(t, store.Enqueue(ctx, &core.Allocation{SessionID: "session", Pool: "linux", Requirements: labels, AuthorizedManagerIDs: []string{"manager"}}))
-	manager.Labels = nil
-	require.NoError(t, store.UpdateManager(ctx, manager))
-	_, found, err := store.ClaimNext(testRunnerClaim(ctx, store, "runner"), "linux", "runner", time.Minute)
+	labels := map[string]string{core.NativeIsolationLabel: "darwin-v1"}
+	require.NoError(t, store.CreateManager(ctx, &core.Manager{ID: "manager", Enabled: true, Labels: labels}))
+	require.NoError(t, store.CreateRunner(ctx, &core.Runner{ID: "runner", ManagerID: "manager", Pool: "pool"}))
+	require.NoError(t, store.Enqueue(ctx, &core.Allocation{SessionID: "session", Pool: "pool", Requirements: labels}))
+	_, found, err := store.ClaimNext(testRunnerClaim(ctx, store, "runner"), "pool", "runner", time.Minute)
 	require.ErrorIs(t, err, core.ErrUnauthorized)
 	require.False(t, found)
-	manager.Labels = labels
-	require.NoError(t, store.UpdateManager(ctx, manager))
-	_, found, err = store.ClaimNext(testRunnerClaim(ctx, store, "runner"), "linux", "runner", time.Minute)
-	require.NoError(t, err)
-	require.True(t, found)
 }

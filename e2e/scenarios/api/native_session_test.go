@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -288,28 +287,8 @@ func TestNativeSessionStateMachine(t *testing.T) {
 	}
 }
 
-func randBytes(t *testing.T) []byte {
-	t.Helper()
-	value := make([]byte, 32)
-	if _, err := rand.Read(value); err != nil {
-		t.Fatal(err)
-	}
-	return value
-}
-
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
-}
-
-func awaitNative(t *testing.T, ctx context.Context, description string, condition func() bool) {
-	t.Helper()
-	for !condition() {
-		select {
-		case <-ctx.Done():
-			t.Fatalf("waiting for %s: %v", description, ctx.Err())
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
 }
 
 func reapNativeFixtureGroup(pgid int) {

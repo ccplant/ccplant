@@ -2771,35 +2771,59 @@ func TestManagerHeartbeatUnauthorizedCorrelation(t *testing.T) {
 }
 
 func TestNativeIsolationRunnerSupply(t *testing.T) {
-	ctx := context.Background()
+	for _, policy := range []string{"linux-v1", "darwin-v1"} {
+		t.Run(policy, func(t *testing.T) {
+			ctx := context.Background()
+			store := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
+			controller := NewSessionPoolController(store, nil)
+			labels := map[string]string{core.NativeIsolationLabel: policy}
+			manager := &core.Manager{ID: "manager", Enabled: true, LastHeartbeatAt: time.Now()}
+			runner := &core.Runner{ManagerID: manager.ID, Pool: "linux", Capabilities: labels}
+			pool := &core.LogicalPool{Name: runner.Pool, Enabled: true, Labels: labels}
+			for _, err := range []error{store.CreateManager(ctx, manager), store.CreateLogicalPool(ctx, pool), store.CreatePoolSupplier(ctx, &core.PoolSupplier{ManagerID: manager.ID, Pool: pool.Name, Enabled: true})} {
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, poll := range []bool{false, true} {
+				if controller.runnerSupply(ctx, runner, "", poll) {
+					t.Fatal("runner capabilities bypassed manager policy")
+				}
+			}
+			pool.Labels = nil
+			if err := store.UpdateLogicalPool(ctx, pool); err != nil {
+				t.Fatal(err)
+			}
+			if controller.runnerSupplyForAllocation(ctx, runner, "", true, labels) {
+				t.Fatal("pool edit discarded pinned isolation")
+			}
+			manager.Labels = labels
+			if err := store.UpdateManager(ctx, manager); err != nil {
+				t.Fatal(err)
+			}
+			if !controller.runnerSupplyForAllocation(ctx, runner, "", true, labels) {
+				t.Fatal("matching manager denied")
+			}
+		})
+	}
+}
+
+func TestNativeIsolationEnrollmentRejectsDowngrade(t *testing.T) {
 	store := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
 	controller := NewSessionPoolController(store, nil)
-	labels := map[string]string{core.NativeIsolationLabel: "linux-v1"}
-	manager := &core.Manager{ID: "manager", Enabled: true, LastHeartbeatAt: time.Now()}
-	runner := &core.Runner{ManagerID: manager.ID, Pool: "linux", Capabilities: labels}
-	pool := &core.LogicalPool{Name: runner.Pool, Enabled: true, Labels: labels}
-	for _, err := range []error{store.CreateManager(ctx, manager), store.CreateLogicalPool(ctx, pool), store.CreatePoolSupplier(ctx, &core.PoolSupplier{ManagerID: manager.ID, Pool: pool.Name, Enabled: true})} {
-		if err != nil {
-			t.Fatal(err)
+	token, hash, err := newSessionRunnerToken()
+	requireNoError(t, err)
+	labels := map[string]string{core.NativeIsolationLabel: "darwin-v1", "os": "darwin"}
+	requireNoError(t, store.CreateManager(context.Background(), &core.Manager{ID: "native", Labels: labels, RegistrationTokenHash: hash, RegistrationExpiresAt: time.Now().Add(time.Hour)}))
+	enroll := func(input map[string]string) int {
+		return callSessionPoolHandler(t, controller.EnrollManager, http.MethodPost, "/session-managers/enroll", map[string]any{"registration_token": token, "instance_id": "native", "labels": input}, nil, nil).Code
+	}
+	for _, bad := range []map[string]string{nil, {}, {core.NativeIsolationLabel: ""}, {core.NativeIsolationLabel: "unknown"}, {core.NativeIsolationLabel: "linux-v1"}, {core.NativeIsolationLabel: "darwin-v1", "os": "linux"}} {
+		if got := enroll(bad); got != http.StatusBadRequest {
+			t.Fatalf("invalid labels %v: status %d", bad, got)
 		}
 	}
-	for _, poll := range []bool{false, true} {
-		if controller.runnerSupply(ctx, runner, "", poll) {
-			t.Fatal("runner capabilities bypassed manager policy")
-		}
-	}
-	pool.Labels = nil
-	if err := store.UpdateLogicalPool(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
-	if controller.runnerSupplyForAllocation(ctx, runner, "", true, labels) {
-		t.Fatal("pool edit discarded pinned isolation")
-	}
-	manager.Labels = labels
-	if err := store.UpdateManager(ctx, manager); err != nil {
-		t.Fatal(err)
-	}
-	if !controller.runnerSupplyForAllocation(ctx, runner, "", true, labels) {
-		t.Fatal("matching manager denied")
+	if got := enroll(labels); got != http.StatusOK {
+		t.Fatalf("valid enrollment status %d", got)
 	}
 }

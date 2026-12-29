@@ -8,11 +8,13 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	core "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/heartbeat"
@@ -28,6 +30,7 @@ import (
 type RunnerWorker struct {
 	manager                    repositories.SessionManager
 	upstream, managerID, token string
+	isolationPolicy            string
 	client                     *http.Client
 	mu                         sync.Mutex
 	idle                       map[string]int
@@ -61,6 +64,14 @@ type nativeClaim struct {
 
 func NewRunnerWorker(manager repositories.SessionManager, upstream, managerID, token string) *RunnerWorker {
 	return &RunnerWorker{manager: manager, upstream: strings.TrimRight(upstream, "/"), managerID: managerID, token: token, client: utils.NewHTTPClient(utils.HTTPClientConfig{Timeout: 35 * time.Second}), idle: map[string]int{}}
+}
+
+// NewIsolatedRunnerWorker binds the daemon's configured helper policy to this worker.
+// A legacy boolean capability alone cannot identify the isolation protocol.
+func NewIsolatedRunnerWorker(manager repositories.SessionManager, upstream, managerID, token, policy string) *RunnerWorker {
+	w := NewRunnerWorker(manager, upstream, managerID, token)
+	w.isolationPolicy = policy
+	return w
 }
 
 func (w *RunnerWorker) Start(ctx context.Context) {
@@ -196,14 +207,10 @@ func (w *RunnerWorker) runSlotOnce(ctx context.Context, pool string) {
 			_ = w.complete(ctx, runnerID, runnerToken, claim.Allocation.SessionID, claim.LeaseID, claim.Allocation.AllocationID, claim.Allocation.Generation, "fail")
 			continue
 		}
-		if !w.admitNativeClaim(claim, runnerID) {
-			_ = w.complete(ctx, runnerID, runnerToken, claim.Allocation.SessionID, claim.LeaseID, claim.Allocation.AllocationID, claim.Allocation.Generation, "fail")
-			return
-		}
 		claim.Settings.ParentRuntime = &sessionsettings.ParentRuntimeConfig{Enabled: true, Endpoint: w.upstream, SessionID: claim.Allocation.SessionID, ManagerID: claim.Allocation.ManagerID, Token: claim.RuntimeToken, Generation: claim.Allocation.Generation}
 		req := runRequestFromSettings(claim.Settings)
 		creator, ok := w.manager.(directSessionManager)
-		if !ok {
+		if !ok || !w.admitNativeClaim(claim, runnerID) {
 			_ = w.complete(ctx, runnerID, runnerToken, claim.Allocation.SessionID, claim.LeaseID, claim.Allocation.AllocationID, claim.Allocation.Generation, "fail")
 			return
 		}
@@ -301,10 +308,18 @@ func sleepOrDone(ctx context.Context, duration time.Duration) {
 // Recheck the parent-pinned requirement locally. A stale or manually edited
 // registration label must never cause a trusted-only daemon to execute it.
 func (w *RunnerWorker) admitNativeClaim(c *nativeClaim, runner string) bool {
-	policy, required := c.Allocation.Requirements["native_isolation"]
+	return w.admitNativeClaimForOS(c, runner, runtime.GOOS)
+}
+
+func (w *RunnerWorker) admitNativeClaimForOS(c *nativeClaim, runner, goos string) bool {
+	policy, required := c.Allocation.Requirements[core.NativeIsolationLabel]
 	capable, ok := w.manager.(interface{ NativeIsolationEnabled() bool })
 	isolated := ok && capable.NativeIsolationEnabled()
-	if required && (policy != "linux-v1" || !isolated) {
+	local := core.NativeIsolationForOS(goos)
+	if isolated != (w.isolationPolicy != "") || isolated && w.isolationPolicy != local {
+		return false
+	}
+	if required && (!isolated || policy != local || !core.ValidNativeIsolationLabels(c.Allocation.Requirements)) {
 		return false
 	}
 	if !isolated {

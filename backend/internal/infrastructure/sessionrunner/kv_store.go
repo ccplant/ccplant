@@ -889,6 +889,10 @@ func (s *Store) ClaimNextAuthorized(ctx context.Context, pool, runnerID string, 
 			return nil, false, core.ErrConflict
 		}
 		if _, pinned := allocation.Requirements[core.NativeIsolationLabel]; pinned {
+			// Legacy allocations without an authorized manager must never claim isolation.
+			if len(allocation.AuthorizedManagerIDs) == 0 || !core.ValidNativeIsolationLabels(allocation.Requirements) {
+				return nil, false, core.ErrUnauthorized
+			}
 			manager, err := s.GetManager(ctx, fresh.ManagerID)
 			if err != nil {
 				return nil, false, err

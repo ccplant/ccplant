@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	core "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/pkg/hmacutil"
 	"github.com/takutakahashi/agentapi-proxy/pkg/nativeisolation"
 )
@@ -81,8 +82,8 @@ func init() {
 
 	install := &cobra.Command{Use: "install", Short: "Register and install the native ESM daemon", RunE: runNativeInstall}
 	f := install.Flags()
-	f.StringVar(&nativeManageOpts.isolationHelper, "isolation-helper", "", "Linux isolated launcher socket")
-	f.StringArrayVar(&nativeManageOpts.isolationHosts, "isolation-https-host", nil, "allow isolated HTTPS to this public hostname")
+	f.StringVar(&nativeManageOpts.isolationHelper, "isolation-helper", "", "Linux or macOS isolated launcher socket")
+	f.StringArrayVar(&nativeManageOpts.isolationHosts, "isolation-https-host", nil, "Linux only: allow isolated HTTPS to this public hostname")
 	f.StringVar(&nativeManageOpts.upstream, "upstream", "", "parent agentapi-proxy URL")
 	f.StringVar(&nativeManageOpts.name, "name", "", "human-readable manager name")
 	f.StringVar(&nativeManageOpts.listen, "listen", ":8080", "native ESM listen address")
@@ -184,7 +185,15 @@ func runNativeInstall(command *cobra.Command, _ []string) error {
 	if len(active) > 0 && !nativeManageOpts.force {
 		return fmt.Errorf("refusing to replace daemon with %d session(s) in state; drain them first or use --force", len(active))
 	}
-	existing, _ := readNativeConfig(paths.config)
+	existing, readErr := readNativeConfig(paths.config)
+	if readErr != nil {
+		if _, statErr := os.Lstat(paths.config); !errors.Is(statErr, os.ErrNotExist) {
+			return readErr
+		}
+	}
+	if err := existing.validateIsolation(runtime.GOOS); err != nil {
+		return err
+	}
 	helper := nativeManageOpts.isolationHelper
 	hosts := nativeManageOpts.isolationHosts
 	if existing.IsolationHelper != "" {
@@ -196,9 +205,12 @@ func runNativeInstall(command *cobra.Command, _ []string) error {
 			hosts = existing.IsolationHosts
 		}
 	}
+	if err := checkNativeIsolationMarker(paths.state, helper); err != nil {
+		return err
+	}
 	if helper != "" {
-		if runtime.GOOS != "linux" || !filepath.IsAbs(helper) || nativeManageOpts.filesystemSandbox {
-			return errors.New("shared isolation requires Linux and an absolute helper socket")
+		if err := validateNativeHelper(runtime.GOOS, helper, hosts, nativeManageOpts.filesystemSandbox); err != nil {
+			return err
 		}
 		if _, err = nativeisolation.NewEgressHandler(hosts); err != nil {
 			return err
@@ -233,10 +245,14 @@ func runNativeInstall(command *cobra.Command, _ []string) error {
 		}
 		environment[key] = value
 	}
+	if _, supplied := labels[core.NativeIsolationLabel]; supplied {
+		return errors.New("native_isolation is managed by --isolation-helper")
+	}
 	if helper != "" {
-		labels["native_isolation"] = "linux-v1"
-	} else {
-		delete(labels, "native_isolation")
+		if labels["os"] != runtime.GOOS {
+			return errors.New("os label conflicts with isolation helper")
+		}
+		labels[core.NativeIsolationLabel] = core.NativeIsolationForOS(runtime.GOOS)
 	}
 	if nativeManageOpts.registrationToken == "" {
 		return errors.New("--registration-token is required")
@@ -248,6 +264,9 @@ func runNativeInstall(command *cobra.Command, _ []string) error {
 	}
 	registration, err := enrollNativeManager(nativeManageOpts.upstream, payload)
 	if err != nil {
+		return err
+	}
+	if err := validateEnrollmentPolicy(labels, registration.Labels); err != nil {
 		return err
 	}
 	token := registration.ConnectionToken
@@ -881,6 +900,9 @@ func runNativeRotateToken(_ *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	if err := cfg.validateIsolation(runtime.GOOS); err != nil {
+		return err
+	}
 	apiKey, err := readLifecycleAPIKey()
 	if err != nil {
 		return err
@@ -906,18 +928,15 @@ func runNativeRotateToken(_ *cobra.Command, _ []string) error {
 	if resp.StatusCode != http.StatusOK {
 		return responseError(resp)
 	}
-	var issued struct {
-		RegistrationToken string `json:"registration_token"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&issued); err != nil {
+	payload, err := nativeRotationPayload(cfg, resp.Body)
+	if err != nil {
 		return err
 	}
-	registration, err := enrollNativeManager(cfg.UpstreamURL, map[string]interface{}{
-		"registration_token": issued.RegistrationToken,
-		"instance_id":        cfg.InstanceID,
-		"name":               cfg.Name,
-	})
+	registration, err := enrollNativeManager(cfg.UpstreamURL, payload)
 	if err != nil {
+		return err
+	}
+	if err := validateEnrollmentPolicy(cfg.Labels, registration.Labels); err != nil {
 		return err
 	}
 	cfg.ConnectionToken = registration.ConnectionToken
@@ -936,6 +955,30 @@ func runNativeRotateToken(_ *cobra.Command, _ []string) error {
 	}
 	fmt.Printf("Connection token rotated and daemon %s restarted\n", nativeServiceName(instance))
 	return nil
+}
+
+func nativeRotationPayload(cfg nativeDaemonConfig, body io.Reader) (map[string]any, error) {
+	var issued struct {
+		RegistrationToken string `json:"registration_token"`
+		Manager           struct {
+			Labels map[string]string `json:"labels"`
+		} `json:"manager"`
+	}
+	if err := json.NewDecoder(body).Decode(&issued); err != nil {
+		return nil, err
+	}
+	if err := validateEnrollmentPolicy(cfg.Labels, issued.Manager.Labels); err != nil {
+		return nil, err
+	}
+	payload := map[string]any{
+		"registration_token": issued.RegistrationToken,
+		"instance_id":        cfg.InstanceID,
+		"name":               cfg.Name,
+	}
+	if cfg.IsolationHelper != "" {
+		payload["labels"] = issued.Manager.Labels
+	}
+	return payload, nil
 }
 
 func runNativeUninstall(_ *cobra.Command, _ []string) error {
@@ -1461,4 +1504,23 @@ func discoverNativeInstances(defaultConfig, pattern string) []nativeInstanceList
 		return entries[i].Instance < entries[j].Instance
 	})
 	return entries
+}
+
+func validateEnrollmentPolicy(expected, received map[string]string) error {
+	if !core.ValidNativeIsolationLabels(received) || expected[core.NativeIsolationLabel] != received[core.NativeIsolationLabel] {
+		return errors.New("enrollment isolation policy mismatch")
+	}
+	return nil
+}
+
+func checkNativeIsolationMarker(state, helper string) error {
+	marker := filepath.Join(state, "isolated")
+	if _, err := os.Lstat(marker); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	data, err := os.ReadFile(marker)
+	if err != nil || helper == "" || string(data) != helper {
+		return errors.New("cannot remove or change helper for isolated state")
+	}
+	return nil
 }

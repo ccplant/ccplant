@@ -73,10 +73,38 @@ func TestNativeIsolationRegistrationCannotDowngrade(t *testing.T) {
 	nativeSessionManagerOptions.configPath = file
 	nativeSessionManagerOptions.isolationHelper = ""
 	require.NoError(t, os.WriteFile(file, []byte(`{"labels":{"native_isolation":"linux-v1"}}`), 0600))
-	require.ErrorContains(t, runNativeSessionManager(NativeSessionManagerCmd, nil), "requires a Linux helper")
+	require.ErrorContains(t, runNativeSessionManager(NativeSessionManagerCmd, nil), "requires a matching helper")
 	require.NoError(t, os.WriteFile(file, []byte(`{"isolation_helper":"/run/test/helper.sock","isolation_https_hosts":["git.example.com"]}`), 0600))
 	cfg, err := readNativeConfig(file)
 	require.NoError(t, err)
 	require.Equal(t, "/run/test/helper.sock", cfg.IsolationHelper)
 	require.Equal(t, []string{"git.example.com"}, cfg.IsolationHosts)
+}
+
+func TestNativeIsolationConfigPolicy(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux"} {
+		trusted := nativeDaemonConfig{}
+		require.NoError(t, trusted.validateIsolation(goos))
+		cfg := nativeDaemonConfig{IsolationHelper: "/run/helper.sock"}
+		require.Error(t, cfg.validateIsolation(goos))
+		for _, policy := range []string{"", "unknown", "linux-v1", "darwin-v1"} {
+			cfg.Labels = map[string]string{"native_isolation": policy}
+			require.Equal(t, policy == goos+"-v1", cfg.validateIsolation(goos) == nil)
+		}
+		expected := map[string]string{"native_isolation": goos + "-v1"}
+		require.Error(t, validateEnrollmentPolicy(expected, nil))
+		require.NoError(t, validateEnrollmentPolicy(expected, expected))
+		require.Error(t, validateNativeHelper(goos, "relative", nil, false))
+		require.Error(t, validateNativeHelper(goos, cfg.IsolationHelper, nil, true))
+		require.Equal(t, goos == "linux", validateNativeHelper(goos, cfg.IsolationHelper, []string{"example.org"}, false) == nil)
+	}
+	require.NoError(t, validateNativeHelper("darwin", "", nil, true))
+}
+
+func TestNativeReinstallRejectsIsolationDowngrade(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "isolated"), []byte("/run/helper.sock"), 0600))
+	require.Error(t, checkNativeIsolationMarker(dir, ""))
+	require.Error(t, checkNativeIsolationMarker(dir, "/other.sock"))
+	require.NoError(t, checkNativeIsolationMarker(dir, "/run/helper.sock"))
 }

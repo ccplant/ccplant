@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"testing"
 	"time"
 
@@ -119,13 +120,20 @@ func TestNativeRunnerAdmission(t *testing.T) {
 	a.ManagerID = "manager"
 	a.AllocationID = "allocation"
 	trusted := NewRunnerWorker(&directCreateRecorder{}, "", "manager", "")
-	isolated := NewRunnerWorker(&isolatedRecorder{}, "", "manager", "")
+	legacy := NewRunnerWorker(&isolatedRecorder{}, "", "manager", "")
+	isolated := NewIsolatedRunnerWorker(&isolatedRecorder{}, "", "manager", "", runtime.GOOS+"-v1")
 	require.True(t, trusted.admitNativeClaim(c, "runner"))
-	for _, v := range []string{"", "unknown", "linux-v1"} {
+	for _, v := range []string{"", "unknown", "linux-v1", "darwin-v1"} {
 		a.Requirements = map[string]string{"native_isolation": v}
 		require.False(t, trusted.admitNativeClaim(c, "runner"))
-		require.Equal(t, v == "linux-v1", isolated.admitNativeClaim(c, "runner"))
+		for _, goos := range []string{"linux", "darwin", "freebsd"} {
+			worker := NewIsolatedRunnerWorker(&isolatedRecorder{}, "", "manager", "", goos+"-v1")
+			require.False(t, legacy.admitNativeClaimForOS(c, "runner", goos))
+			require.Equal(t, v == goos+"-v1", worker.admitNativeClaimForOS(c, "runner", goos))
+		}
+		require.Equal(t, v == runtime.GOOS+"-v1", isolated.admitNativeClaim(c, "runner"))
 	}
+	a.Requirements["native_isolation"] = runtime.GOOS + "-v1"
 	require.False(t, isolated.admitNativeClaim(c, "other"))
 	a.ManagerID = "other"
 	require.False(t, isolated.admitNativeClaim(c, "runner"))
