@@ -15,12 +15,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
 	"github.com/takutakahashi/agentapi-proxy/pkg/agentpolicy"
 	"github.com/takutakahashi/agentapi-proxy/pkg/nativeexecution"
 	"github.com/takutakahashi/agentapi-proxy/pkg/proxybinary"
@@ -174,12 +176,38 @@ func nativeRuntimePath(parts ...string) string {
 	return fallback
 }
 
+func isolatedRuntimePath(name, fallback string) string {
+	if os.Getenv("CCPLANT_ISOLATED") == "1" {
+		return nativeRuntimePath(name, fallback)
+	}
+	return fallback
+}
+
+// CyclePaths returns the message and counter files shared by setup, restart and the CLI.
+func CyclePaths() (string, string) {
+	if runtime.GOOS == "darwin" && os.Getenv("CCPLANT_ISOLATED") == "1" {
+		root := os.Getenv("AGENTAPI_NATIVE_SESSION_ROOT")
+		if filepath.IsAbs(root) {
+			dir := filepath.Join(root, "runtime")
+			return filepath.Join(dir, "CYCLE_ENABLED"), filepath.Join(dir, "CYCLE_COUNT")
+		}
+	}
+	return "/tmp/check/CYCLE_ENABLED", "/tmp/check/CYCLE_COUNT"
+}
+
 func normalizeNativeSettings(settings *sessionsettings.SessionSettings) {
 	root := strings.TrimSpace(os.Getenv("AGENTAPI_NATIVE_SESSION_ROOT"))
 	if root == "" || settings == nil {
 		return
 	}
 	rewrite := func(path string) string {
+		if path == "/tmp/check/CYCLE_ENABLED" {
+			marker, _ := CyclePaths()
+			return marker
+		}
+		if path == acp.ProfileInstructionsPath {
+			return isolatedRuntimePath("acp-profile-instructions", path)
+		}
 		if path == "/home/agentapi" {
 			return runtimeHome
 		}
@@ -211,6 +239,10 @@ func normalizeNativeSettings(settings *sessionsettings.SessionSettings) {
 	}
 	if settings.Env == nil {
 		settings.Env = make(map[string]string)
+	}
+	if runtime.GOOS == "darwin" && os.Getenv("CCPLANT_ISOLATED") == "1" {
+		settings.Env["AGENTAPI_NATIVE_SESSION_ROOT"] = root
+		settings.Env["CCPLANT_ISOLATED"] = "1"
 	}
 	settings.Env["HOME"] = runtimeHome
 	settings.Env["AGENTAPI_WORKDIR"] = envPath("AGENTAPI_WORKDIR", filepath.Dir(workdirRepoPath))
@@ -298,6 +330,9 @@ func (s *Server) runProvisionWithConversation(parent context.Context, settings *
 	githubCredentialsConfigured := s.configureCLIBrokerForSession(settings)
 	delete(settings.Env, "AGENTAPI_KEY")
 	settings.Env["AGENTAPI_PROXY_ENDPOINT"] = "unix:///tmp/ccplant/provisioner.sock"
+	if s.nativeControl != nil {
+		settings.Env["AGENTAPI_PROXY_ENDPOINT"] = "unix://" + s.socketPath
+	}
 	configureAgentGitHubBrokerEnv(settings.Env, githubCredentialsConfigured, os.Getenv("AGENTAPI_NATIVE_SESSION_ROOT"))
 	for _, path := range []string{markerPath, abortedMarkerPath} {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
@@ -323,7 +358,7 @@ func (s *Server) runProvisionWithConversation(parent context.Context, settings *
 
 	// Confirm the generation with the parent before setup or agent execution.
 	// A delayed Pod whose allocation was requeued must never run the old prompt.
-	if err := confirmRuntimeStart(ctx, settings.ParentRuntime); err != nil {
+	if err := s.confirmRuntimeStart(ctx, settings.ParentRuntime); err != nil {
 		s.setStatus(StatusError, fmt.Sprintf("runtime start rejected: %v", err))
 		return
 	}
@@ -377,6 +412,7 @@ func (s *Server) runProvisionWithConversation(parent context.Context, settings *
 
 	opts := sessionsettings.SetupOptions{
 		CompileOptions:            compileOpts,
+		PEMOutputPath:             isolatedRuntimePath("github-app/app.pem", "/tmp/github-app/app.pem"),
 		NotificationSubscriptions: nativeRuntimePath("notification-subscriptions-source", "/notification-subscriptions-source"),
 		NotificationsDir:          filepath.Join(runtimeHome, "notifications"),
 		RegisterMarketplaces:      true,
@@ -735,11 +771,14 @@ func (s *Server) runProvisionWithConversation(parent context.Context, settings *
 		s.setStatus(StatusError, "agent process stopped before ready")
 		return
 	}
-	s.agentWorkers.Add(1)
-	go func() {
-		defer s.agentWorkers.Done()
-		retryScheduleSessionSuspendFromReady(ctx, settings.Session.ID, readySuspendRetryInitial, readySuspendRetryMax)
-	}()
+	// Private Darwin sessions are ephemeral and have no suspend endpoint.
+	if s.nativeControl == nil {
+		s.agentWorkers.Add(1)
+		go func() {
+			defer s.agentWorkers.Done()
+			retryScheduleSessionSuspendFromReady(ctx, settings.Session.ID, readySuspendRetryInitial, readySuspendRetryMax)
+		}()
+	}
 
 	// ── Step 11: launch acp-posts subprocess if SlackParams provided ─────────
 	if settings.SlackParams != nil && settings.SlackParams.Channel != "" {
@@ -1577,6 +1616,9 @@ func (s *Server) runFilesSync(ctx context.Context, settings *sessionsettings.Ses
 	// through the session's sandbox HTTP proxy, which may reject or strip the
 	// session-scoped Authorization header.
 	client := &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	if s.nativeControl != nil {
+		client.Transport = s.nativeControl.Transport
+	}
 
 	// Track last hash per file path to detect changes.
 	lastHashes := make(map[string]string, len(watchedPaths))
@@ -1870,6 +1912,18 @@ func (s *Server) buildAgentCommand(settings *sessionsettings.SessionSettings, en
 	}
 
 	acpArgs := append(append([]string{"acp-server"}, listenArgs...), settings.Startup.ACPCapabilityArgs()...)
+	if s.nativeFence != nil && (agentType == "claude-acp" || agentType == "codex-acp") {
+		// An omitted flag would probe the container-only /tmp/check mount.
+		instructions := os.DevNull
+		profile := isolatedRuntimePath("acp-profile-instructions", acp.ProfileInstructionsPath)
+		for _, file := range settings.Files {
+			if file.Path == profile {
+				instructions = profile
+				break
+			}
+		}
+		acpArgs = append(acpArgs, "--instructions-file", instructions)
+	}
 	switch agentType {
 	case "claude-acp":
 		// Start the acp-server bridge that wraps claude-agent-acp (ACP agent) via stdio.
@@ -2941,6 +2995,9 @@ func (s *Server) startIsolatedAgent(ctx context.Context, cmd *exec.Cmd) error {
 	}
 	req.Header.Set("Authorization", "Bearer "+os.Getenv("PROVISIONER_TOKEN"))
 	client := http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if s.nativeControl != nil {
+		client.Transport = s.nativeControl.Transport
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err

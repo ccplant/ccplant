@@ -5,13 +5,9 @@ package api_test
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -36,13 +32,6 @@ type isolationReport struct {
 	Device     uint64
 	Namespaces map[string]string
 	Error      string
-}
-
-func isolationCheck(t *testing.T, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
 }
 
 func isolationNamespaces(t *testing.T) map[string]string {
@@ -184,60 +173,6 @@ func isolationPath(t *testing.T, path string) {
 	}
 }
 
-func startIsolationProcess(t *testing.T, ctx context.Context, cmd *exec.Cmd, stage string, ready func() bool) {
-	t.Helper()
-	// Discard subprocess output to avoid exposing credentials.
-	isolationCheck(t, cmd.Start())
-	done := make(chan struct{})
-	go func() { _ = cmd.Wait(); close(done) }()
-	t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
-	awaitNative(t, ctx, stage, func() bool {
-		select {
-		case <-done:
-			t.Fatalf("%s: process exited early (%s)", stage, cmd.ProcessState)
-		default:
-		}
-		return ready()
-	})
-}
-
-type isolationAPI struct {
-	base, token string
-	client      http.Client
-}
-
-func (a isolationAPI) call(ctx context.Context, method, path string, body []byte, want int) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, method, a.base+path, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	ts := strconv.FormatInt(time.Now().Unix(), 10)
-	mac := hmac.New(sha256.New, []byte(a.token))
-	fmt.Fprintf(mac, "%s\n%s\n%s\n", method, path, ts)
-	mac.Write(body)
-	req.Header.Set("X-Timestamp", ts)
-	req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := a.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != want {
-		return nil, fmt.Errorf("%s %s: %s, want %d", method, path, resp.Status, want)
-	}
-	return io.ReadAll(resp.Body)
-}
-
-func isolationUID(t *testing.T, key string) int {
-	n, err := strconv.Atoi(os.Getenv(key))
-	isolationCheck(t, err)
-	if n < 10000 || n > 1000000000 {
-		t.Fatalf("invalid reserved UID for %s", key)
-	}
-	return n
-}
-
 func TestNativeIsolation(t *testing.T) {
 	args := flag.Args()
 	if os.Getuid() != 0 && len(args) >= 2 && os.Args[0] == probePath {
@@ -304,40 +239,11 @@ func TestNativeIsolation(t *testing.T) {
 	if err != nil || !strings.HasSuffix(strings.TrimSpace(string(out)), " "+version) {
 		t.Fatal("ccplant --version failed or mismatched")
 	}
-	socket := root + "/helper.sock"
-	h := exec.Command(helper, "--directory", root, "--cgroup", pool, "--binary", binary, "--tools", tools, "--manager-uid", strconv.Itoa(manager), "--first-uid", strconv.Itoa(first), "--slots", "2")
-	h.Dir = root
-	h.Env = []string{"PATH=/usr/bin:/bin", "TMPDIR=" + root}
-	startIsolationProcess(t, ctx, h, "helper socket", func() bool {
-		fi, err := os.Stat(socket)
-		return err == nil && int(fi.Sys().(*syscall.Stat_t).Uid) == manager
-	})
-	listen := func() net.Listener {
-		l, err := net.Listen("tcp4", "127.0.0.1:0")
-		isolationCheck(t, err)
-		return l
-	}
-	canary := listen()
-	defer canary.Close()
-	l := listen()
-	addr := l.Addr().String()
-	isolationCheck(t, l.Close())
-	api := isolationAPI{base: "http://" + addr, token: hex.EncodeToString(randBytes(t)), client: http.Client{Timeout: 25 * time.Second, Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
-	config, err := json.Marshal(map[string]string{"listen": addr, "upstream_url": api.base, "connection_token": api.token, "state_dir": home + "/state", "binary_path": binary})
-	isolationCheck(t, err)
-	cfg := home + "/config.json"
-	isolationCheck(t, os.WriteFile(cfg, config, 0600))
-	isolationCheck(t, os.Chown(cfg, manager, manager))
-	cmd := exec.Command(binary, "native-session-manager", "--config", cfg, "--isolation-helper", socket)
-	cmd.Dir = home
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + home, "TMPDIR=" + home, "GIT_ALLOW_PROTOCOL=file", "NATIVE_MANAGER_CANARY=" + hex.EncodeToString(randBytes(t))}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(manager), Gid: uint32(manager)}}
-	startIsolationProcess(t, ctx, cmd, "isolated manager", func() bool { _, err := api.call(ctx, "GET", "/healthz", nil, 200); return err == nil })
-	runIsolationSessions(t, ctx, api, pool, first, canary.Addr().String())
+	api, address := startIsolationManager(t, ctx, root, home, helper, binary, tools, manager, first, nil, "--cgroup", pool)
+	runIsolationSessions(t, ctx, api, pool, first, address)
 }
 
 func runIsolationSessions(t *testing.T, ctx context.Context, api isolationAPI, pool string, first int, address string) {
-	const sessions = "/api/v1/sessions"
 	host := isolationNamespaces(t)
 	type lease struct {
 		id, marker, group string
@@ -368,22 +274,8 @@ func runIsolationSessions(t *testing.T, ctx context.Context, api isolationAPI, p
 	create := func(marker string) lease {
 		t.Helper()
 		wrapper := fmt.Sprintf("exec %s %s -- %s %s {{ .Command }}", probePath, probeTest, marker, address)
-		payload, err := json.Marshal(map[string]any{
-			"session": map[string]string{"user_id": "native-" + marker, "agent_type": "pi"},
-			"startup": map[string]string{"command_wrapper_template": wrapper},
-		})
-		isolationCheck(t, err)
 		start := time.Now()
-		data, err := api.call(ctx, "POST", sessions, payload, 201)
-		isolationCheck(t, err)
-		var response struct {
-			ID string `json:"session_id"`
-		}
-		isolationCheck(t, json.Unmarshal(data, &response))
-		id := response.ID
-		if id == "" {
-			t.Fatal("missing session id")
-		}
+		id := api.create(t, ctx, "native-"+marker, wrapper)
 		r := probe(id, marker)
 		group := pool + "/native-" + strconv.Itoa(r.UID)
 		fd := detachedChild(t, group, marker)

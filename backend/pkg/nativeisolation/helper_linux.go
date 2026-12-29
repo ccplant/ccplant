@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -22,15 +21,6 @@ import (
 
 	"golang.org/x/sys/unix"
 )
-
-type Policy struct {
-	Directory, Cgroup, Binary, Tools string
-	Manager, FirstUID, Slots         int
-}
-
-type request struct{ Runner, Token string }
-
-var identifier = regexp.MustCompile("^[a-zA-Z0-9_-]{1,96}$")
 
 func peer(c *net.UnixConn, uid int) error {
 	raw, err := c.SyscallConn()

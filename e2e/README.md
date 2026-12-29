@@ -556,3 +556,31 @@ systemd-run --wait --pipe --collect --unit="pr${pr}-native-$$" \
 ```
 
 テストは unit 内に driver と pool を作り、一時状態を終了時に削除します。systemd が unit 内の残存プロセスと cgroup を回収します。タイムアウト時の残存ファイルを含め、実行後は配置した PR 専用ディレクトリを破棄してください。
+
+### api.session.native-isolation-darwin
+
+外部接続を切った使い捨て macOS 検証機専用です。実ユーザーのデータ、認証情報、稼働中のサービスがない環境で実施します。root 管理下で、この試験専用の未使用・未登録の数値 UID/GID ペアを 3 組予約します。各組は UID と GID が同じ値で、管理用の `$manager` とセッション用の `$first`、`$first + 1` は互いに異なる 10000 以上の値とし、65534 は使いません。他の試験と共用しないでください。
+
+同一リビジョンのリポジトリルートで対象の CPU に合わせてビルドします。以下は Apple Silicon 用です。Intel では `GOARCH=amd64` に変更します。
+
+```bash
+export CGO_ENABLED=0 GOOS=darwin GOARCH=arm64
+(cd backend && mise x go@1.26.11 -- go build -o ccplant ./cmd/ccplant &&
+ mise x go@1.26.11 -- go build -o native-helper ./cmd/native-helper)
+(cd e2e && mise x go@1.26.11 -- go test -tags=e2e -c -o native.test ./scenarios/api)
+```
+
+検証機の `/private/var/ccplant-e2e/` に `ccplant`、`native-helper`、`native.test` を配置します。ディレクトリとファイルは root 所有の 0755、祖先も root 所有で group/other 書き込み不可とし、シンボリックリンクや書き込みを許可する ACL を使いません。root シェルで予約した値を指定して実行します。
+
+```bash
+umask 022
+/usr/bin/env -i PATH=/usr/bin:/bin E2E_PARAM_LIVE_SESSION=true \
+  E2E_NATIVE_DISPOSABLE=reserved-uid-gid \
+  E2E_NATIVE_MANAGER_UID="${manager:?}" E2E_NATIVE_FIRST_UID="${first:?}" \
+  /private/var/ccplant-e2e/native.test -test.v -test.count=1 \
+  -test.run='^TestNativeIsolationDarwin$' -test.timeout=4m
+```
+
+試験は実際の helper、非特権 Native Manager、provisioner を起動し、コマンドラッパー経由でテスト自身を Unix ソケット上の模擬エージェントとして実行します。接続トークンは毎回生成します。同一所有者の A/B 間で HOME、TMPDIR、作業ディレクトリのマーカーを照合し、相手の絶対パスの読み書き、相手プロセスへのシグナル権限確認、ホストのループバックへの接続が拒否されることを検証します。A の削除後、setsid した子を含むプロセスと作業領域の消滅、B の応答、A の UID を再利用した C に古いマーカーがないことを確認します。
+
+前提条件や sandbox の検証に失敗すると試験も失敗します。trusted モードへの切り替えはありません。終了時にセッション、起動したプロセス、一時領域を回収します。helper の恒久ロックは保持します。回収失敗やタイムアウト時は対象の UID/GID を再利用せず、隔離された作業領域と helper の管理記録を保全してください。

@@ -1485,6 +1485,16 @@ scenarios:
     capabilities: [native-session-manager, delegated-cgroup-v2]
     parameters:
       live_session: true
+  - id: api.session.native-isolation-darwin
+    category: session
+    description: 使い捨て macOS 上で同一所有者のセッション間のファイル、プロセス、通信の分離と UID 再利用を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestNativeIsolationDarwin
+    timeout: 4m
+    capabilities: [native-session-manager, disposable-darwin-root]
+    parameters:
+      live_session: true
   - id: api.session.native-state-machine
     category: session
     description: Native manager の session log 経路を確認し、終了中に再起動してプロセス、保存状態、proxy route が消失することを確認する

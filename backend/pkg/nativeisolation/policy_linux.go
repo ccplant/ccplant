@@ -4,30 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 )
-
-func trustedPath(path string) error {
-	if !filepath.IsAbs(path) || path != filepath.Clean(path) {
-		return fmt.Errorf("require clean absolute path %q", path)
-	}
-	for {
-		fi, err := os.Lstat(path)
-		if err != nil {
-			return err
-		}
-		if fi.Sys().(*syscall.Stat_t).Uid != 0 || fi.Mode()&0022 != 0 || fi.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("unsafe helper path %s", path)
-		}
-		if path == "/" {
-			return nil
-		}
-		path = filepath.Dir(path)
-	}
-}
 
 // The operator reserves a pool outside account, DynamicUser, and subordinate
 // ranges. Reject local account collisions and processes already using it.

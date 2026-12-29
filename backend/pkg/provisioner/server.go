@@ -61,6 +61,7 @@ type StatusResponse struct {
 // Server is the agent-provisioner HTTP server.
 type Server struct {
 	nativeFence       *os.File
+	nativeControl     *http.Client
 	lifecycleMu       sync.Mutex
 	unpromptedSuspend *sessionsettings.SessionSettings // protected by lifecycleMu; never accepted from a request
 	processMu         sync.Mutex                       // Orders ready and exit notifications.
@@ -459,7 +460,7 @@ func (s *Server) handleCLIBroker(w http.ResponseWriter, r *http.Request) {
 			upstream.Header.Set(name, value)
 		}
 	}
-	resp, err := http.DefaultClient.Do(upstream)
+	resp, err := s.client().Do(upstream)
 	if err != nil {
 		http.Error(w, "CLI broker upstream request failed", http.StatusBadGateway)
 		return

@@ -575,7 +575,7 @@ func TestConfirmRuntimeStartRejectsFencedGeneration(t *testing.T) {
 		w.WriteHeader(http.StatusConflict)
 	}))
 	defer parent.Close()
-	err := confirmRuntimeStart(context.Background(), &sessionsettings.ParentRuntimeConfig{Enabled: true, Endpoint: parent.URL, SessionID: "session", Token: "token", Generation: 2})
+	err := (&Server{}).confirmRuntimeStart(context.Background(), &sessionsettings.ParentRuntimeConfig{Enabled: true, Endpoint: parent.URL, SessionID: "session", Token: "token", Generation: 2})
 	if err == nil {
 		t.Fatal("fenced runtime was allowed to provision")
 	}

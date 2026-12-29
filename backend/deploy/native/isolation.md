@@ -7,7 +7,7 @@ No VM, container runtime or root filesystem image is involved.
 | Host | Direct execution | Shared execution |
 | --- | --- | --- |
 | Linux amd64 or arm64 | Trusted host by default | Explicit helper socket, kernel isolation and reserved identities required |
-| macOS | Trusted LaunchAgent, optional filesystem profile | Rejected. Signed helper, Mach services, GUI, Keychain, process visibility, resource limits and Xcode cleanup remain unverified |
+| macOS | Trusted LaunchAgent, optional filesystem profile | [Experimental darwin-v1](macos.md), offline workloads only. Privileged cross-UID Darwin E2E verification **PENDING** |
 | Other systems | Outside this deployment guide | Rejected |
 
 The host administrator, kernel, manager, helper and read-only toolchain are
@@ -19,6 +19,8 @@ attachments and Docker are unsupported. Kernel vulnerabilities, timing channels,
 host-wide pressure and malicious administrators remain risks.
 
 ## Prepare a Linux host
+
+The remaining instructions apply to Linux only.
 
 Use a modern merged-/usr host with unified cgroup v2, clone3 into a cgroup,
 cgroup.kill, private PID, network, IPC, UTS, mount and cgroup namespaces,
@@ -103,11 +105,13 @@ device scheduler. Size the pool to leave capacity for the manager and OS.
 
 Start the helper first. Use a fresh manager state directory. Add
 `--isolation-helper /run/ccplant-native/helper.sock` to the documented
-`native install` or `native-session-manager` command. Equivalent daemon JSON
-fields follow.
+`native install` or `native-session-manager` command. With `--config`, include both
+the helper path and matching OS label in the daemon JSON. The flag cannot
+supply a missing helper or override a different path.
 
 ```json
 {
+  "labels": {"native_isolation": "linux-v1"},
   "isolation_helper": "/run/ccplant-native/helper.sock",
   "isolation_https_hosts": []
 }

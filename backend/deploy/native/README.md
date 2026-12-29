@@ -1,8 +1,8 @@
 # Native External Session Manager
 
-The default direct-process mode requires a dedicated Linux or macOS host for one user or a mutually trusted team. For Linux shared execution, see [opt-in native isolation](isolation.md) before installation. The macOS filesystem profile is a trusted-host safeguard only.
+The default direct-process mode requires a dedicated Linux or macOS host for one user or a mutually trusted team. For experimental shared execution, see [Linux isolation](isolation.md) or the [macOS operator guide](macos.md). Privileged cross-UID Darwin E2E verification is **PENDING**. The optional LaunchAgent filesystem profile alone is a trusted-host safeguard.
 
-## One-command installation
+## One-command installation for trusted hosts
 
 Use the management command to register the machine with the parent proxy, install the daemon, start it, and verify both local health and the parent heartbeat:
 
@@ -35,6 +35,6 @@ private state directory. Labels such as
 `os`, `arch`, and `pool` are submitted during enrollment. A session tag such
 as `allocator.os=linux` is matched against those labels.
 
-On Linux, copy `agentapi-native.service` to `/etc/systemd/system/`, create the `agentapi` user and `/etc/agentapi-native/environment` with mode `0600`, then enable the unit. On macOS, replace all `REPLACE_*` values in the plist, store it as `~/Library/LaunchAgents/com.agentapi.native.plist`, and load it with `launchctl bootstrap gui/$(id -u) ...`.
+On Linux, copy `agentapi-native.service` to `/etc/systemd/system/`, create the `agentapi` user and `/etc/agentapi-native/environment` with mode `0600`, then enable the unit. On macOS, replace all `REPLACE_*` values in `com.agentapi.native.plist`, store it as `~/Library/LaunchAgents/com.agentapi.native.plist`, and load it with `launchctl bootstrap gui/$(id -u) ...`.
 
 Each session is placed below `<state-dir>/sessions/<session-id>/`, with independent `home`, `workdir`, ports, logs, and persisted runtime state. Deleting the public session terminates the provisioner process group and removes that directory.

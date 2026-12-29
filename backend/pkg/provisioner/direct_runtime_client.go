@@ -703,11 +703,11 @@ func minDuration(left, right time.Duration) time.Duration {
 	return right
 }
 
-func confirmRuntimeStart(ctx context.Context, cfg *sessionsettings.ParentRuntimeConfig) error {
+func (s *Server) confirmRuntimeStart(ctx context.Context, cfg *sessionsettings.ParentRuntimeConfig) error {
 	if cfg == nil || !cfg.Enabled {
 		return nil
 	}
-	client, err := newPullHTTPClient(ctx, os.Getenv("NODE_EXTRA_CA_CERTS"))
+	client, err := s.pullClient(ctx, os.Getenv("NODE_EXTRA_CA_CERTS"))
 	if err != nil {
 		return err
 	}

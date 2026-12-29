@@ -586,66 +586,79 @@ func TestPoolGlobalOverrideCannotOutliveGrant(t *testing.T) {
 }
 
 func TestNativeIsolationRouting(t *testing.T) {
-	ctx := context.Background()
-	subject := Subject{Type: SubjectUser, ID: "alice"}
-	labels := func(v string) map[string]string { return map[string]string{NativeIsolationLabel: v} }
-	pool := &LogicalPool{Name: "linux", Enabled: true, Labels: labels("linux-v1")}
-	good, plain := directManager("good"), directManager("plain")
-	good.Labels = labels("linux-v1")
-	store := &resolverStore{
-		managers: []*Manager{plain, good}, pools: []*LogicalPool{pool},
-		suppliers: []*PoolSupplier{{Pool: "linux", ManagerID: "plain", Enabled: true, Labels: labels("linux-v1")}, {Pool: "linux", ManagerID: "good", Enabled: true}},
-		bindings:  []*Binding{{Pool: "linux", SubjectType: SubjectUser, SubjectID: "alice", Enabled: true}},
-	}
-	live := resolverLiveness{"good": true, "plain": true}
-	r := NewResolver(store, 0).WithLocalFallback(true).WithManagerLiveness(live)
-	_, trace, err := r.ResolveWithTrace(ctx, subject, "linux", nil)
-	require.NoError(t, err)
-	require.Equal(t, 1, trace.Candidates[0].HealthySuppliers)
-	route, err := r.ResolveRoute(ctx, subject, RouteRequest{RequestedPool: "linux"})
-	require.NoError(t, err)
-	require.Equal(t, []*Manager{good}, route.Managers())
-	require.NoError(t, r.RevalidateRoute(ctx, subject, route))
-	a := &Allocation{}
-	PinNativeIsolation(route, a)
-	require.Equal(t, "linux-v1", a.Requirements[NativeIsolationLabel])
-	for _, name := range []string{"", "linux"} {
-		denied, err := r.ResolveRoute(ctx, subject, RouteRequest{RequestedPool: name, RequiredManagerID: "plain"})
-		require.NoError(t, err)
-		require.Nil(t, denied)
-	}
-	unavailable := func() {
-		t.Helper()
-		pools, err := r.AvailablePools(ctx, subject)
-		require.NoError(t, err)
-		require.Empty(t, pools)
-		denied, err := r.ResolveRoute(ctx, subject, RouteRequest{RequestedPool: "linux"})
-		require.Error(t, err)
-		require.Nil(t, denied)
-		denied, err = r.ResolveRoute(ctx, subject, RouteRequest{Tags: map[string]string{"allocator.native_isolation": "linux-v1"}})
-		require.NoError(t, err)
-		require.Nil(t, denied)
-		require.ErrorIs(t, r.RevalidateRoute(ctx, subject, route), ErrUnauthorized)
-	}
-	live["good"] = false
-	unavailable()
-	live["good"] = true
-	good.Labels = nil
-	unavailable()
-	for _, invalid := range []string{"", "linux-v2"} {
-		good.Labels = labels(invalid)
-		unavailable()
-		pool.Labels = labels(invalid)
-		unavailable()
-		pool.Labels = labels("linux-v1")
-	}
-	good.Labels = labels("linux-v1")
-	pool.Labels = nil
-	require.ErrorIs(t, r.RevalidateRoute(ctx, subject, route), ErrUnauthorized)
-	for _, value := range []string{"", "linux-v2", "linux-v1"} {
-		denied, err := r.ResolveRoute(ctx, subject, RouteRequest{Tags: map[string]string{"allocator.native_isolation": value}})
-		require.NoError(t, err)
-		require.Nil(t, denied)
+	for _, policy := range []string{"linux-v1", "darwin-v1"} {
+		t.Run(policy, func(t *testing.T) {
+			ctx := context.Background()
+			subject := Subject{Type: SubjectUser, ID: "alice"}
+			labels := func(v string) map[string]string { return map[string]string{NativeIsolationLabel: v} }
+			pool := &LogicalPool{Name: "linux", Enabled: true, Labels: labels(policy)}
+			good, plain := directManager("good"), directManager("plain")
+			good.Labels = labels(policy)
+			store := &resolverStore{
+				managers: []*Manager{plain, good}, pools: []*LogicalPool{pool},
+				suppliers: []*PoolSupplier{{Pool: "linux", ManagerID: "plain", Enabled: true, Labels: labels(policy)}, {Pool: "linux", ManagerID: "good", Enabled: true}},
+				bindings:  []*Binding{{Pool: "linux", SubjectType: SubjectUser, SubjectID: "alice", Enabled: true}},
+			}
+			live := resolverLiveness{"good": true, "plain": true}
+			r := NewResolver(store, 0).WithLocalFallback(true).WithManagerLiveness(live)
+			_, trace, err := r.ResolveWithTrace(ctx, subject, "linux", nil)
+			require.NoError(t, err)
+			require.Equal(t, 1, trace.Candidates[0].HealthySuppliers)
+			route, err := r.ResolveRoute(ctx, subject, RouteRequest{RequestedPool: "linux"})
+			require.NoError(t, err)
+			require.Equal(t, []*Manager{good}, route.Managers())
+			require.NoError(t, r.RevalidateRoute(ctx, subject, route))
+			a := &Allocation{}
+			PinNativeIsolation(route, a)
+			require.Equal(t, policy, a.Requirements[NativeIsolationLabel])
+			for _, name := range []string{"", "linux"} {
+				denied, err := r.ResolveRoute(ctx, subject, RouteRequest{RequestedPool: name, RequiredManagerID: "plain"})
+				require.NoError(t, err)
+				require.Nil(t, denied)
+			}
+			unavailable := func() {
+				t.Helper()
+				pools, err := r.AvailablePools(ctx, subject)
+				require.NoError(t, err)
+				require.Empty(t, pools)
+				fallback, err := r.ResolveRoute(ctx, subject, RouteRequest{})
+				require.NoError(t, err)
+				require.Nil(t, fallback)
+				denied, err := r.ResolveRoute(ctx, subject, RouteRequest{RequestedPool: "linux"})
+				require.Error(t, err)
+				require.Nil(t, denied)
+				denied, err = r.ResolveRoute(ctx, subject, RouteRequest{Tags: map[string]string{"allocator.native_isolation": policy}})
+				require.NoError(t, err)
+				require.Nil(t, denied)
+				require.ErrorIs(t, r.RevalidateRoute(ctx, subject, route), ErrUnauthorized)
+			}
+			live["good"] = false
+			unavailable()
+			live["good"] = true
+			other := map[string]string{"linux-v1": "darwin-v1", "darwin-v1": "linux-v1"}[policy]
+			good.Labels = labels(other)
+			unavailable()
+			pool.Labels = labels(other)
+			require.ErrorIs(t, r.RevalidateRoute(ctx, subject, route), ErrUnauthorized)
+			pool.Labels = labels(policy)
+			good.Labels = nil
+			unavailable()
+			for _, invalid := range []string{"", "linux-v2"} {
+				good.Labels = labels(invalid)
+				unavailable()
+				pool.Labels = labels(invalid)
+				unavailable()
+				pool.Labels = labels(policy)
+			}
+			good.Labels = labels(policy)
+			pool.Labels = nil
+			require.ErrorIs(t, r.RevalidateRoute(ctx, subject, route), ErrUnauthorized)
+			for _, value := range []string{"", "linux-v2", policy} {
+				denied, err := r.ResolveRoute(ctx, subject, RouteRequest{Tags: map[string]string{"allocator.native_isolation": value}})
+				require.NoError(t, err)
+				require.Nil(t, denied)
+			}
+		})
 	}
 }
 

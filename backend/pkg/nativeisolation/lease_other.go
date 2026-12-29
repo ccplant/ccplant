@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build !linux && !darwin
 
 package nativeisolation
 
@@ -7,7 +7,7 @@ import (
 	"net/http"
 )
 
-var unsupported = errors.New("shared native isolation is only supported on Linux")
+var unsupported = errors.New("shared native isolation is unsupported on this platform")
 
 func Check(string) error                                           { return unsupported }
 func Init() error                                                  { return unsupported }

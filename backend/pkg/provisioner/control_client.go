@@ -91,7 +91,7 @@ func runSessionControlClient(ctx context.Context, client *http.Client, cfg PullC
 	localClient := unixSocketHTTPClient(localAgentSocketPath())
 	cursorPath := os.Getenv("SESSION_CONTROL_CURSOR_FILE")
 	if cursorPath == "" {
-		cursorPath = "/workspace/.agentapi-session-control-cursor"
+		cursorPath = isolatedRuntimePath(".agentapi-session-control-cursor", "/workspace/.agentapi-session-control-cursor")
 	}
 	cursorBytes, _ := os.ReadFile(cursorPath)
 	cursor := strings.TrimSpace(string(cursorBytes))

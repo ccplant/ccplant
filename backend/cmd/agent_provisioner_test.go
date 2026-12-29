@@ -88,3 +88,14 @@ func TestPreparePersistentSessionForTerminationSuspendsAfterSuccessfulBackup(t *
 		t.Fatalf("steps = %#v err = %v", steps, err)
 	}
 }
+
+func TestIsolatedProvisionerSkipsMountedInstructions(t *testing.T) {
+	// Resolving the destination home would fail before reading any host files.
+	t.Setenv("HOME", "")
+	if err := installAgentInstructions(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := installAgentInstructions(false); err == nil {
+		t.Fatal("non-isolated provisioner skipped instruction setup")
+	}
+}

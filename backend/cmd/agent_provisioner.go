@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -87,7 +88,11 @@ func init() {
 }
 
 func runAgentProvisioner(cmd *cobra.Command, args []string) error {
-	if err := installAgentInstructions(); err != nil {
+	isolated, err := cmd.Flags().GetBool("isolated-launch")
+	if err != nil {
+		return err
+	}
+	if err := installAgentInstructions(isolated); err != nil {
 		return err
 	}
 	port, err := cmd.Flags().GetInt("port")
@@ -124,7 +129,13 @@ func runAgentProvisioner(cmd *cobra.Command, args []string) error {
 	} else {
 		srv = provisioner.NewWithHost(host, port, settingsFile)
 	}
-	if isolated, _ := cmd.Flags().GetBool("isolated-launch"); isolated {
+	if isolated {
+		if runtime.GOOS == "darwin" {
+			if socketPath == "" || socketPath != os.Getenv("PROVISIONER_LOCAL_SOCKET") || cmd.Flags().Changed("lifecycle-port") {
+				return errors.New("isolated Darwin provisioner requires private sockets")
+			}
+			srv.ConfigureNativeControlSocket(filepath.Join(filepath.Dir(socketPath), "control.sock"))
+		}
 		syscall.CloseOnExec(3)
 		srv.SetNativeLaunchFence(os.NewFile(3, "launch"))
 	}
@@ -264,7 +275,11 @@ func terminationSessionID() string {
 	return os.Getenv("AGENTAPI_SESSION_ID")
 }
 
-func installAgentInstructions() error {
+func installAgentInstructions(isolated bool) error {
+	// Isolated sessions receive instructions through their provision settings.
+	if isolated {
+		return nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return fmt.Errorf("resolve home directory for agent instructions: %w", err)

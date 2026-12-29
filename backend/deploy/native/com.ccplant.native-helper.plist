@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.ccplant.native-helper</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/private/var/ccplant-bin/native-helper</string>
+    <string>--directory</string><string>/private/var/ccplant</string>
+    <string>--binary</string><string>/private/var/ccplant-bin/ccplant</string>
+    <string>--tools</string><string>/private/var/ccplant-tools</string>
+    <string>--manager-uid</string><string>REPLACE_MANAGER_UID</string>
+    <string>--first-uid</string><string>80000</string>
+    <string>--slots</string><string>2</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+</dict>
+</plist>
