@@ -2,7 +2,9 @@ package controllers
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"net/http"
 	"strings"
 	"time"
@@ -105,5 +107,113 @@ func (c *SessionProfileController) migrateProfileCompatibleAPI(ctx context.Conte
 		return echo.NewHTTPError(http.StatusConflict, "could not save migrated settings secrets; reload and try again")
 	}
 	config.SetCompatibleAPISecretIDs(references)
+	return nil
+}
+
+// bindProfileInputs stages one scoped Secret per inline input before the
+// versioned profile write. Existing mappings are retained only for unchanged
+// values in the same scope.
+func (c *SessionProfileController) bindProfileInputs(ctx context.Context, p *entities.SessionProfile, cfg *entities.SessionProfileConfig, requested []entities.SecretBinding, version int) error {
+	previous := p.Config()
+	owner := entities.SlackPostingSettingsOwner(p, *cfg)
+	if len(previous.SecretBindings) > 0 && owner != entities.SlackPostingSettingsOwner(p, previous) {
+		return echo.ErrConflict
+	}
+	appender, ok := c.settingsRepo.(repositories.SettingsSecretAppender)
+	if !ok && len(requested) == 0 && len(previous.SecretBindings) == 0 {
+		return nil
+	}
+	if !ok {
+		return echo.ErrForbidden
+	}
+	values := map[entities.SecretTarget]string{}
+	for name, connection := range map[string]*modelprovider.Connection{"codex_api_key": cfg.CodexConnection(), "claude_api_key": cfg.ClaudeConnection(), "pi_api_key": cfg.PiConnection()} {
+		if connection != nil && connection.APIKey != "" {
+			values[entities.SecretTarget{Kind: "credential", Name: name}] = connection.APIKey
+		}
+	}
+	for k, v := range cfg.Environment() {
+		values[entities.SecretTarget{Kind: "env", Name: k}] = v
+	}
+	for _, f := range cfg.ProfileFiles() {
+		if f.Content != "" && (f.Permissions == "" || f.Permissions == "0600" || f.Permissions == "0400") {
+			values[entities.SecretTarget{Kind: "file", Name: f.Path}] = f.Content
+		}
+	}
+	if servers := cfg.MCPServers(); servers != nil {
+		for name, m := range servers.Servers() {
+			for k, v := range m.Env() {
+				values[entities.SecretTarget{Kind: "mcp_env", Server: name, Name: k}] = v
+			}
+			for k, v := range m.Headers() {
+				values[entities.SecretTarget{Kind: "mcp_header", Server: name, Name: k}] = v
+			}
+		}
+	}
+	if len(values) == 0 && len(requested) == 0 {
+		return nil
+	}
+	stored, err := c.settingsRepo.FindByName(settingsaccess.Profile(ctx, owner), owner)
+	if errors.Is(err, repositories.ErrSettingsNotFound) {
+		stored = entities.NewSettings(owner)
+	} else if err != nil || stored == nil {
+		return echo.ErrConflict
+	}
+	cfg.SecretBindings = nil
+	for _, b := range requested {
+		if _, ok := auth.AuthorizeSettingsSecret(ctx, owner, b.SecretID, entities.PermissionSettingsSecretUse); !ok {
+			return echo.ErrForbidden
+		}
+		if _, ok := stored.SecretValue(b.SecretKeyRef); !ok {
+			return echo.ErrBadRequest
+		}
+		delete(values, b.SecretTarget)
+		cfg.SecretBindings = append(cfg.SecretBindings, b)
+	}
+	if err := cfg.ResolveProfileBindings(stored); err != nil {
+		return echo.ErrBadRequest
+	}
+	for _, b := range previous.SecretBindings {
+		if value, exists := values[b.SecretTarget]; exists {
+			if old, found := stored.SecretValue(b.SecretKeyRef); found && old == value {
+				cfg.SecretBindings = append(cfg.SecretBindings, b)
+				delete(values, b.SecretTarget)
+			}
+		}
+	}
+	// Never copy personal inline data into team settings when the profile
+	// merely selects that team for its runtime settings.
+	ownScope := p.UserID()
+	if p.Scope() == entities.ScopeTeam {
+		ownScope = p.TeamID()
+	}
+	if len(values) > 0 && owner != ownScope {
+		return echo.NewHTTPError(http.StatusConflict, "select a Secret in the target scope before changing settings scope")
+	}
+	var additions []entities.SecretSetting
+	var grants []auth.SettingsSecretGrant
+	for target, value := range values {
+		if value == "" {
+			continue
+		}
+		seed := fmt.Sprintf("%q/%q/%d/%q/%q/%q", owner, p.ID(), version, target.Kind, target.Server, target.Name)
+		id := "sec_" + strings.ReplaceAll(uuid.NewSHA1(uuid.NameSpaceOID, []byte(seed)).String(), "-", "")
+		grant, allowed := auth.AuthorizeSettingsSecret(ctx, owner, id, entities.PermissionSettingsSecretCreate)
+		if !allowed {
+			return echo.ErrForbidden
+		}
+		if _, allowed = auth.AuthorizeSettingsSecret(ctx, owner, id, entities.PermissionSettingsSecretUse); !allowed {
+			return echo.ErrForbidden
+		}
+		now := time.Now().UTC()
+		additions = append(additions, entities.SecretSetting{ID: id, Name: p.Name() + " · " + target.Server + " " + target.Kind + " " + target.Name, Values: map[string]string{"value": value}, Version: 1, CreatedAt: now, UpdatedAt: now})
+		grants = append(grants, grant)
+		cfg.SecretBindings = append(cfg.SecretBindings, entities.SecretBinding{SecretTarget: target, SecretKeyRef: entities.SecretKeyRef{SecretID: id, Key: "value"}})
+	}
+	if len(additions) > 0 {
+		if err := appender.AppendSettingsSecrets(ctx, owner, additions, grants); err != nil {
+			return echo.ErrConflict
+		}
+	}
 	return nil
 }

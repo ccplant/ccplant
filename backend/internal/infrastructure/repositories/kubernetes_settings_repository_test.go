@@ -2,6 +2,7 @@ package repositories
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"path/filepath"
 	"testing"
@@ -9,7 +10,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
+	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
@@ -113,13 +116,9 @@ func TestKubernetesSettingsRepository_Save_VerifySecretContent(t *testing.T) {
 	if bedrockData["model"] != "anthropic.claude-sonnet-4-20250514-v1:0" {
 		t.Errorf("Expected model='anthropic.claude-sonnet-4-20250514-v1:0', got '%v'", bedrockData["model"])
 	}
-	// Verify sensitive fields are stored as plaintext
-	if bedrockData["access_key_id"] != "AKIAIOSFODNN7EXAMPLE" {
-		t.Errorf("Expected access_key_id='AKIAIOSFODNN7EXAMPLE', got '%v'", bedrockData["access_key_id"])
-	}
-	if bedrockData["secret_access_key"] != "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" {
-		t.Errorf("Expected secret_access_key='wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY', got '%v'", bedrockData["secret_access_key"])
-	}
+	require.NotContains(t, bedrockData, "access_key_id")
+	require.NotContains(t, bedrockData, "secret_access_key")
+	require.NotEmpty(t, parsed["secret_bindings"])
 	if bedrockData["role_arn"] != "arn:aws:iam::123456789012:role/ExampleRole" {
 		t.Errorf("Expected role_arn to be preserved, got '%v'", bedrockData["role_arn"])
 	}
@@ -272,13 +271,9 @@ func TestKubernetesSettingsRepository_SaveUpdate_AllFields(t *testing.T) {
 	if bedrockData["model"] != "anthropic.claude-opus-4-20250514-v1:0" {
 		t.Errorf("Expected updated model 'anthropic.claude-opus-4-20250514-v1:0', got '%v'", bedrockData["model"])
 	}
-	// Verify sensitive fields are stored as plaintext
-	if bedrockData["access_key_id"] != "AKIAIOSFODNN7UPDATED" {
-		t.Errorf("Expected access_key_id='AKIAIOSFODNN7UPDATED', got '%v'", bedrockData["access_key_id"])
-	}
-	if bedrockData["secret_access_key"] != "updated-secret-key" {
-		t.Errorf("Expected secret_access_key='updated-secret-key', got '%v'", bedrockData["secret_access_key"])
-	}
+	require.NotContains(t, bedrockData, "access_key_id")
+	require.NotContains(t, bedrockData, "secret_access_key")
+	require.NotEmpty(t, parsed["secret_bindings"])
 	if bedrockData["role_arn"] != "arn:aws:iam::222222222222:role/UpdatedRole" {
 		t.Errorf("Expected updated role_arn, got '%v'", bedrockData["role_arn"])
 	}
@@ -748,4 +743,193 @@ func TestSlackPostingSettingsVersionSurvivesDefaultAgentRead(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, s.UpdatedAt().UnixNano(), got.UpdatedAt().UnixNano())
 	}
+}
+
+func TestSettingsEnvironmentMigratesOnSave(t *testing.T) {
+	ctx := t.Context()
+	const owner = "alice"
+	values := map[string]string{"APP_TOKEN": "fixture", "SECOND_TOKEN": "encrypted fixture"}
+	t.Setenv("CCPLANT_TEST_SETTINGS_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	encryption, err := services.NewLocalEncryptionService("", "CCPLANT_TEST_SETTINGS_ENCRYPTION_KEY")
+	require.NoError(t, err)
+	encrypted, err := encryption.Encrypt(ctx, values["SECOND_TOKEN"])
+	require.NoError(t, err)
+	legacy, err := json.Marshal(settingsJSON{
+		Name:    owner,
+		EnvVars: map[string]string{"APP_TOKEN": values["APP_TOKEN"], "SECOND_TOKEN": "legacy fallback"},
+		EncryptedEnvVars: map[string]encryptedEnvVarJSON{
+			"SECOND_TOKEN": {
+				EncryptedValue: encrypted.EncryptedValue, Algorithm: encrypted.Metadata.Algorithm,
+				KeyID: encrypted.Metadata.KeyID, EncryptedAt: encrypted.Metadata.EncryptedAt,
+				Version: encrypted.Metadata.Version,
+			},
+		},
+		SecretSettings: []secretSettingJSON{{ID: "sec_existing", Name: "Existing", Version: 1}},
+	})
+	require.NoError(t, err)
+	client := fake.NewSimpleClientset(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default", Name: SettingsSecretPrefix + owner,
+			Annotations: settingsAnnotations(owner),
+		},
+		Data: map[string][]byte{SecretKeySettings: legacy},
+	})
+	repo := NewKubernetesSettingsRepository(client, "default", services.NewEncryptionServiceRegistry(encryption))
+	stored, err := repo.FindByName(settingsaccess.Launch(ctx, owner), owner)
+	require.NoError(t, err)
+	require.Equal(t, values, stored.EnvVars())
+	require.NoError(t, repo.Save(settingsWriteRequest(t, stored), stored))
+
+	raw, err := client.CoreV1().Secrets("default").Get(ctx, SettingsSecretPrefix+owner, metav1.GetOptions{})
+	require.NoError(t, err)
+	var doc settingsJSON
+	require.NoError(t, json.Unmarshal(raw.Data[SecretKeySettings], &doc))
+	require.Empty(t, doc.EnvVars)
+	require.Empty(t, doc.EncryptedEnvVars)
+	require.Len(t, doc.SecretBindings, 2)
+	require.Len(t, doc.SecretSettings, 3)
+	for _, secret := range doc.SecretSettings {
+		if secret.ID != "sec_existing" {
+			require.Empty(t, secret.Values)
+			require.Len(t, secret.EncryptedValues, 1)
+		}
+	}
+	stored, err = repo.FindByName(settingsaccess.Launch(ctx, owner), owner)
+	require.NoError(t, err)
+	require.Equal(t, values, stored.EnvVars())
+	require.Len(t, stored.SecretSettings(), 3)
+	require.ElementsMatch(t, doc.SecretBindings, stored.SecretBindings)
+	require.NoError(t, repo.Save(settingsWriteRequest(t, stored), stored))
+	stored, err = repo.FindByName(settingsaccess.Launch(ctx, owner), owner)
+	require.NoError(t, err)
+	require.ElementsMatch(t, doc.SecretBindings, stored.SecretBindings)
+	require.Len(t, stored.SecretSettings(), 3)
+
+	stored.SetEnvVars(nil)
+	require.NoError(t, repo.Save(settingsWriteRequest(t, stored), stored))
+	stored, err = repo.FindByName(settingsaccess.Launch(ctx, owner), owner)
+	require.NoError(t, err)
+	require.Empty(t, stored.EnvVars())
+	require.Empty(t, stored.SecretBindings)
+	require.Len(t, stored.SecretSettings(), 3)
+}
+
+func TestSecretBindingMigrationAndRotation(t *testing.T) {
+	ctx := slackRequest(t, "alice")
+	repo := NewKubernetesSettingsRepository(fake.NewSimpleClientset(), "default")
+	initial := entities.NewSettings("alice")
+	servers := entities.NewMCPServersSettings()
+	server := entities.NewMCPServer("service", "stdio")
+	server.SetCommand("service")
+	server.SetEnv(map[string]string{"TOKEN": "fixture"})
+	server.SetHeaders(map[string]string{"Authorization": "header"})
+	servers.SetServer("service", server)
+	initial.SetMCPServers(servers)
+	initial.SetClaudeCodeOAuthToken("oauth")
+	require.NoError(t, repo.Save(settingsWriteRequest(t, initial), initial))
+	read := func() *entities.Settings {
+		loaded, err := repo.FindByName(settingsaccess.Launch(ctx, "alice"), "alice")
+		require.NoError(t, err)
+		return loaded
+	}
+	stored := read()
+	require.Len(t, stored.SecretBindings, 3)
+	require.Equal(t, "oauth", stored.ClaudeCodeOAuthToken())
+	require.Equal(t, "header", stored.MCPServers().GetServer("service").Headers()["Authorization"])
+	var ref entities.SecretKeyRef
+	for _, b := range stored.SecretBindings {
+		if b.Kind == "mcp_env" {
+			ref = b.SecretKeyRef
+		}
+	}
+	require.NotEmpty(t, ref.SecretID)
+	binding := entities.SecretBinding{SecretTarget: entities.SecretTarget{Kind: "env", Name: "SECOND"}, SecretKeyRef: ref}
+	require.NoError(t, stored.ApplyBinding(binding))
+	stored.SecretBindings = append(stored.SecretBindings, binding)
+	require.NoError(t, repo.Save(settingsWriteRequest(t, stored), stored))
+	stored = read()
+	require.Len(t, stored.SecretSettings(), 3)
+	grant, ok := auth.AuthorizeSettingsSecret(ctx, "alice", ref.SecretID, entities.PermissionSettingsSecretValues)
+	require.True(t, ok)
+	for _, old := range stored.SecretSettings() {
+		if old.ID != ref.SecretID {
+			continue
+		}
+		next := old
+		next.Version++
+		next.Values = map[string]string{"other": "sibling"}
+		require.Error(t, repo.CommitSettingsSecret(ctx, "alice", next, grant.Observe(old)))
+		next.Values[ref.Key] = "rotated"
+		require.NoError(t, repo.CommitSettingsSecret(ctx, "alice", next, grant.Observe(old)))
+	}
+	stored = read()
+	require.Equal(t, map[string]string{"SECOND": "rotated"}, stored.EnvVars())
+	require.Equal(t, map[string]string{"TOKEN": "rotated"}, stored.MCPServers().GetServer("service").Env())
+	require.Error(t, entities.NewSettings("bob").ApplyBinding(binding))
+	require.Error(t, stored.ApplyBinding(entities.SecretBinding{SecretTarget: binding.SecretTarget, SecretKeyRef: entities.SecretKeyRef{SecretID: ref.SecretID, Key: "missing"}}))
+}
+
+func TestUserFileSecretMigration(t *testing.T) {
+	ctx := sandboxTestRequest(t)
+	client := fake.NewSimpleClientset()
+	repo := NewKubernetesUserFileRepository(client, "default")
+	original := entities.NewUserFile("file", "credential", "/home/agentapi/key", "fixture", "0600")
+	record := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: repo.secretName("alice"), Namespace: "default", Labels: map[string]string{LabelUserFiles: "true"}, Annotations: map[string]string{userFileOwner: "alice"}}, Data: userFilesToSecretData([]*entities.UserFile{original})}
+	_, err := client.CoreV1().Secrets("default").Create(ctx, record, metav1.CreateOptions{})
+	require.NoError(t, err)
+	edit, ok := auth.AuthorizeUserFile[auth.UserFileUpdate](ctx, "alice", "file")
+	require.True(t, ok)
+	metadata, revision, err := repo.Update(ctx, "alice", "file", userFileRevision(record), edit, entities.UserFilePatch{})
+	require.NoError(t, err)
+	require.NotNil(t, metadata.Source)
+	require.Empty(t, metadata.Content())
+	require.True(t, repo.settings.usedOutsideSettings(ctx, "alice", *metadata.Source))
+	raw, err := repo.load(ctx, "alice")
+	require.NoError(t, err)
+	require.NotContains(t, raw.Data, "0.content")
+	next, _, err := repo.Update(ctx, "alice", "file", revision, edit, entities.UserFilePatch{})
+	require.NoError(t, err)
+	require.Equal(t, metadata.Source, next.Source)
+	use, ok := auth.AuthorizeUserFileUse(ctx, "session", &entities.RunServerRequest{UserID: "alice"})
+	require.True(t, ok)
+	files, err := repo.ForSession(ctx, "session", "alice", use)
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	require.Equal(t, "fixture", files[0].Content())
+	_, err = repo.ForSession(ctx, "session", "bob", use)
+	require.Error(t, err)
+}
+
+func TestProfileSecretBindingsRoundTrip(t *testing.T) {
+	ctx := slackRequest(t, "alice")
+	repo := NewKubernetesSessionProfileRepository(fake.NewSimpleClientset(), "default")
+	s := entities.NewSettings("alice")
+	s.SetSecretSettings([]entities.SecretSetting{{ID: "sec_profile", Name: "profile", Version: 1, Values: map[string]string{"selected": "fixture-value", "hidden": "other-value"}}})
+	require.NoError(t, repo.connections.Save(settingsWriteRequest(t, s), s))
+	cfg := entities.NewSessionProfileConfig()
+	cfg.SetProfileFiles([]entities.ProfileFile{{Path: "/home/agentapi/credential", Permissions: "0400"}})
+	mcp := entities.NewMCPServersSettings()
+	server := entities.NewMCPServer("example", "stdio")
+	server.SetCommand("example")
+	mcp.SetServer("example", server)
+	cfg.SetMCPServers(mcp)
+	ref := entities.SecretKeyRef{SecretID: "sec_profile", Key: "selected"}
+	for _, target := range []entities.SecretTarget{{Kind: "file", Name: "/home/agentapi/credential"}, {Kind: "mcp_env", Server: "example", Name: "API_TOKEN"}, {Kind: "env", Name: "TOKEN"}} {
+		cfg.SecretBindings = append(cfg.SecretBindings, entities.SecretBinding{SecretTarget: target, SecretKeyRef: ref})
+	}
+	require.NoError(t, cfg.ResolveProfileBindings(s))
+	profile := entities.NewSessionProfile("bound", "Bound", "alice")
+	profile.SetConfig(cfg)
+	require.NoError(t, repo.create(ctx, profile, nil))
+	stored, err := repo.client.CoreV1().Secrets("default").Get(ctx, sessionProfileSecretName(profile.ID()), metav1.GetOptions{})
+	require.NoError(t, err)
+	require.NotContains(t, string(stored.Data[SecretKeySessionProfile]), "fixture-value")
+	require.True(t, repo.connections.usedOutsideSettings(ctx, "alice", ref))
+	loaded, err := repo.Get(ctx, profile.ID())
+	require.NoError(t, err)
+	got := loaded.Config()
+	require.Empty(t, got.SecretIDs())
+	require.Equal(t, map[string]string{"TOKEN": "fixture-value"}, got.Environment())
+	require.Equal(t, "fixture-value", got.ProfileFiles()[0].Content)
+	require.Equal(t, map[string]string{"API_TOKEN": "fixture-value"}, got.MCPServers().GetServer("example").Env())
 }

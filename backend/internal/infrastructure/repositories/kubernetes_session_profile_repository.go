@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,6 +64,7 @@ type sessionProfileJSON struct {
 }
 
 type sessionProfileConfigJSON struct {
+	SecretBindings         []entities.SecretBinding      `json:"secret_bindings,omitempty"`
 	SettingsTeamID         string                        `json:"settings_team_id,omitempty"`
 	CodexConnection        *connectionJSON               `json:"codex_connection,omitempty"`
 	ClaudeConnection       *connectionJSON               `json:"claude_connection,omitempty"`
@@ -491,6 +494,9 @@ func (r *KubernetesSessionProfileRepository) transferOwnership(ctx context.Conte
 		stored.Scope = entities.ScopeUser
 	}
 	if stored.Scope != expected.Scope || stored.UserID != expected.OwnerID || stored.TeamID != expected.TeamID {
+		return portrepos.ErrResourceOwnershipConflict
+	}
+	if len(stored.Config.SecretBindings) > 0 {
 		return portrepos.ErrResourceOwnershipConflict
 	}
 	if expected.Scope == entities.ScopeUser && target.Scope == entities.ScopeTeam {
@@ -1039,6 +1045,60 @@ func (r *KubernetesSessionProfileRepository) buildProfileSecret(ctx context.Cont
 	profile.SetVersion(profile.Version())
 	pj := r.entityToJSON(profile)
 	cfg := profile.Config()
+	pj.Config.SecretBindings = cfg.SecretBindings
+	pj.Config.Environment = maps.Clone(pj.Config.Environment)
+	for _, m := range pj.Config.MCPServers {
+		m.Env = maps.Clone(m.Env)
+		m.Headers = maps.Clone(m.Headers)
+	}
+	for _, b := range cfg.SecretBindings {
+		switch b.Kind {
+		case "credential":
+			switch b.Name {
+			case "codex_api_key":
+				v := cfg.CodexConnection()
+				if v == nil {
+					return nil, entities.ErrInvalidBinding
+				}
+				v.APIKey = ""
+				cfg.SetCodexConnection(v)
+			case "claude_api_key":
+				v := cfg.ClaudeConnection()
+				if v == nil {
+					return nil, entities.ErrInvalidBinding
+				}
+				v.APIKey = ""
+				cfg.SetClaudeConnection(v)
+			case "pi_api_key":
+				v := cfg.PiConnection()
+				if v == nil {
+					return nil, entities.ErrInvalidBinding
+				}
+				v.APIKey = ""
+				cfg.SetPiConnection(v)
+			default:
+				return nil, entities.ErrInvalidBinding
+			}
+		case "env":
+			delete(pj.Config.Environment, b.Name)
+		case "mcp_env", "mcp_header":
+			m := pj.Config.MCPServers[b.Server]
+			if m == nil {
+				return nil, entities.ErrInvalidBinding
+			}
+			if b.Kind == "mcp_env" {
+				delete(m.Env, b.Name)
+			} else {
+				delete(m.Headers, b.Name)
+			}
+		case "file":
+			for i, f := range pj.Config.Files {
+				if f.Path == b.Name {
+					pj.Config.Files[i].Content = ""
+				}
+			}
+		}
+	}
 	for _, c := range []*modelprovider.Connection{cfg.CodexConnection(), cfg.ClaudeConnection(), cfg.PiConnection()} {
 		if c != nil && c.APIKey != "" {
 			svc := r.connections.encryptionSvc()
@@ -1105,6 +1165,7 @@ func (r *KubernetesSessionProfileRepository) jsonToEntity(pj *sessionProfileJSON
 	profile.SetUpdatedAt(pj.UpdatedAt)
 
 	cfg := entities.NewSessionProfileConfig()
+	cfg.SecretBindings = pj.Config.SecretBindings
 	cfg.SetEnvironment(pj.Config.Environment)
 	cfg.SetTags(pj.Config.Tags)
 	cfg.SetPool(pj.Config.Pool)
@@ -1231,6 +1292,17 @@ func (r *KubernetesSessionProfileRepository) decodeProfile(ctx context.Context, 
 	cfg.SetCodexConnection(codex)
 	cfg.SetClaudeConnection(claude)
 	cfg.SetPiConnection(pi)
+	if len(cfg.SecretBindings) > 0 {
+		owner := entities.SlackPostingSettingsOwner(p, cfg)
+		settings, err := r.connections.FindByName(settingsaccess.Profile(ctx, owner), owner)
+		if err != nil {
+			return nil, err
+		}
+		if err := cfg.ResolveProfileBindings(settings); err != nil {
+			return nil, err
+		}
+	}
+
 	p.SetConfig(cfg)
 	p.SetUpdatedAt(pj.UpdatedAt)
 	return p, nil

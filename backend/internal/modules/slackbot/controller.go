@@ -327,6 +327,9 @@ func (c *SlackBotController) CreateSlackBot(ctx echo.Context) error {
 	if !c.editsAllowed(ctx.Request().Context(), nil, bot) || !grant.Matches(ctx.Request().Context(), bot) {
 		return echo.ErrForbidden
 	}
+	if err := c.bindSlackTokens(ctx.Request().Context(), bot); err != nil {
+		return err
+	}
 	if err := c.repo.Create(grant.Bind(ctx.Request().Context()), bot); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to create slackbot")
 	}
@@ -566,6 +569,9 @@ func (c *SlackBotController) UpdateSlackBot(ctx echo.Context) error {
 
 	if !c.editsAllowed(ctx.Request().Context(), &old, bot) || !grant.Matches(ctx.Request().Context(), bot) {
 		return echo.ErrForbidden
+	}
+	if err := c.bindSlackTokens(ctx.Request().Context(), bot); err != nil {
+		return err
 	}
 	if err := c.repo.Update(grant.Bind(ctx.Request().Context()), bot); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to update slackbot")
@@ -889,4 +895,40 @@ func slackbotSortedMapKeys(values map[string]string) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+func (c *SlackBotController) bindSlackTokens(ctx context.Context, bot *entities.SlackBot) error {
+	if bot.SettingsSecretID() != "" {
+		bot.SetBotToken("")
+		bot.SetAppToken("")
+		return nil
+	}
+	if bot.BotToken() == "" || bot.AppToken() == "" || bot.BotTokenSecretName() != "" {
+		return nil
+	}
+	appender, ok := c.settingsRepo.(repositories.SettingsSecretAppender)
+	if !ok {
+		return nil
+	}
+	owner := bot.UserID()
+	if bot.Scope() == entities.ScopeTeam {
+		owner = bot.TeamID()
+	}
+	id := "sec_" + strings.ReplaceAll(uuid.NewSHA1(uuid.NameSpaceOID, []byte(owner+"\x00slackbot\x00"+bot.ID())).String(), "-", "")
+	grant, ok := auth.AuthorizeSettingsSecret(ctx, owner, id, entities.PermissionSettingsSecretCreate)
+	if !ok {
+		return echo.ErrForbidden
+	}
+	if _, ok := auth.AuthorizeSettingsSecret(ctx, owner, id, entities.PermissionSettingsSecretUse); !ok {
+		return echo.ErrForbidden
+	}
+	now := time.Now().UTC()
+	item := entities.SecretSetting{ID: id, Name: bot.Name() + " Slack", Values: map[string]string{"bot-token": bot.BotToken(), "app-token": bot.AppToken()}, Version: 1, CreatedAt: now, UpdatedAt: now}
+	if err := appender.AppendSettingsSecrets(ctx, owner, []entities.SecretSetting{item}, []auth.SettingsSecretGrant{grant}); err != nil {
+		return echo.ErrConflict
+	}
+	bot.SetSettingsSecret(id, "bot-token", "app-token")
+	bot.SetBotToken("")
+	bot.SetAppToken("")
+	return nil
 }

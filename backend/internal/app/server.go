@@ -524,7 +524,7 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 	// Initialize user file repository (Kubernetes Secret-backed)
 	userFileRepo := portrepos.UserFileRepository(repositories.NewKubernetesUserFileRepository(
 		persistenceClient,
-		namespace,
+		namespace, encryptionRegistry,
 	))
 	if k8sSessionManager != nil {
 		k8sSessionManager.SetUserFileRepository(userFileRepo)

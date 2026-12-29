@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useEffect, useCallback } from 'react'
+import { SecretKeyPicker } from './SecretKeyPicker'
 import { UserFile, CreateFileRequest, UpdateFileRequest } from '../../types/user_file'
 import { createAgentAPIProxyClientFromStorage } from '../../lib/agentapi-proxy-client'
 
@@ -29,8 +30,6 @@ export function FileSettings({ userName }: FileSettingsProps) {
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [deletingIds, setDeletingIds] = useState<Set<string>>(new Set())
-  const [showContent, setShowContent] = useState<Set<string>>(new Set())
-
   const fetchFiles = useCallback(async () => {
     if (!userName) return
     setLoading(true)
@@ -60,7 +59,7 @@ export function FileSettings({ userName }: FileSettingsProps) {
     setForm({
       name: file.name,
       path: file.path,
-      content: file.content,
+      source: file.source,
       permissions: file.permissions || '0600',
     })
     setSubmitError(null)
@@ -83,7 +82,8 @@ export function FileSettings({ userName }: FileSettingsProps) {
         const created = await client.createFile({
           name: form.name?.trim() || undefined,
           path: form.path.trim(),
-          content: form.content,
+          source: form.source,
+          content: form.source ? undefined : form.content,
           permissions: form.permissions?.trim() || undefined,
         })
         setFiles((prev) => [...prev, created])
@@ -91,7 +91,8 @@ export function FileSettings({ userName }: FileSettingsProps) {
         const update: UpdateFileRequest = {
           name: form.name?.trim(),
           path: form.path.trim(),
-          content: form.content,
+          source: form.source,
+          content: form.source ? undefined : form.content,
           permissions: form.permissions?.trim(),
         }
         const updated = await client.updateFile(editing.file.id, update)
@@ -121,15 +122,6 @@ export function FileSettings({ userName }: FileSettingsProps) {
         return next
       })
     }
-  }
-
-  const toggleContent = (id: string) => {
-    setShowContent((prev) => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
   }
 
   const isFormOpen = editing.kind !== 'none'
@@ -175,7 +167,7 @@ export function FileSettings({ userName }: FileSettingsProps) {
           {files.map((file) => {
             const isDeleting = deletingIds.has(file.id)
             const isEditing = editing.kind === 'edit' && editing.file.id === file.id
-            const contentVisible = showContent.has(file.id)
+
 
             return (
               <div
@@ -205,9 +197,9 @@ export function FileSettings({ userName }: FileSettingsProps) {
                       {file.permissions && (
                         <span className="text-xs text-gray-400 dark:text-gray-500">{file.permissions}</span>
                       )}
-                      {file.content ? (
+                      {file.has_content ? (
                         <span className="text-xs text-green-600 dark:text-green-400">
-                          {file.content.length} bytes
+                          設定済み
                         </span>
                       ) : (
                         <span className="text-xs text-gray-400 dark:text-gray-500">内容なし</span>
@@ -217,16 +209,6 @@ export function FileSettings({ userName }: FileSettingsProps) {
 
                   {/* Actions */}
                   <div className="flex items-center gap-1 flex-shrink-0">
-                    {file.content && (
-                      <button
-                        type="button"
-                        onClick={() => toggleContent(file.id)}
-                        className="text-xs px-2 py-1 rounded border border-gray-300 dark:border-gray-600 text-gray-500 dark:text-gray-400 hover:border-blue-300 dark:hover:border-blue-700 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
-                        title={contentVisible ? '内容を隠す' : '内容を表示'}
-                      >
-                        {contentVisible ? '隠す' : '表示'}
-                      </button>
-                    )}
                     <button
                       type="button"
                       onClick={() => handleEdit(file)}
@@ -246,19 +228,10 @@ export function FileSettings({ userName }: FileSettingsProps) {
                   </div>
                 </div>
 
-                {/* Content preview */}
-                {contentVisible && file.content && (
-                  <div className="border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 p-3">
-                    <pre className="text-xs font-mono text-gray-700 dark:text-gray-300 whitespace-pre-wrap break-all max-h-40 overflow-y-auto">
-                      {file.content}
-                    </pre>
-                  </div>
-                )}
-
                 {/* Inline edit form */}
                 {isEditing && (
                   <div className="border-t border-gray-200 dark:border-gray-700 bg-blue-50 dark:bg-blue-900/10 p-3">
-                    <FileForm
+                    <FileForm scope={userName}
                       form={form}
                       onChange={setForm}
                       onSubmit={handleSubmit}
@@ -279,7 +252,7 @@ export function FileSettings({ userName }: FileSettingsProps) {
       {editing.kind === 'new' && (
         <div className="p-3 border border-blue-200 dark:border-blue-800 rounded-lg bg-blue-50 dark:bg-blue-900/10 space-y-3">
           <p className="text-xs font-medium text-gray-700 dark:text-gray-300">新しいファイルを登録</p>
-          <FileForm
+          <FileForm scope={userName}
             form={form}
             onChange={setForm}
             onSubmit={handleSubmit}
@@ -313,6 +286,7 @@ export function FileSettings({ userName }: FileSettingsProps) {
 // ---------------------------------------------------------------------------
 
 interface FileFormProps {
+  scope: string
   form: CreateFileRequest
   onChange: (f: CreateFileRequest) => void
   onSubmit: (e: React.FormEvent) => void
@@ -322,7 +296,7 @@ interface FileFormProps {
   isEdit: boolean
 }
 
-function FileForm({ form, onChange, onSubmit, onCancel, submitting, error, isEdit }: FileFormProps) {
+function FileForm({ scope, form, onChange, onSubmit, onCancel, submitting, error, isEdit }: FileFormProps) {
   const inputClass =
     'w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500'
 
@@ -374,7 +348,7 @@ function FileForm({ form, onChange, onSubmit, onCancel, submitting, error, isEdi
             className={`${inputClass} w-28 font-mono`}
           />
           <div className="flex gap-1">
-            {(['0600', '0644', '0700', '0755'] as const).map((p) => (
+            {(['0600', '0400'] as const).map((p) => (
               <button
                 key={p}
                 type="button"
@@ -395,12 +369,13 @@ function FileForm({ form, onChange, onSubmit, onCancel, submitting, error, isEdi
         </p>
       </div>
 
-      {/* Content */}
+      <SecretKeyPicker scope={scope} value={form.source} onChange={source => onChange({ ...form, source, content: undefined })} />
       <div>
         <label className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">
           ファイル内容
         </label>
         <textarea
+          disabled={!!form.source}
           value={form.content ?? ''}
           onChange={(e) => onChange({ ...form, content: e.target.value })}
           placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;..."

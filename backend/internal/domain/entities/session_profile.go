@@ -27,6 +27,7 @@ type SessionProfile struct {
 
 // SessionProfileConfig contains the reusable session configuration fields
 type SessionProfileConfig struct {
+	SecretBindings         []SecretBinding `json:"-"`
 	settingsTeamID         string
 	codexConnection        *modelprovider.Connection
 	claudeConnection       *modelprovider.Connection

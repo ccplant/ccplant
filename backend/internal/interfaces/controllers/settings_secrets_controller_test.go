@@ -287,3 +287,65 @@ func (m *mockSettingsRepository) ListSettingsSecretMetadata(ctx context.Context,
 	}
 	return m.settings[owner].SecretSettings(), nil
 }
+
+type profileMigrationStore struct {
+	*mockSettingsRepository
+	fail bool
+}
+
+func (s *profileMigrationStore) AppendSettingsSecrets(ctx context.Context, owner string, items []entities.SecretSetting, grants []auth.SettingsSecretGrant) error {
+	if s.fail {
+		return echo.ErrConflict
+	}
+	settings := s.settings[owner]
+	all := settings.SecretSettings()
+	for i, item := range items {
+		if !grants[i].Matches(ctx, owner, item.ID, entities.PermissionSettingsSecretCreate) {
+			return echo.ErrForbidden
+		}
+		if findSecretSetting(all, item.ID) < 0 {
+			all = append(all, item)
+		}
+	}
+	settings.SetSecretSettings(all)
+	return nil
+}
+
+func TestProfileSecretMigrationRetry(t *testing.T) {
+	request := echo.New().NewContext(httptest.NewRequest("PUT", "/", nil), httptest.NewRecorder())
+	authenticateSecretRequest(t, request, createTestUser("alice", false))
+	ctx := request.Request().Context()
+	stored := entities.NewSettings("alice")
+	repo := &profileMigrationStore{mockSettingsRepository: &mockSettingsRepository{settings: map[string]*entities.Settings{"alice": stored}}, fail: true}
+	controller := NewSessionProfileController(nil, repo)
+	profile := entities.NewSessionProfile("legacy", "Legacy", "alice")
+	original := entities.NewSessionProfileConfig()
+	original.SetEnvironment(map[string]string{"TOKEN": "fixture-private"})
+	original.SetProfileFiles([]entities.ProfileFile{{Path: "/home/agentapi/key", Content: "fixture-file", Permissions: "0600"}})
+	servers := entities.NewMCPServersSettings()
+	m := entities.NewMCPServer("server", "http")
+	m.SetURL("https://example.com")
+	m.SetHeaders(map[string]string{"Authorization": "fixture-header"})
+	servers.SetServer("server", m)
+	original.SetMCPServers(servers)
+	profile.SetConfig(original)
+	next := original
+	require.Error(t, controller.bindProfileInputs(ctx, profile, &next, nil, 2))
+	require.Empty(t, stored.SecretSettings())
+	require.Equal(t, "fixture-private", original.Environment()["TOKEN"])
+	repo.fail = false
+	for range 2 {
+		next = original
+		require.NoError(t, controller.bindProfileInputs(ctx, profile, &next, nil, 2))
+		require.Len(t, stored.SecretSettings(), 3)
+		require.Len(t, next.SecretBindings, 3)
+	}
+	profile.SetConfig(next)
+	body, err := json.Marshal(controller.toResponse(profile))
+	require.NoError(t, err)
+	require.NotContains(t, string(body), "fixture-")
+	require.Contains(t, string(body), "secret_bindings")
+	require.Empty(t, next.SecretIDs())
+	next.SetSettingsTeamID("org/other")
+	require.Error(t, controller.bindProfileInputs(ctx, profile, &next, nil, 3))
+}

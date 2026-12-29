@@ -15,6 +15,7 @@ var ErrUserFilePathRequired = errors.New("user file path is required")
 // embedded into SessionSettings.Files at session creation time so that the
 // provisioner writes them to their target paths (mode 0600).
 type UserFile struct {
+	Source      *SecretKeyRef `json:"source,omitempty"`
 	hasContent  bool
 	id          string
 	name        string
@@ -101,12 +102,13 @@ func (f *UserFile) Metadata() *UserFile {
 	copy.content = ""
 	return &copy
 }
-func (f *UserFile) HasContent() bool { return f.hasContent || f.content != "" }
+func (f *UserFile) HasContent() bool { return f.Source != nil || f.hasContent || f.content != "" }
 
 var ErrUserFilePermissions = errors.New("user file permissions must be 0400, 0600, or 0644")
 
 type UserFilePatch struct {
 	Name, Path, Content, Permissions *string
+	Source                           *SecretKeyRef
 }
 
 func (f *UserFile) Apply(p UserFilePatch) {
@@ -116,7 +118,11 @@ func (f *UserFile) Apply(p UserFilePatch) {
 	if p.Path != nil {
 		f.SetPath(*p.Path)
 	}
-	if p.Content != nil {
+	if p.Source != nil {
+		f.Source = p.Source
+		f.content = ""
+	} else if p.Content != nil {
+		f.Source = nil
 		f.SetContent(*p.Content)
 	}
 	if p.Permissions != nil {

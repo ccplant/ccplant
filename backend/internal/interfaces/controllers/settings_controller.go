@@ -153,6 +153,7 @@ type MarketplaceRequest struct {
 
 // UpdateSettingsRequest is the request body for updating settings
 type UpdateSettingsRequest struct {
+	SecretBindings          []entities.SecretBinding         `json:"secret_bindings,omitempty"`
 	CodexConnection         map[string]json.RawMessage       `json:"codex_connection,omitempty"`
 	ClaudeConnection        map[string]json.RawMessage       `json:"claude_connection,omitempty"`
 	Bedrock                 *BedrockSettingsRequest          `json:"bedrock"`
@@ -219,6 +220,7 @@ type MarketplaceResponse struct {
 
 // SettingsResponse is the response body for settings
 type SettingsResponse struct {
+	SecretBindings          []entities.SecretBinding         `json:"secret_bindings,omitempty"`
 	CodexConnection         *modelprovider.Connection        `json:"codex_connection,omitempty"`
 	ClaudeConnection        *modelprovider.Connection        `json:"claude_connection,omitempty"`
 	DefaultOpenAIBaseURL    string                           `json:"default_openai_base_url,omitempty"`
@@ -514,7 +516,7 @@ func (c *SettingsController) UpdateSettings(ctx echo.Context) error {
 			// Handle env: preserve existing values if new values are empty
 			env := serverReq.Env
 			if existingMCPServers != nil {
-				if existingServer := existingMCPServers.GetServer(serverName); existingServer != nil {
+				if existingServer := existingMCPServers.GetServer(serverName); existingServer != nil && existingServer.SameDestination(server) {
 					env = c.mergeSecrets(existingServer.Env(), serverReq.Env)
 				}
 			}
@@ -523,7 +525,7 @@ func (c *SettingsController) UpdateSettings(ctx echo.Context) error {
 			// Handle headers: preserve existing values if new values are empty
 			headers := serverReq.Headers
 			if existingMCPServers != nil {
-				if existingServer := existingMCPServers.GetServer(serverName); existingServer != nil {
+				if existingServer := existingMCPServers.GetServer(serverName); existingServer != nil && existingServer.SameDestination(server) {
 					headers = c.mergeSecrets(existingServer.Headers(), serverReq.Headers)
 				}
 			}
@@ -692,6 +694,15 @@ func (c *SettingsController) UpdateSettings(ctx echo.Context) error {
 		settings.SetAutoSuspend(req.AutoSuspend)
 	}
 
+	for _, binding := range req.SecretBindings {
+		if _, ok := auth.AuthorizeSettingsSecret(ctx.Request().Context(), name, binding.SecretID, entities.PermissionSettingsSecretUse); !ok {
+			return echo.ErrForbidden
+		}
+		if settings.ApplyBinding(binding) != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, "invalid secret binding")
+		}
+		settings.SecretBindings = append(settings.SecretBindings, binding)
+	}
 	// Determine and set auth_mode
 	authMode := c.determineAuthMode(settings, req.AuthMode)
 	settings.SetAuthMode(authMode)
@@ -917,6 +928,7 @@ func (c *SettingsController) determineAuthMode(settings *entities.Settings, requ
 // toResponse converts Settings entity to response
 func (c *SettingsController) toResponse(settings *entities.Settings) *SettingsResponse {
 	resp := &SettingsResponse{
+		SecretBindings:          settings.SecretBindings,
 		CodexConnection:         settings.CodexConnection(),
 		ClaudeConnection:        settings.ClaudeConnection(),
 		DefaultOpenAIBaseURL:    strings.TrimSpace(os.Getenv("OPENAI_BASE_URL")),

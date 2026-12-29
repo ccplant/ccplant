@@ -158,7 +158,7 @@ func NewSessionManagerRuntime(parent context.Context, cfg *config.Config, verbos
 		credentialsRepo = repositories.NewKubernetesCredentialsRepository(persistence, applicationNamespace)
 		manager.SetSettingsRepository(settingsRepo)
 		manager.SetCredentialsRepository(credentialsRepo)
-		manager.SetUserFileRepository(repositories.NewKubernetesUserFileRepository(persistence, applicationNamespace))
+		manager.SetUserFileRepository(repositories.NewKubernetesUserFileRepository(persistence, applicationNamespace, registry))
 		manager.SetTeamConfigRepository(repositories.NewKubernetesTeamConfigRepository(persistence, applicationNamespace))
 		manager.SetPersonalAPIKeyRepository(repositories.NewKubernetesPersonalAPIKeyRepository(persistence, applicationNamespace))
 		manager.SetSandboxPolicyRepository(repositories.NewKubernetesSandboxPolicyRepository(persistence, applicationNamespace))

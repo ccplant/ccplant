@@ -1,5 +1,6 @@
 'use client'
 
+import { SecretBindingEditor } from '@/components/settings/SecretKeyPicker'
 import { ModelConnectionSettings } from '@/components/settings/ModelConnectionSettings'
 import { AuthMode, BedrockConfig } from '@/types/settings'
 import {
@@ -12,7 +13,7 @@ import {
 import { useSettingsScope } from '../SettingsScopeContext'
 
 export function AIProvidersSection() {
-  const { scopeKind, settings, update, userTeams, saveConnection } = useSettingsScope()
+  const { scopeKind, scopeId, settings, update, userTeams, saveConnection } = useSettingsScope()
   const isPersonal = scopeKind === 'personal'
 
   const handleBedrockChange = (bedrock: BedrockConfig) => update({ bedrock })
@@ -80,6 +81,8 @@ export function AIProvidersSection() {
       <p className="mt-8 text-xs text-gray-500 dark:text-gray-400">
         Codex は「Codex 認証」で接続を設定できます。両方を設定した場合、自動選択は Codex を優先します。Claude を使う場合はエージェント設定で選択してください。
       </p>
+      <SecretBindingEditor key={scopeId} scope={scopeId} credentials saved={settings.secret_bindings}
+        bindings={settings.pending_bindings ?? []} onChange={next => update({ pending_bindings: next.length ? next : undefined })} />
     </>
   )
 }

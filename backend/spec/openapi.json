@@ -12825,6 +12825,42 @@
       "UpdateSettingsRequest": {
         "type": "object",
         "properties": {
+          "secret_bindings": {
+            "type": "array",
+            "description": "Bind one key in the owning settings scope per destination. Omitted mappings are preserved.",
+            "items": {
+              "type": "object",
+              "required": [
+                "secret_id",
+                "key",
+                "kind",
+                "name"
+              ],
+              "properties": {
+                "secret_id": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "env",
+                    "mcp_env",
+                    "mcp_header",
+                    "credential"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "server": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "bedrock": {
             "$ref": "#/components/schemas/BedrockSettingsRequest"
           },
@@ -13087,6 +13123,42 @@
       "SettingsResponse": {
         "type": "object",
         "properties": {
+          "secret_bindings": {
+            "type": "array",
+            "description": "Bind one key in the owning settings scope per destination. Omitted mappings are preserved.",
+            "items": {
+              "type": "object",
+              "required": [
+                "secret_id",
+                "key",
+                "kind",
+                "name"
+              ],
+              "properties": {
+                "secret_id": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "env",
+                    "mcp_env",
+                    "mcp_header",
+                    "credential"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "server": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "name": {
             "type": "string",
             "description": "Settings name (user ID or team name)"
@@ -13581,6 +13653,21 @@
       "UserFile": {
         "type": "object",
         "properties": {
+          "source": {
+            "type": "object",
+            "required": [
+              "secret_id",
+              "key"
+            ],
+            "properties": {
+              "secret_id": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              }
+            }
+          },
           "id": {
             "type": "string",
             "description": "Unique file identifier (UUID)"
@@ -13593,9 +13680,8 @@
             "type": "string",
             "description": "Destination path inside the agent container (e.g. /home/agentapi/.ssh/id_rsa)"
           },
-          "content": {
-            "type": "string",
-            "description": "File content (plain text or base64-encoded)"
+          "has_content": {
+            "type": "boolean"
           },
           "permissions": {
             "type": "string",
@@ -13617,6 +13703,21 @@
           "path"
         ],
         "properties": {
+          "source": {
+            "type": "object",
+            "required": [
+              "secret_id",
+              "key"
+            ],
+            "properties": {
+              "secret_id": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              }
+            }
+          },
           "name": {
             "type": "string",
             "description": "Human-readable display name"
@@ -13638,6 +13739,21 @@
       "UpdateFileRequest": {
         "type": "object",
         "properties": {
+          "source": {
+            "type": "object",
+            "required": [
+              "secret_id",
+              "key"
+            ],
+            "properties": {
+              "secret_id": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              }
+            }
+          },
           "name": {
             "type": "string"
           },
@@ -14841,6 +14957,43 @@
     "SessionProfileConfig": {
       "type": "object",
       "properties": {
+        "secret_bindings": {
+          "type": "array",
+          "description": "Bind one key in the owning settings scope per destination. Omitted mappings are preserved.",
+          "items": {
+            "type": "object",
+            "required": [
+              "secret_id",
+              "key",
+              "kind",
+              "name"
+            ],
+            "properties": {
+              "secret_id": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "env",
+                  "mcp_env",
+                  "mcp_header",
+                  "credential",
+                  "file"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "server": {
+                "type": "string"
+              }
+            }
+          }
+        },
         "api_token_roles": {
           "type": "array",
           "maxItems": 128,
