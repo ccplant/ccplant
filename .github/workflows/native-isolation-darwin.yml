@@ -5,7 +5,10 @@ on:
     paths:
       - 'backend/pkg/nativeisolation/**'
       - 'backend/cmd/native-helper/**'
+      - 'e2e/cmd/native-isolation-probe/**'
+      - 'e2e/internal/isoprobe/**'
       - 'e2e/scenarios/api/native_isolation_darwin_test.go'
+      - 'e2e/scenarios/api/native_isolation_test.go'
       - '.github/workflows/native-isolation-darwin.yml'
 
 permissions:
@@ -31,6 +34,7 @@ jobs:
         run: |
           go -C backend build -o "$RUNNER_TEMP/ccplant" ./cmd/ccplant
           go -C backend build -o "$RUNNER_TEMP/native-helper" ./cmd/native-helper
+          go -C e2e build -o "$RUNNER_TEMP/isoprobe" ./cmd/native-isolation-probe
           go -C e2e test -tags=e2e -c -o "$RUNNER_TEMP/native.test" ./scenarios/api
 
       - name: Test Darwin sandbox as the runner user
@@ -45,7 +49,8 @@ jobs:
           sudo -n /bin/mkdir -m 0755 "$work"
           sudo -n /usr/sbin/chown root:wheel "$work"
           sudo -n /usr/bin/install -o root -g wheel -m 0755 \
-            "$RUNNER_TEMP/ccplant" "$RUNNER_TEMP/native-helper" "$RUNNER_TEMP/native.test" "$work/"
+            "$RUNNER_TEMP/ccplant" "$RUNNER_TEMP/native-helper" \
+            "$RUNNER_TEMP/isoprobe" "$RUNNER_TEMP/native.test" "$work/"
 
           # The scenario checks that 60000, 60001 and 60002 are unmapped and idle.
           sudo -n /usr/bin/env -i PATH=/usr/bin:/bin E2E_PARAM_LIVE_SESSION=true \

@@ -1,6 +1,8 @@
 # Native External Session Manager
 
-The default direct-process mode requires a dedicated Linux or macOS host for one user or a mutually trusted team. For experimental shared execution, see [Linux isolation](isolation.md) or the [macOS operator guide](macos.md). Privileged cross-UID Darwin E2E verification is **PENDING**. The optional LaunchAgent filesystem profile alone is a trusted-host safeguard.
+The default direct-process mode requires a dedicated Linux or macOS host for one user or a mutually trusted team. For experimental shared execution, see [Linux isolation](isolation.md) or the [macOS operator guide](macos.md). The optional LaunchAgent filesystem profile alone is a trusted-host safeguard.
+
+Before enabling shared execution on macOS, check the [Native isolation on Darwin](../../../.github/workflows/native-isolation-darwin.yml) GitHub Actions job for the exact revision you intend to run. Repeat the privileged cross-UID E2E test on the intended test Mac. Enable shared execution only after both checks pass.
 
 ## One-command installation for trusted hosts
 

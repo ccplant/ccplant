@@ -567,10 +567,11 @@ systemd-run --wait --pipe --collect --unit="pr${pr}-native-$$" \
 export CGO_ENABLED=0 GOOS=darwin GOARCH=arm64
 (cd backend && mise x go@1.26.11 -- go build -o ccplant ./cmd/ccplant &&
  mise x go@1.26.11 -- go build -o native-helper ./cmd/native-helper)
-(cd e2e && mise x go@1.26.11 -- go test -tags=e2e -c -o native.test ./scenarios/api)
+(cd e2e && mise x go@1.26.11 -- go test -tags=e2e -c -o native.test ./scenarios/api &&
+ mise x go@1.26.11 -- go build -o isoprobe ./cmd/native-isolation-probe)
 ```
 
-検証機の `/private/var/ccplant-e2e/` に `ccplant`、`native-helper`、`native.test` を配置します。ディレクトリとファイルは root 所有の 0755、祖先も root 所有で group/other 書き込み不可とし、シンボリックリンクや書き込みを許可する ACL を使いません。root シェルで予約した値を指定して実行します。
+検証機の `/private/var/ccplant-e2e/` に `ccplant`、`native-helper`、`native.test`、`isoprobe` を配置します。ディレクトリとファイルは root 所有の 0755、祖先も root 所有で group/other 書き込み不可とし、シンボリックリンクや書き込みを許可する ACL を使いません。root シェルで予約した値を指定して実行します。
 
 ```bash
 umask 022
@@ -581,6 +582,6 @@ umask 022
   -test.run='^TestNativeIsolationDarwin$' -test.timeout=4m
 ```
 
-試験は実際の helper、非特権 Native Manager、provisioner を起動し、コマンドラッパー経由でテスト自身を Unix ソケット上の模擬エージェントとして実行します。接続トークンは毎回生成します。同一所有者の A/B 間で HOME、TMPDIR、作業ディレクトリのマーカーを照合し、相手の絶対パスの読み書き、相手プロセスへのシグナル権限確認、ホストのループバックへの接続が拒否されることを検証します。A の削除後、setsid した子を含むプロセスと作業領域の消滅、B の応答、A の UID を再利用した C に古いマーカーがないことを確認します。
+試験は実際の helper、非特権 Native Manager、provisioner を起動し、専用の `isoprobe` を `tools/bin/isoprobe` にコピーし、コマンドラッパー経由で Unix ソケット上の模擬エージェントとして実行します。接続トークンは毎回生成します。同一所有者の A/B 間で HOME、TMPDIR、作業ディレクトリのマーカーを照合し、相手の絶対パスの読み書き、相手プロセスへのシグナル権限確認、ホストのループバックへの接続が拒否されることを検証します。A の削除後、setsid した子を含むプロセスと作業領域の消滅、B の応答、A の UID を再利用した C に古いマーカーがないことを確認します。
 
 前提条件や sandbox の検証に失敗すると試験も失敗します。trusted モードへの切り替えはありません。終了時にセッション、起動したプロセス、一時領域を回収します。helper の恒久ロックは保持します。回収失敗やタイムアウト時は対象の UID/GID を再利用せず、隔離された作業領域と helper の管理記録を保全してください。

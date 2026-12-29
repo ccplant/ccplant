@@ -7,7 +7,7 @@ No VM, container runtime or root filesystem image is involved.
 | Host | Direct execution | Shared execution |
 | --- | --- | --- |
 | Linux amd64 or arm64 | Trusted host by default | Explicit helper socket, kernel isolation and reserved identities required |
-| macOS | Trusted LaunchAgent, optional filesystem profile | [Experimental darwin-v1](macos.md), offline workloads only. Privileged cross-UID Darwin E2E verification **PENDING** |
+| macOS | Trusted LaunchAgent, optional filesystem profile | [Experimental darwin-v1](macos.md), offline workloads only. Check the [Native isolation on Darwin](../../../.github/workflows/native-isolation-darwin.yml) GitHub Actions job for the intended revision and repeat the privileged cross-UID E2E test on the target Mac. Use only after both pass. |
 | Other systems | Outside this deployment guide | Rejected |
 
 The host administrator, kernel, manager, helper and read-only toolchain are

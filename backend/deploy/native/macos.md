@@ -1,6 +1,8 @@
 # Experimental macOS native isolation
 
-**Privileged cross-UID E2E verification PENDING.** Production use remains unverified.
+Production use remains unverified. **Keep admission closed until both the
+GitHub Actions job and the privileged E2E test on the intended Mac pass
+for the same revision.**
 Use a dedicated, operator-provisioned test
 Mac only. Sessions run directly on the host without a VM or container.
 There is no demonstrated security or feature parity with Linux.
@@ -120,8 +122,15 @@ CPU, memory and disk limits work. The stage requests limits of 256 processes, 20
 files and 1 GiB per file, with core dumps and memory locking disabled.
 Monitor host pressure and free space.
 
-Follow the disposable `api.session.native-isolation-darwin` procedure in
-[the E2E guide](../../../e2e/README.md). Verify two concurrent slots,
+Check the [Native isolation on Darwin](../../../.github/workflows/native-isolation-darwin.yml)
+GitHub Actions job for the exact revision you intend to run. A skipped or
+missing run leaves that revision unverified. Repeat the privileged cross-UID
+test with the standalone `isoprobe` from that revision on the intended Mac
+while it is offline, disposable and free of credentials. Follow the
+`api.session.native-isolation-darwin` procedure in
+[the E2E guide](../../../e2e/README.md) before enrollment.
+
+Verify two concurrent slots,
 cross-session and host access denial, network denial, control traffic,
 exhaustion, detached descendants, crash recovery and cleanup before reuse.
 Record OS build, architecture, binary identities and results.
