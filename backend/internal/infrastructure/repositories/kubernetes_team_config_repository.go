@@ -519,7 +519,7 @@ func (r *KubernetesTeamConfigRepository) CommitTeam(ctx context.Context, m auth.
 	if op == entities.PermissionTeamCreate {
 		// Initialize settings before publishing the team.
 		settingsRepo := NewKubernetesSettingsRepository(r.client, r.namespace)
-		settings, err := settingsRepo.newSettingsSecret(ctx, entities.NewSettings(t.TeamID()))
+		settings, err := settingsRepo.newSettingsSecret(ctx, entities.NewSettings(t.TeamID()), nil)
 		if err != nil {
 			return err
 		}

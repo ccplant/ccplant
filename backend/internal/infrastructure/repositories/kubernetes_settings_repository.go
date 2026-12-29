@@ -253,12 +253,11 @@ func (r *KubernetesSettingsRepository) Save(ctx context.Context, settings *entit
 func (r *KubernetesSettingsRepository) SaveSlackIdentity(ctx context.Context, settings *entities.Settings, mutation auth.SlackIdentityMutation) error {
 	return r.saveSettings(ctx, settings, &mutation)
 }
-func (r *KubernetesSettingsRepository) newSettingsSecret(ctx context.Context, settings *entities.Settings) (*corev1.Secret, error) {
+func (r *KubernetesSettingsRepository) newSettingsSecret(ctx context.Context, settings *entities.Settings, generated *[]entities.SecretSetting) (*corev1.Secret, error) {
 	secretName := r.secretName(settings.Name())
 	labelValue := sanitizeLabelValue(settings.Name())
 
-	var generated []entities.SecretSetting
-	data, err := r.encodeSettings(ctx, settings, &generated)
+	data, err := r.encodeSettings(ctx, settings, generated)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal settings: %w", err)
 	}
@@ -289,7 +288,8 @@ func (r *KubernetesSettingsRepository) saveSettings(ctx context.Context, setting
 	if (!write && mutation == nil) || settingsaccess.Scope(settings.Name()) == "" {
 		return portrepos.ErrSettingsConflict
 	}
-	secret, err := r.newSettingsSecret(ctx, settings)
+	var generated []entities.SecretSetting
+	secret, err := r.newSettingsSecret(ctx, settings, &generated)
 	if err != nil {
 		return err
 	}
