@@ -116,7 +116,11 @@ export interface SciaRevokeResponse {
 }
 
 // 設定データ（API で保存）
+export interface SecretKeyRef { secret_id: string; key: string }
+export interface SecretBinding extends SecretKeyRef { kind: string; server?: string; name: string }
 export interface SettingsData {
+  secret_bindings?: SecretBinding[]
+  pending_bindings?: SecretBinding[]
  codex_connection?: ModelConnection;
  claude_connection?: ModelConnection;
   default_openai_base_url?: string;
@@ -273,6 +277,7 @@ export interface SettingsFormData {
 // 保存前に空の値を除外した設定データを作成
 export const prepareSettingsForSave = (data: SettingsData): SettingsData => {
   const prepared: SettingsData = {}
+  if (data.pending_bindings?.length) prepared.secret_bindings = data.pending_bindings
 
   // Bedrock 設定の処理
   if (data.bedrock) {

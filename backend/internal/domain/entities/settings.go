@@ -158,6 +158,7 @@ func (e ExternalSessionManagerEntry) IsPoolEnabled() bool {
 
 // Settings represents user or team settings
 type Settings struct {
+	SecretBindings          []SecretBinding `json:"-"`
 	codexConnection         *modelprovider.Connection
 	claudeConnection        *modelprovider.Connection
 	name                    string

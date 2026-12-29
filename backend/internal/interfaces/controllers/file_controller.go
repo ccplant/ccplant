@@ -26,29 +26,32 @@ func (c *FileController) GetName() string { return "FileController" }
 
 // CreateFileRequest is the request body for creating or updating a file.
 type CreateFileRequest struct {
-	Name        string `json:"name"`
-	Path        string `json:"path"`
-	Content     string `json:"content"`
-	Permissions string `json:"permissions"`
+	Source      *entities.SecretKeyRef `json:"source,omitempty"`
+	Name        string                 `json:"name"`
+	Path        string                 `json:"path"`
+	Content     string                 `json:"content"`
+	Permissions string                 `json:"permissions"`
 }
 
 // UpdateFileRequest is the request body for updating an existing file.
 type UpdateFileRequest struct {
-	Name        *string `json:"name"`
-	Path        *string `json:"path"`
-	Content     *string `json:"content"`
-	Permissions *string `json:"permissions"`
+	Source      *entities.SecretKeyRef `json:"source,omitempty"`
+	Name        *string                `json:"name"`
+	Path        *string                `json:"path"`
+	Content     *string                `json:"content"`
+	Permissions *string                `json:"permissions"`
 }
 
 // FileResponse is the response body for a single file.
 type FileResponse struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Path        string `json:"path"`
-	HasContent  bool   `json:"has_content"`
-	Permissions string `json:"permissions"`
-	CreatedAt   string `json:"created_at"`
-	UpdatedAt   string `json:"updated_at"`
+	Source      *entities.SecretKeyRef `json:"source,omitempty"`
+	ID          string                 `json:"id"`
+	Name        string                 `json:"name"`
+	Path        string                 `json:"path"`
+	HasContent  bool                   `json:"has_content"`
+	Permissions string                 `json:"permissions"`
+	CreatedAt   string                 `json:"created_at"`
+	UpdatedAt   string                 `json:"updated_at"`
 }
 
 // ListFilesResponse is the response body for listing files.
@@ -96,6 +99,10 @@ func (c *FileController) CreateFile(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid request body")
 	}
 	file := entities.NewUserFile(id, req.Name, req.Path, req.Content, req.Permissions)
+	if req.Source != nil && req.Content != "" {
+		return echo.ErrBadRequest
+	}
+	file.Source = req.Source
 	version, err := c.repo.Create(ctx.Request().Context(), owner, file, grant)
 	if err != nil {
 		return userFileError(err)
@@ -144,7 +151,10 @@ func (c *FileController) UpdateFile(ctx echo.Context) error {
 	if err := ctx.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid request body")
 	}
-	file, version, err := c.repo.Update(ctx.Request().Context(), owner, id, ctx.Request().Header.Get("If-Match"), grant, entities.UserFilePatch(req))
+	if req.Source != nil && req.Content != nil {
+		return echo.ErrBadRequest
+	}
+	file, version, err := c.repo.Update(ctx.Request().Context(), owner, id, ctx.Request().Header.Get("If-Match"), grant, entities.UserFilePatch{Name: req.Name, Path: req.Path, Content: req.Content, Permissions: req.Permissions, Source: req.Source})
 	if err != nil {
 		return userFileError(err)
 	}
@@ -166,7 +176,7 @@ func (c *FileController) DeleteFile(ctx echo.Context) error {
 
 // toFileResponse converts a UserFile entity to a FileResponse.
 func toFileResponse(f *entities.UserFile) FileResponse {
-	return FileResponse{
+	return FileResponse{Source: f.Source,
 		ID:          f.ID(),
 		Name:        f.Name(),
 		Path:        f.Path(),

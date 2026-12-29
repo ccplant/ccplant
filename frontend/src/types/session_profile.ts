@@ -46,6 +46,7 @@ export interface ProfileRepository {
 
 // Session profile config
 export interface SessionProfileConfig {
+  secret_bindings?: import('./settings').SecretBinding[]
   slack_posting?: { slackbot_id?: string; secret_id?: string; allow_web_api?: boolean; allowed_channel_ids?: string[] }
   settings_team_id?: string;
   codex_connection?: ModelConnection | null;

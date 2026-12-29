@@ -1,5 +1,6 @@
 'use client'
 
+import { SecretBindingEditor } from '@/components/settings/SecretKeyPicker'
 import { ArrowLeft, PanelLeft, X, Settings, KeyRound, Bot, Server, Terminal, Tags, Shield, Container, Clock, Files, LockKeyhole, Sparkles, History } from 'lucide-react'
 import { Alert, StatusPill, actionClass } from '@/design-system'
 import { SideNav } from '@/components/settings/ui/SideNav'
@@ -163,6 +164,7 @@ export default function SessionProfileEditor({
   const [mcpServers, setMcpServers] = useState<Record<string, APIMCPServerConfig>>({})
   const [sourceProfileId, setSourceProfileId] = useState('')
   const [availableProfiles, setAvailableProfiles] = useState<SessionProfile[]>([])
+  const [bindings, setBindings] = useState<import('@/types/settings').SecretBinding[]>([])
   const [availableSecrets, setAvailableSecrets] = useState<SettingsSecret[]>([])
   const secretDialog = useRef<HTMLDialogElement>(null)
   const [secretKind, setSecretKind] = useState<'compatible' | 'slack'>('compatible')
@@ -360,6 +362,7 @@ export default function SessionProfileEditor({
       setModelOptions((cfg?.params?.model_options ?? []).join('\n'))
       setMcpServers(cfg?.mcp_servers ?? {})
       setSourceProfileId(cfg?.source_session_profile_id ?? '')
+      setBindings([])
       setSelectedSecretIds(cfg?.secret_ids ?? [])
       const sharedSecret = cfg?.compatible_api_secret_id
       setCompatibleAPISecretIds(sharedSecret
@@ -742,7 +745,7 @@ export default function SessionProfileEditor({
 
       const extraConfig = { ...editingProfile?.config }
       const parsedPiPackages = piPackages.split('\n').map(value => value.trim()).filter(Boolean)
-      for (const key of ['settings_team_id', 'compatible_api_secret_id', 'compatible_api_secret_ids', 'codex_connection', 'claude_connection', 'pi_connection', 'environment', 'tags', 'pool', 'mcp_servers', 'params', 'sandbox_policy_id', 'session_ttl', 'unsynced_file_paths', 'source_session_profile_id', 'secret_ids', 'authorized_team_ids', 'api_token_roles', 'github_repositories', 'slack_posting', 'skills', 'pi_packages', 'files', 'repositories', 'command_wrapper_template', 'system_prompt', 'system_prompt_mode', 'session_state', 'acp_capabilities', 'policy_yaml'] as const) delete extraConfig[key]
+      for (const key of ['secret_bindings', 'settings_team_id', 'compatible_api_secret_id', 'compatible_api_secret_ids', 'codex_connection', 'claude_connection', 'pi_connection', 'environment', 'tags', 'pool', 'mcp_servers', 'params', 'sandbox_policy_id', 'session_ttl', 'unsynced_file_paths', 'source_session_profile_id', 'secret_ids', 'authorized_team_ids', 'api_token_roles', 'github_repositories', 'slack_posting', 'skills', 'pi_packages', 'files', 'repositories', 'command_wrapper_template', 'system_prompt', 'system_prompt_mode', 'session_state', 'acp_capabilities', 'policy_yaml'] as const) delete extraConfig[key]
       const allowedSlackChannels = slackChannels.split('\n').map(value => value.trim()).filter(Boolean)
       const allowSlackWebAPI = slackWebAPI && slackCredential.startsWith(SLACK_SECRET_PREFIX)
       const parsedGitHubRepositories = githubRepositories.split('\n').map(value => value.trim()).filter(Boolean)
@@ -772,6 +775,7 @@ export default function SessionProfileEditor({
       const config = {
         ...extraConfig,
         ...(settingsTeamId ? { settings_team_id: settingsTeamId } : {}),
+        secret_bindings: bindings,
         compatible_api_secret_ids: compatibleSecrets,
         ...(!piCompatibleAPI && editingProfile?.config?.pi_connection ? { pi_connection: null } : {}),
         ...(Object.keys(environment).length > 0 ? { environment } : {}),
@@ -1466,6 +1470,7 @@ export default function SessionProfileEditor({
               </div>
             </div>}
             {active.slug === 'secrets' && <div className="space-y-5">
+              <SecretBindingEditor key={settingsTeamId || teamId || 'personal'} profile scope={settingsTeamId || (scope === 'team' ? teamId : undefined)} secrets={availableSecrets} servers={Object.keys(mcpServers)} saved={legacyConfig?.secret_bindings} bindings={bindings} onChange={next => { setBindings(next); setDirty(true) }} />
               <div>
                 <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">参照するシークレット</label>
                 <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">

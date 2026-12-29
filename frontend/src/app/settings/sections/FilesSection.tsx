@@ -4,7 +4,7 @@ import { FileSettings, ImmediateSaveNotice, SettingsPageHeader } from '@/compone
 import { useSettingsScope } from '../SettingsScopeContext'
 
 export function FilesSection() {
-  const { userName } = useSettingsScope()
+  const { scopeId } = useSettingsScope()
 
   return (
     <>
@@ -13,7 +13,7 @@ export function FilesSection() {
         description="SSH 鍵などのファイルを、セッション起動時に指定したパスへ自動配置します。"
       />
       <ImmediateSaveNotice />
-      <FileSettings userName={userName} />
+      <FileSettings userName={scopeId} />
     </>
   )
 }

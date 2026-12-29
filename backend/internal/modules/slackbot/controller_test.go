@@ -906,3 +906,33 @@ func TestSlackHomePickerRequiresIdentityPermission(t *testing.T) {
 	require.Len(t, sessions.listed, 1)
 	require.Equal(t, "slack-home:owner", sessions.listed[0].BotID)
 }
+
+type slackMigrationStore struct {
+	*simulationSettingsRepo
+	additions []entities.SecretSetting
+}
+
+func (s *slackMigrationStore) AppendSettingsSecrets(ctx context.Context, owner string, items []entities.SecretSetting, grants []auth.SettingsSecretGrant) error {
+	if owner != "alice" || len(items) != 1 || len(grants) != 1 || !grants[0].Matches(ctx, owner, items[0].ID, entities.PermissionSettingsSecretCreate) {
+		return echo.ErrForbidden
+	}
+	s.additions = append(s.additions, items...)
+	return nil
+}
+
+func TestSlackBotSecretMigration(t *testing.T) {
+	ctx, _ := makeSlackBotEchoContext(t, "PUT", "/slackbots/example", nil, "alice")
+	store := &slackMigrationStore{simulationSettingsRepo: &simulationSettingsRepo{}}
+	controller := &SlackBotController{settingsRepo: store}
+	bot := entities.NewSlackBot("example", "Example", "alice")
+	bot.SetBotToken("fixture-bot")
+	bot.SetAppToken("fixture-app")
+	require.NoError(t, controller.bindSlackTokens(ctx.Request().Context(), bot))
+	require.NoError(t, controller.bindSlackTokens(ctx.Request().Context(), bot))
+	require.Len(t, store.additions, 1)
+	require.Equal(t, store.additions[0].ID, bot.SettingsSecretID())
+	require.Equal(t, "fixture-bot", store.additions[0].Values[bot.SettingsBotTokenKey()])
+	require.Equal(t, "fixture-app", store.additions[0].Values[bot.SettingsAppTokenKey()])
+	require.Empty(t, bot.BotToken())
+	require.Empty(t, bot.AppToken())
+}

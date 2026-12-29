@@ -2,6 +2,7 @@ package entities
 
 import (
 	"errors"
+	"slices"
 	"sort"
 )
 
@@ -225,4 +226,9 @@ func (m *MCPServersSettings) Validate() error {
 		}
 	}
 	return nil
+}
+
+// SameDestination prevents implicit credential reuse after a command or URL change.
+func (s *MCPServer) SameDestination(other *MCPServer) bool {
+	return s.Type() == other.Type() && s.Command() == other.Command() && s.URL() == other.URL() && slices.Equal(s.Args(), other.Args())
 }

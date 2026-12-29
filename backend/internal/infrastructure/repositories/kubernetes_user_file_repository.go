@@ -2,6 +2,8 @@ package repositories
 
 import (
 	"context"
+	infraservices "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"slices"
 	"sort"
 	"strconv"
@@ -41,13 +43,14 @@ const (
 //	"{i}.content"     → file content
 //	"{i}.permissions" → permissions string (optional, e.g. "0600")
 type KubernetesUserFileRepository struct {
+	settings  *KubernetesSettingsRepository
 	client    kubernetes.Interface
 	namespace string
 }
 
 // NewKubernetesUserFileRepository creates a new KubernetesUserFileRepository.
-func NewKubernetesUserFileRepository(client kubernetes.Interface, namespace string) *KubernetesUserFileRepository {
-	return &KubernetesUserFileRepository{
+func NewKubernetesUserFileRepository(client kubernetes.Interface, namespace string, registry ...*infraservices.EncryptionServiceRegistry) *KubernetesUserFileRepository {
+	return &KubernetesUserFileRepository{settings: NewKubernetesSettingsRepository(client, namespace, registry...),
 		client:    client,
 		namespace: namespace,
 	}
@@ -88,6 +91,9 @@ func userFileRevision(secret *corev1.Secret) string {
 // Save the entire per-owner collection with the exact resourceVersion read
 // above. Never retry a failed CAS against a replacement record.
 func (r *KubernetesUserFileRepository) commit(ctx context.Context, owner string, secret *corev1.Secret, files []*entities.UserFile) (string, error) {
+	if err := r.bindFiles(ctx, owner, files, secret); err != nil {
+		return "", err
+	}
 	client := r.client.CoreV1().Secrets(r.namespace)
 	create := secret == nil
 	if create {
@@ -117,6 +123,9 @@ func (r *KubernetesUserFileRepository) commit(ctx context.Context, owner string,
 func (r *KubernetesUserFileRepository) Create(ctx context.Context, owner string, file *entities.UserFile, g auth.UserFileGrant[auth.UserFileCreate]) (string, error) {
 	if file == nil || !g.Matches(ctx, owner, file.ID()) {
 		return "", portrepos.ErrUserFileDenied
+	}
+	if file.Source != nil && file.Permissions() == "0644" {
+		return "", entities.ErrUserFilePermissions
 	}
 	if err := file.Validate(); err != nil {
 		return "", err
@@ -163,7 +172,27 @@ func (r *KubernetesUserFileRepository) ForSession(ctx context.Context, session, 
 	if !g.Matches(ctx, session, owner) {
 		return nil, portrepos.ErrUserFileDenied
 	}
-	return secretDataToUserFiles(secret.Data), nil
+	files := secretDataToUserFiles(secret.Data)
+	var settings *entities.Settings
+	for _, file := range files {
+		if file.Source == nil {
+			continue
+		}
+		if settings == nil {
+			settings, err = r.settings.FindByName(settingsaccess.Launch(ctx, owner), owner)
+			if err != nil {
+				return nil, err
+			}
+		}
+		value, found := settings.SecretValue(*file.Source)
+		if !found || !g.Matches(ctx, session, owner) {
+			return nil, portrepos.ErrUserFileDenied
+		}
+		updated := file.UpdatedAt()
+		file.SetContent(value)
+		file.SetUpdatedAt(updated)
+	}
+	return files, nil
 }
 
 func (r *KubernetesUserFileRepository) lookup(ctx context.Context, owner, id, expected string) (*corev1.Secret, []*entities.UserFile, int, error) {
@@ -206,6 +235,9 @@ func (r *KubernetesUserFileRepository) Update(ctx context.Context, owner, id, ex
 	}
 	file := files[i]
 	file.Apply(edit)
+	if file.Source != nil && file.Permissions() == "0644" {
+		return nil, "", entities.ErrUserFilePermissions
+	}
 	if !g.Matches(ctx, owner, file.ID()) {
 		return nil, "", portrepos.ErrUserFileDenied
 	}
@@ -260,7 +292,12 @@ func userFilesToSecretData(files []*entities.UserFile) map[string][]byte {
 		data[prefix+".id"] = []byte(f.ID())
 		data[prefix+".name"] = []byte(f.Name())
 		data[prefix+".path"] = []byte(f.Path())
-		data[prefix+".content"] = []byte(f.Content())
+		if f.Source != nil {
+			data[prefix+".secret_id"] = []byte(f.Source.SecretID)
+			data[prefix+".key"] = []byte(f.Source.Key)
+		} else {
+			data[prefix+".content"] = []byte(f.Content())
+		}
 		if f.Permissions() != "" {
 			data[prefix+".permissions"] = []byte(f.Permissions())
 		}
@@ -303,6 +340,9 @@ func secretDataToUserFiles(data map[string][]byte) []*entities.UserFile {
 		permissions := string(data[prefix+".permissions"])
 
 		f := entities.NewUserFile(id, name, path, content, permissions)
+		if ref, ok := data[prefix+".secret_id"]; ok {
+			f.Source = &entities.SecretKeyRef{SecretID: string(ref), Key: string(data[prefix+".key"])}
+		}
 		if v, ok := data[prefix+".created_at"]; ok {
 			if t, err := time.Parse(time.RFC3339, string(v)); err == nil {
 				f.SetCreatedAt(t)
@@ -320,7 +360,7 @@ func secretDataToUserFiles(data map[string][]byte) []*entities.UserFile {
 
 // parseUserFileSecretKey parses a key like "0.id", "1.path", etc.
 // and returns the index and true on success.
-var userFileSecretSuffixes = []string{"id", "name", "path", "content", "permissions", "created_at", "updated_at"}
+var userFileSecretSuffixes = []string{"id", "name", "path", "content", "secret_id", "key", "permissions", "created_at", "updated_at"}
 
 func parseUserFileSecretKey(k string) (int, bool) {
 	dot := strings.LastIndex(k, ".")
@@ -343,4 +383,62 @@ func parseUserFileSecretKey(k string) (int, bool) {
 		return 0, false
 	}
 	return idx, true
+}
+
+// Stage values before the file collection CAS. A retry of the same file
+// revision uses the same ID; appendSettingsSecrets rejects conflicting data.
+func (r *KubernetesUserFileRepository) bindFiles(ctx context.Context, owner string, files []*entities.UserFile, previous *corev1.Secret) error {
+	existing := map[string]entities.SecretKeyRef{}
+	revisions := map[string]string{}
+	if previous != nil {
+		for _, f := range secretDataToUserFiles(previous.Data) {
+			revisions[f.ID()] = userFileRevision(previous)
+			if f.Source != nil {
+				existing[f.ID()] = *f.Source
+			}
+		}
+	}
+	var additions []entities.SecretSetting
+	var grants []auth.SettingsSecretGrant
+	var stored *entities.Settings
+	for _, file := range files {
+		if file.Source != nil {
+			if ref, ok := existing[file.ID()]; ok && ref == *file.Source {
+				continue
+			}
+			if _, ok := auth.AuthorizeSettingsSecret(ctx, owner, file.Source.SecretID, entities.PermissionSettingsSecretUse); !ok {
+				return portrepos.ErrUserFileDenied
+			}
+			if stored == nil {
+				var err error
+				stored, err = r.settings.FindByName(settingsaccess.Launch(ctx, owner), owner)
+				if err != nil {
+					return portrepos.ErrUserFileConflict
+				}
+			}
+			if _, ok := stored.SecretValue(*file.Source); !ok {
+				return portrepos.ErrUserFileConflict
+			}
+			continue
+		}
+		if file.Content() == "" || file.Permissions() == "0644" {
+			continue
+		}
+		seed := owner + "\x00file\x00" + file.ID() + "\x00" + revisions[file.ID()]
+		id := "sec_" + strings.ReplaceAll(uuid.NewSHA1(uuid.NameSpaceOID, []byte(seed)).String(), "-", "")
+		grant, ok := auth.AuthorizeSettingsSecret(ctx, owner, id, entities.PermissionSettingsSecretCreate)
+		if !ok {
+			continue
+		}
+		if _, ok := auth.AuthorizeSettingsSecret(ctx, owner, id, entities.PermissionSettingsSecretUse); !ok {
+			continue
+		}
+		additions = append(additions, entities.SecretSetting{ID: id, Name: "File " + file.Path(), Values: map[string]string{"content": file.Content()}, Version: 1, CreatedAt: file.CreatedAt(), UpdatedAt: file.UpdatedAt()})
+		grants = append(grants, grant)
+		file.Source = &entities.SecretKeyRef{SecretID: id, Key: "content"}
+	}
+	if len(additions) == 0 {
+		return nil
+	}
+	return r.settings.AppendSettingsSecrets(ctx, owner, additions, grants)
 }

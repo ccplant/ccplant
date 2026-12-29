@@ -50,6 +50,7 @@ func (c *SessionProfileController) GetName() string {
 
 // SessionProfileConfigRequest represents session profile config in requests
 type SessionProfileConfigRequest struct {
+	SecretBindings         []entities.SecretBinding      `json:"secret_bindings,omitempty"`
 	SettingsTeamID         string                        `json:"settings_team_id,omitempty"`
 	CodexConnection        json.RawMessage               `json:"codex_connection,omitempty"`
 	ClaudeConnection       json.RawMessage               `json:"claude_connection,omitempty"`
@@ -135,6 +136,7 @@ type RollbackSessionProfileRequest struct {
 
 // SessionProfileConfigResponse represents session profile config in responses
 type SessionProfileConfigResponse struct {
+	SecretBindings         []entities.SecretBinding             `json:"secret_bindings,omitempty"`
 	SettingsTeamID         string                               `json:"settings_team_id,omitempty"`
 	CodexConnection        *modelprovider.Connection            `json:"codex_connection,omitempty"`
 	ClaudeConnection       *modelprovider.Connection            `json:"claude_connection,omitempty"`
@@ -264,6 +266,10 @@ func (c *SessionProfileController) CreateSessionProfile(ctx echo.Context) error 
 	if err := c.authorizePostingChange(ctx, profile, entities.NewSessionProfileConfig(), config); err != nil {
 		return err
 	}
+	if err := c.bindProfileInputs(ctx.Request().Context(), profile, &config, req.Config.SecretBindings, 1); err != nil {
+		return err
+	}
+	profile.SetConfig(config)
 	if err := c.repo.Create(ctx.Request().Context(), profile, grant); err != nil {
 		log.Printf("Failed to create session profile: %v", err)
 		if errors.Is(err, repositories.ErrSessionProfileGraphConflict) {
@@ -764,7 +770,7 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 				}
 				old, ok := previous.MCPServers().Servers()[name]
 				current, currentOK := config.MCPServers().Servers()[name]
-				if !ok || !currentOK {
+				if !ok || !currentOK || !old.SameDestination(current) {
 					continue
 				}
 				if requested.Env == nil {
@@ -807,9 +813,11 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 				return err
 			}
 		}
+		if err := c.bindProfileInputs(ctx.Request().Context(), profile, &config, req.Config.SecretBindings, profile.Version()+1); err != nil {
+			return err
+		}
 		profile.SetConfig(config)
 	}
-
 	if err := c.checkPolicyAssignment(ctx, profile); err != nil {
 		return err
 	}
@@ -1147,7 +1155,7 @@ func (c *SessionProfileController) toResponse(p *entities.SessionProfile) Sessio
 		IsDefault:            p.IsDefault(),
 		SelectorTags:         p.SelectorTags(),
 		SelectorRepositories: p.SelectorRepositories(),
-		Config: SessionProfileConfigResponse{
+		Config: SessionProfileConfigResponse{SecretBindings: cfg.SecretBindings,
 			CodexConnection:        cfg.CodexConnection(),
 			ClaudeConnection:       cfg.ClaudeConnection(),
 			PiConnection:           cfg.PiConnection(),

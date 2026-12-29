@@ -9037,6 +9037,12 @@ func (m *KubernetesSessionManager) readSettingsPatchByName(ctx context.Context, 
 	}
 	if rawPatch != nil {
 		patch := *rawPatch
+		if len(settings.SecretBindings) > 0 {
+			resolved := settingsToPatch(settings)
+			patch.OAuthToken = resolved.OAuthToken
+			patch.Bedrock = resolved.Bedrock
+			patch.MCPServers = resolved.MCPServers
+		}
 		if envVars := settings.EnvVars(); len(envVars) > 0 {
 			patch.EnvVars = cloneStringMap(envVars)
 		}

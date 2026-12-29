@@ -110,7 +110,7 @@ export const settingsNavItems: SettingsNavItem[] = [
     icon: Sparkles,
     group: 'AI とエージェント',
     scopes: ['personal', 'team'],
-    fields: ['bedrock', 'claude_code_oauth_token', 'auth_mode', 'preferred_team_id'],
+    fields: ['pending_bindings', 'bedrock', 'claude_code_oauth_token', 'auth_mode', 'preferred_team_id'],
   },
   {
     slug: 'agents',
@@ -142,7 +142,7 @@ export const settingsNavItems: SettingsNavItem[] = [
     icon: Plug,
     group: 'セッション環境',
     scopes: ['personal', 'team'],
-    fields: ['mcp_servers'],
+    fields: ['pending_bindings', 'mcp_servers'],
   },
   {
     slug: 'env-vars',
@@ -150,7 +150,7 @@ export const settingsNavItems: SettingsNavItem[] = [
     icon: Terminal,
     group: 'セッション環境',
     scopes: ['personal', 'team'],
-    fields: ['env_vars'],
+    fields: ['pending_bindings', 'env_vars'],
   },
   {
     slug: 'secrets',
