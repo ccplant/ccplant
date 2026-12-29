@@ -538,3 +538,23 @@ func TestManagerCommitFencesReplayAndReplacement(t *testing.T) {
 	require.ErrorIs(t, store.CommitManager(ctx, current, &next), core.ErrConflict)
 	require.ErrorIs(t, store.CommitManager(ctx, current, nil), core.ErrConflict)
 }
+
+func TestNativeIsolationClaimRechecksPinnedManager(t *testing.T) {
+	ctx := context.Background()
+	store := NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
+	labels := map[string]string{core.NativeIsolationLabel: "linux-v1"}
+	manager := &core.Manager{ID: "manager", Enabled: true, Labels: labels}
+	require.NoError(t, store.CreateManager(ctx, manager))
+	require.NoError(t, store.CreateRunner(ctx, &core.Runner{ID: "runner", ManagerID: "manager", Pool: "linux", Capabilities: labels}))
+	require.NoError(t, store.Enqueue(ctx, &core.Allocation{SessionID: "session", Pool: "linux", Requirements: labels, AuthorizedManagerIDs: []string{"manager"}}))
+	manager.Labels = nil
+	require.NoError(t, store.UpdateManager(ctx, manager))
+	_, found, err := store.ClaimNext(testRunnerClaim(ctx, store, "runner"), "linux", "runner", time.Minute)
+	require.ErrorIs(t, err, core.ErrUnauthorized)
+	require.False(t, found)
+	manager.Labels = labels
+	require.NoError(t, store.UpdateManager(ctx, manager))
+	_, found, err = store.ClaimNext(testRunnerClaim(ctx, store, "runner"), "linux", "runner", time.Minute)
+	require.NoError(t, err)
+	require.True(t, found)
+}

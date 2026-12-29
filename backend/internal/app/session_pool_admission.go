@@ -40,6 +40,7 @@ func (s *Server) enqueuePoolAllocation(ctx context.Context, g auth.SessionPoolUs
 		if err := s.checkSessionPoolQuota(locked, route); err != nil {
 			return err
 		}
+		core.PinNativeIsolation(route, a)
 		return s.sessionRunnerStore.Enqueue(locked, a)
 	})
 }

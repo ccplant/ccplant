@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 	"time"
 )
 
@@ -36,6 +37,9 @@ func withAllocation(ctx context.Context, r *Runner, op AllocationStatus, session
 func AllocationAllowed(ctx context.Context, r *Runner, op AllocationStatus, a *Allocation) bool {
 	g, ok := ctx.Value(allocationKey{}).(allocationGrant)
 	if !ok || ctx.Err() != nil || r == nil || g.runner == "" || g.runner != r.ID || g.pool == "" || g.pool != r.Pool || g.manager != r.ManagerID || g.credential != r.TokenHash || g.operation != op {
+		return false
+	}
+	if a != nil && len(a.AuthorizedManagerIDs) > 0 && !slices.Contains(a.AuthorizedManagerIDs, g.manager) {
 		return false
 	}
 	if op == AllocationLeased {
@@ -92,4 +96,16 @@ func (a *Allocation) CurrentRuntime(session, pool, manager, runner, hash string,
 		return false
 	}
 	return a.Status == AllocationRunning || a.Status == AllocationClaimed || a.Status == AllocationLeased && now.Before(a.LeaseExpiresAt)
+}
+
+// PinNativeIsolation preserves the admitted policy across retries and pool edits.
+func PinNativeIsolation(route AuthorizedRoute, a *Allocation) {
+	issued, ok := route.(*authorizedRoute)
+	if !ok || issued == nil || issued.policy.isolation == "" {
+		return
+	}
+	if a.Requirements == nil {
+		a.Requirements = make(map[string]string)
+	}
+	a.Requirements[NativeIsolationLabel] = issued.policy.isolation
 }

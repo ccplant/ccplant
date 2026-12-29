@@ -888,6 +888,15 @@ func (s *Store) ClaimNextAuthorized(ctx context.Context, pool, runnerID string, 
 		if err != nil || fresh.Status != core.RunnerClaiming || allocation.RunnerRegistration != core.RegistrationDigest(fresh) || !core.AllocationAllowed(ctx, fresh, core.AllocationLeased, &allocation) || !runnerMatchesAllocation(fresh, &allocation) {
 			return nil, false, core.ErrConflict
 		}
+		if _, pinned := allocation.Requirements[core.NativeIsolationLabel]; pinned {
+			manager, err := s.GetManager(ctx, fresh.ManagerID)
+			if err != nil {
+				return nil, false, err
+			}
+			if manager.ID != fresh.ManagerID || !manager.Enabled || manager.Draining || !core.NativeIsolationMatches(allocation.Requirements, manager) {
+				return nil, false, core.ErrUnauthorized
+			}
+		}
 		if _, err := s.kv.Update(ctx, item.record); errors.Is(err, kvstore.ErrConflict) {
 			return nil, false, nil
 		} else if err != nil {

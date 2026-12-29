@@ -18,6 +18,7 @@ import (
 	infrasessioncontrol "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/sessioncontrol"
 	"github.com/takutakahashi/agentapi-proxy/internal/interfaces/controllers"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/sessionmanager"
+	"github.com/takutakahashi/agentapi-proxy/pkg/nativeisolation"
 )
 
 var NativeSessionManagerCmd = &cobra.Command{
@@ -30,6 +31,8 @@ var nativeSessionManagerOptions struct {
 	listen, upstreamURL, connectionToken, upstreamAuthToken, stateDir, binaryPath, managerID, configPath string
 	filesystemSandbox                                                                                    bool
 	inheritRuntimeProfile                                                                                bool
+	isolationHelper                                                                                      string
+	isolationHosts                                                                                       []string
 }
 
 type nativeFilesystemSandboxConfig struct {
@@ -37,6 +40,8 @@ type nativeFilesystemSandboxConfig struct {
 }
 
 type nativeDaemonConfig struct {
+	IsolationHelper       string                        `json:"isolation_helper,omitempty"`
+	IsolationHosts        []string                      `json:"isolation_https_hosts,omitempty"`
 	Listen                string                        `json:"listen"`
 	UpstreamURL           string                        `json:"upstream_url"`
 	ConnectionToken       string                        `json:"connection_token"`
@@ -58,6 +63,9 @@ type nativeDaemonConfig struct {
 
 func init() {
 	f := NativeSessionManagerCmd.Flags()
+	NativeSessionManagerCmd.AddCommand(&cobra.Command{Use: "init-isolated", Hidden: true, Args: cobra.NoArgs, RunE: func(*cobra.Command, []string) error { return nativeisolation.Init() }})
+	f.StringVar(&nativeSessionManagerOptions.isolationHelper, "isolation-helper", "", "Linux isolated launcher socket (required for shared hosts)")
+	f.StringArrayVar(&nativeSessionManagerOptions.isolationHosts, "isolation-https-host", nil, "allow isolated HTTPS to this public hostname")
 	f.StringVar(&nativeSessionManagerOptions.listen, "listen", ":8080", "HTTP listen address")
 	f.StringVar(&nativeSessionManagerOptions.upstreamURL, "upstream-url", "", "parent agentapi-proxy URL")
 	f.StringVar(&nativeSessionManagerOptions.connectionToken, "connection-token", "", "ESM connection/HMAC token")
@@ -76,6 +84,18 @@ func runNativeSessionManager(command *cobra.Command, _ []string) error {
 		cfg, err := readNativeConfig(o.configPath)
 		if err != nil {
 			return fmt.Errorf("read native daemon config: %w", err)
+		}
+		if label, ok := cfg.Labels["native_isolation"]; ok && (label != "linux-v1" || cfg.IsolationHelper == "" && o.isolationHelper == "") {
+			return fmt.Errorf("native isolation registration requires a Linux helper")
+		}
+		if cfg.IsolationHelper != "" {
+			if command.Flags().Changed("isolation-helper") && o.isolationHelper != cfg.IsolationHelper {
+				return fmt.Errorf("cannot override configured isolation helper")
+			}
+			o.isolationHelper = cfg.IsolationHelper
+		}
+		if !command.Flags().Changed("isolation-https-host") {
+			o.isolationHosts = cfg.IsolationHosts
 		}
 		if !command.Flags().Changed("listen") {
 			o.listen = cfg.Listen
@@ -112,17 +132,32 @@ func runNativeSessionManager(command *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	manager, err := services.NewNativeSessionManager(o.stateDir, localURL, o.connectionToken, o.upstreamAuthToken, o.binaryPath, o.filesystemSandbox)
+	e := echo.New()
+	callbacks := e
+	var isolation *services.NativeIsolation
+	if o.isolationHelper != "" {
+		callbacks = echo.New()
+		egress, err := nativeisolation.NewEgressHandler(o.isolationHosts)
+		if err != nil {
+			return err
+		}
+		isolation = &services.NativeIsolation{Helper: o.isolationHelper, Upstream: o.upstreamURL, ManagerID: o.managerID, Callbacks: callbacks, Egress: egress}
+	} else if len(o.isolationHosts) != 0 || command.Flags().Changed("isolation-helper") {
+		return fmt.Errorf("nonempty isolation helper required")
+	}
+	manager, err := services.NewNativeSessionManager(o.stateDir, localURL, o.connectionToken, o.upstreamAuthToken, o.binaryPath, o.filesystemSandbox, isolation)
 	if err != nil {
 		return err
 	}
 
-	e := echo.New()
+	if isolation != nil {
+		defer func() { _ = manager.Shutdown(20 * time.Second) }()
+	}
 	e.HideBanner = true
 	provisionerController := controllers.NewProvisionerController(manager, nil, nil, nil)
-	e.POST("/internal/session-provisioners/connect", provisionerController.Connect)
-	e.GET("/internal/session-provisioners/:sessionId/provision-requests", provisionerController.GetProvisionRequest)
-	e.POST("/internal/session-provisioners/:sessionId/provision-requests/:requestId/status", provisionerController.UpdateProvisionRequestStatus)
+	callbacks.POST("/internal/session-provisioners/connect", provisionerController.Connect)
+	callbacks.GET("/internal/session-provisioners/:sessionId/provision-requests", provisionerController.GetProvisionRequest)
+	callbacks.POST("/internal/session-provisioners/:sessionId/provision-requests/:requestId/status", provisionerController.UpdateProvisionRequestStatus)
 
 	handlers := sessionmanager.NewHandlers(manager, o.connectionToken)
 	if err := handlers.RegisterRoutes(e); err != nil {
@@ -130,7 +165,7 @@ func runNativeSessionManager(command *cobra.Command, _ []string) error {
 	}
 	e.GET("/healthz", func(c echo.Context) error { return c.JSON(http.StatusOK, map[string]string{"status": "ok"}) })
 	registerNativeManagementRoutes(e, o, manager, []byte(o.connectionToken))
-	registerNativeSessionControlRoutes(e, manager)
+	registerNativeSessionControlRoutes(callbacks, manager)
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()

@@ -56,6 +56,8 @@ func init() {
 		"IP address for the restricted manager lifecycle listener")
 	AgentProvisionerCmd.Flags().Int("lifecycle-port", 0,
 		"TCP port for the restricted manager lifecycle listener (disabled when zero)")
+	AgentProvisionerCmd.Flags().Bool("isolated-launch", false, "use inherited native launch fence")
+	_ = AgentProvisionerCmd.Flags().MarkHidden("isolated-launch")
 	AgentProvisionerCmd.Flags().String("settings-file",
 		"/session-settings/settings.yaml",
 		"Path to the session settings YAML file used for auto-provisioning on Pod restart")
@@ -121,6 +123,10 @@ func runAgentProvisioner(cmd *cobra.Command, args []string) error {
 		srv.ConfigureLifecycleListener(lifecycleHost, lifecyclePort)
 	} else {
 		srv = provisioner.NewWithHost(host, port, settingsFile)
+	}
+	if isolated, _ := cmd.Flags().GetBool("isolated-launch"); isolated {
+		syscall.CloseOnExec(3)
+		srv.SetNativeLaunchFence(os.NewFile(3, "launch"))
 	}
 	brokerURL := os.Getenv("PROVISIONER_PROXY_URL")
 	if brokerURL == "" {

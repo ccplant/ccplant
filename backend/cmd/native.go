@@ -24,6 +24,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/takutakahashi/agentapi-proxy/pkg/hmacutil"
+	"github.com/takutakahashi/agentapi-proxy/pkg/nativeisolation"
 )
 
 const nativeDefaultInstance = "default"
@@ -43,6 +44,8 @@ var NativeCmd = &cobra.Command{
 }
 
 type nativeManageOptions struct {
+	isolationHelper                                                                                      string
+	isolationHosts                                                                                       []string
 	upstream, name, listen, apiKeyEnv, apiKeyFile, configPath, instance                                  string
 	scope, teamID, drainTimeout, registrationToken                                                       string
 	labels                                                                                               []string
@@ -78,6 +81,8 @@ func init() {
 
 	install := &cobra.Command{Use: "install", Short: "Register and install the native ESM daemon", RunE: runNativeInstall}
 	f := install.Flags()
+	f.StringVar(&nativeManageOpts.isolationHelper, "isolation-helper", "", "Linux isolated launcher socket")
+	f.StringArrayVar(&nativeManageOpts.isolationHosts, "isolation-https-host", nil, "allow isolated HTTPS to this public hostname")
 	f.StringVar(&nativeManageOpts.upstream, "upstream", "", "parent agentapi-proxy URL")
 	f.StringVar(&nativeManageOpts.name, "name", "", "human-readable manager name")
 	f.StringVar(&nativeManageOpts.listen, "listen", ":8080", "native ESM listen address")
@@ -180,6 +185,27 @@ func runNativeInstall(command *cobra.Command, _ []string) error {
 		return fmt.Errorf("refusing to replace daemon with %d session(s) in state; drain them first or use --force", len(active))
 	}
 	existing, _ := readNativeConfig(paths.config)
+	helper := nativeManageOpts.isolationHelper
+	hosts := nativeManageOpts.isolationHosts
+	if existing.IsolationHelper != "" {
+		if command.Flags().Changed("isolation-helper") && helper != existing.IsolationHelper {
+			return errors.New("cannot change configured isolation helper")
+		}
+		helper = existing.IsolationHelper
+		if !command.Flags().Changed("isolation-https-host") {
+			hosts = existing.IsolationHosts
+		}
+	}
+	if helper != "" {
+		if runtime.GOOS != "linux" || !filepath.IsAbs(helper) || nativeManageOpts.filesystemSandbox {
+			return errors.New("shared isolation requires Linux and an absolute helper socket")
+		}
+		if _, err = nativeisolation.NewEgressHandler(hosts); err != nil {
+			return err
+		}
+	} else if len(hosts) > 0 || command.Flags().Changed("isolation-helper") {
+		return errors.New("nonempty isolation helper required")
+	}
 	instanceID := existing.InstanceID
 	if instanceID == "" {
 		instanceID = stableNativeInstanceID(hostname, instance)
@@ -207,6 +233,11 @@ func runNativeInstall(command *cobra.Command, _ []string) error {
 		}
 		environment[key] = value
 	}
+	if helper != "" {
+		labels["native_isolation"] = "linux-v1"
+	} else {
+		delete(labels, "native_isolation")
+	}
 	if nativeManageOpts.registrationToken == "" {
 		return errors.New("--registration-token is required")
 	}
@@ -230,6 +261,7 @@ func runNativeInstall(command *cobra.Command, _ []string) error {
 		ConnectionToken: token, StateDir: paths.state,
 		BinaryPath: paths.binary, ManagerID: registration.ID, Name: firstNonEmpty(registration.Name, nativeManageOpts.name), InstanceID: instanceID, Scope: firstNonEmpty(registration.Scope, nativeManageOpts.scope), TeamID: firstNonEmpty(registration.OwnerID, nativeManageOpts.teamID),
 		Labels: labels, ManagerEnvironment: environment, Version: nativeBuildVersion(),
+		IsolationHelper: helper, IsolationHosts: hosts,
 		FilesystemSandbox:     nativeFilesystemSandboxConfig{Enabled: nativeManageOpts.filesystemSandbox},
 		InheritRuntimeProfile: nativeManageOpts.inheritRuntimeProfile}
 	if err := installNativeService(paths, cfg); err != nil {
@@ -441,6 +473,7 @@ func renderNativeLaunchAgent(paths nativeInstallPaths, environment map[string]st
 }
 
 type nativeStatusOutput struct {
+	IsolationHelper       string            `json:"isolation_helper,omitempty"`
 	Instance              string            `json:"instance"`
 	Service               string            `json:"service"`
 	ManagerID             string            `json:"manager_id"`
@@ -482,11 +515,11 @@ func runNativeStatus(command *cobra.Command, _ []string) error {
 	sessions, _ := readNativeSessionList(cfg.StateDir)
 	activeSessions := 0
 	for _, session := range sessions {
-		if nativeCLIStatusActive(session.Status) && processExists(session.PID) {
+		if nativeCLIStatusActive(session.Status) && (cfg.IsolationHelper != "" && health == "ok" || processExists(session.PID)) {
 			activeSessions++
 		}
 	}
-	status := nativeStatusOutput{Instance: instance, Service: service, ManagerID: cfg.ManagerID, Name: cfg.Name, Upstream: cfg.UpstreamURL,
+	status := nativeStatusOutput{IsolationHelper: cfg.IsolationHelper, Instance: instance, Service: service, ManagerID: cfg.ManagerID, Name: cfg.Name, Upstream: cfg.UpstreamURL,
 		Listen: cfg.Listen, Scope: cfg.Scope, TeamID: cfg.TeamID,
 		Labels: cfg.Labels, Version: cfg.Version, FilesystemSandbox: cfg.FilesystemSandbox.Enabled,
 		InheritRuntimeProfile: cfg.InheritRuntimeProfile,
@@ -494,7 +527,7 @@ func runNativeStatus(command *cobra.Command, _ []string) error {
 	if nativeManageOpts.jsonOutput {
 		return json.NewEncoder(command.OutOrStdout()).Encode(status)
 	}
-	_, err = fmt.Fprintf(command.OutOrStdout(), "Instance: %s\nService: %s\nManager name: %s\nManager ID: %s\nUpstream: %s\nLabels: %s\nVersion: %s\nFilesystem sandbox: %t\nActive sessions: %d\nHealth: %s\nState: %s\n", instance, service, firstNonEmpty(cfg.Name, "-"), cfg.ManagerID, cfg.UpstreamURL, formatLabels(cfg.Labels), cfg.Version, cfg.FilesystemSandbox.Enabled, activeSessions, health, cfg.StateDir)
+	_, err = fmt.Fprintf(command.OutOrStdout(), "Instance: %s\nService: %s\nManager name: %s\nManager ID: %s\nUpstream: %s\nLabels: %s\nVersion: %s\nFilesystem sandbox: %t\nIsolation helper: %s\nActive sessions: %d\nHealth: %s\nState: %s\n", instance, service, firstNonEmpty(cfg.Name, "-"), cfg.ManagerID, cfg.UpstreamURL, formatLabels(cfg.Labels), cfg.Version, cfg.FilesystemSandbox.Enabled, firstNonEmpty(cfg.IsolationHelper, "disabled"), activeSessions, health, cfg.StateDir)
 	return err
 }
 

@@ -657,7 +657,11 @@ func (s *Server) runProvisionWithConversation(parent context.Context, settings *
 
 	start := cmd.Start
 	if nativeRoot != "" {
-		start = func() error { return nativeexecution.Start(nativeRoot, cmd.Start) }
+		if s.nativeFence != nil {
+			start = func() error { return s.startIsolatedAgent(ctx, cmd) }
+		} else {
+			start = func() error { return nativeexecution.Start(nativeRoot, cmd.Start) }
+		}
 	}
 	if err := start(); err != nil {
 		s.setStatus(StatusError, fmt.Sprintf("failed to start agent: %v", err))
@@ -2926,3 +2930,33 @@ func networkFilterControlClient() (*http.Client, string) {
 }
 
 func denyPersistenceRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+// The isolated agent has no access to the manager state or lock. Obtain
+// permission over the lease channel. The kernel cgroup fences all descendants,
+// including arbitrary subprocesses started by setup scripts.
+func (s *Server) startIsolatedAgent(ctx context.Context, cmd *exec.Cmd) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:9080/_native/start", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+os.Getenv("PROVISIONER_TOKEN"))
+	client := http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusNoContent {
+		return errors.New("isolated agent start fenced")
+	}
+	if err = syscall.Flock(int(s.nativeFence.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		return err
+	}
+	defer func() { _ = syscall.Flock(int(s.nativeFence.Fd()), syscall.LOCK_UN) }()
+	var open [1]byte
+	if _, err = s.nativeFence.ReadAt(open[:], 0); err != nil || open[0] != 1 {
+		return errors.New("native launch revoked")
+	}
+	return cmd.Start()
+}
+func (s *Server) SetNativeLaunchFence(f *os.File) { s.nativeFence = f }

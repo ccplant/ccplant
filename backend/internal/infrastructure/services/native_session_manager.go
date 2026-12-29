@@ -31,6 +31,7 @@ import (
 // Provision settings are kept in memory and pulled by the unmodified provisioner
 // through the existing internal provisioner API.
 type NativeSessionManager struct {
+	isolation         *NativeIsolation
 	mu                sync.RWMutex
 	sessions          map[string]*NativeSession
 	provisionRequests map[string]*ProvisionRequest
@@ -44,13 +45,14 @@ type NativeSessionManager struct {
 }
 
 type NativeSession struct {
+	isolation       *isolatedSession
 	mu              sync.RWMutex
 	id              string
 	request         *entities.RunServerRequest
 	rootDir         string
 	agentPort       int
 	agentSocket     string
-	agentTransport  *http.Transport
+	agentTransport  http.RoundTripper
 	provisionerPort int
 	cmd             *exec.Cmd
 	pid             int
@@ -84,7 +86,7 @@ type nativeSessionState struct {
 	FilesystemSandbox bool                        `json:"filesystem_sandbox,omitempty"`
 }
 
-func NewNativeSessionManager(stateDir, proxyURL, provisionerToken, upstreamAuthToken, binaryPath string, filesystemSandbox bool) (*NativeSessionManager, error) {
+func NewNativeSessionManager(stateDir, proxyURL, provisionerToken, upstreamAuthToken, binaryPath string, filesystemSandbox bool, isolation ...*NativeIsolation) (*NativeSessionManager, error) {
 	if stateDir == "" {
 		return nil, errors.New("native state directory is required")
 	}
@@ -130,6 +132,19 @@ func NewNativeSessionManager(stateDir, proxyURL, provisionerToken, upstreamAuthT
 		filesystemSandbox: filesystemSandbox,
 		httpClient:        &http.Client{Timeout: 30 * time.Second},
 	}
+	if len(isolation) > 0 && isolation[0] != nil {
+		m.isolation = isolation[0]
+		if filesystemSandbox {
+			return nil, errors.New("conflicting native isolation policies")
+		}
+		if err = m.reconcileIsolation(); err != nil {
+			return nil, err
+		}
+		return m, nil
+	}
+	if _, err = os.Lstat(filepath.Join(stateDir, "isolated")); !errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("isolated state cannot be opened in trusted mode")
+	}
 	m.mu.Lock()
 	err = m.restoreSessions()
 	m.mu.Unlock()
@@ -140,15 +155,21 @@ func NewNativeSessionManager(stateDir, proxyURL, provisionerToken, upstreamAuthT
 }
 
 func (m *NativeSessionManager) CreateSession(ctx context.Context, id string, req *entities.RunServerRequest, webhookPayload []byte) (entities.Session, error) {
+	if m.isolation != nil && req != nil && req.ProvisionSettings != nil && req.ProvisionSettings.ParentRuntime != nil {
+		return nil, errors.New("parent runtime requires a runner allocation")
+	}
 	return m.CreateSessionDirect(ctx, id, req, webhookPayload)
 }
 
-func (m *NativeSessionManager) CreateSessionDirect(_ context.Context, id string, req *entities.RunServerRequest, _ []byte) (entities.Session, error) {
+func (m *NativeSessionManager) CreateSessionDirect(ctx context.Context, id string, req *entities.RunServerRequest, _ []byte) (entities.Session, error) {
 	if req == nil {
 		return nil, errors.New("native session requires allocation metadata")
 	}
 	if !validNativeSessionID(id) {
 		return nil, fmt.Errorf("invalid native session ID %q", id)
+	}
+	if m.isolation != nil {
+		return m.createIsolated(ctx, id, req)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -282,6 +303,10 @@ func (m *NativeSessionManager) CreateSessionDirect(_ context.Context, id string,
 }
 
 func (m *NativeSessionManager) finishNativeSession(s *NativeSession, processErr error) {
+	if s.isolation != nil {
+		_ = m.DeleteSession(s.id)
+		return
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s.mu.Lock()
@@ -361,6 +386,12 @@ func (m *NativeSessionManager) ValidateProvisionerToken(token string) bool {
 }
 
 func (m *NativeSessionManager) ValidateSessionControlToken(sessionID, token string) bool {
+	if m.isolation != nil {
+		m.mu.RLock()
+		defer m.mu.RUnlock()
+		s := m.sessions[sessionID]
+		return s != nil && s.isolation != nil && m.provisionRequests[sessionID] != nil && subtle.ConstantTimeCompare([]byte(s.isolation.token), []byte(token)) == 1
+	}
 	return validateSessionControlToken(m.provisionerToken, sessionID, token)
 }
 
@@ -418,7 +449,7 @@ func (m *NativeSessionManager) UpdateProvisionRequestStatus(_ context.Context, s
 			s.status, s.statusMessage, s.updatedAt = status, message, updatedAt
 			return err
 		}
-		if s.status == "error" && s.pid > 0 {
+		if s.status == "error" && (s.pid > 0 || s.isolation != nil) {
 			go m.finishNativeSession(s, nil)
 		}
 	}
@@ -549,6 +580,9 @@ func (m *NativeSessionManager) DeleteSession(id string) error {
 		return err
 	}
 	if s.status != "terminating" {
+		if s.isolation != nil {
+			s.isolation.lease.Revoke()
+		}
 		status, updatedAt := s.status, s.updatedAt
 		s.status, s.updatedAt = "terminating", time.Now().UTC()
 		if s.pid > 0 {
@@ -563,10 +597,11 @@ func (m *NativeSessionManager) DeleteSession(id string) error {
 		}
 	}
 	delete(m.provisionRequests, id)
-	if err := m.recordDeletion(id); err != nil {
+	fenceErr := m.recordDeletion(id)
+	if fenceErr != nil && s.isolation == nil {
 		s.mu.Unlock()
 		m.mu.Unlock()
-		return fmt.Errorf("record native session deletion: %w", err)
+		return fmt.Errorf("record native session deletion: %w", fenceErr)
 	}
 	s.deleteDone = make(chan struct{})
 	s.deleteErr = nil
@@ -575,7 +610,16 @@ func (m *NativeSessionManager) DeleteSession(id string) error {
 	cancel := s.cancel
 	s.mu.Unlock()
 	m.mu.Unlock()
-	err := terminateNativeProcessGroup(pid, s.rootDir)
+	var err error
+	if s.isolation != nil {
+		cancel()
+		err = errors.Join(fenceErr, s.isolation.lease.Stop())
+		if err == nil {
+			err = os.RemoveAll(s.rootDir)
+		}
+	} else {
+		err = terminateNativeProcessGroup(pid, s.rootDir)
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -1024,7 +1068,11 @@ func (s *NativeSession) runtimeClient(fallback *http.Client) *http.Client {
 	if s.agentTransport == nil {
 		return fallback
 	}
-	return &http.Client{Transport: s.agentTransport, Timeout: fallback.Timeout}
+	client := &http.Client{Transport: s.agentTransport, Timeout: fallback.Timeout}
+	if s.isolation != nil {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	return client
 }
 
 func (s *NativeSession) runtimeHealthy() bool {

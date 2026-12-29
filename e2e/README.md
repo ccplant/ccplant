@@ -533,3 +533,26 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 `api.settings.team-membership` は管理者認証でテスト専用ユーザーとチーム、短期トークンを作成し、直接付与、ロール変更、競合、解除時のチームスコープとトークン失効を確認します。GitHub の所属や外部サービスを変更せず、テスト後に作成データを削除します。
 
 `api.settings.system-settings-grant` は専用 Preview の管理者で一時トークンを発行し、参照・履歴一覧・更新の分離、失効、版競合を確認します。実環境の設定を保存しないよう更新には一致しない基底版を使用します。
+
+### api.session.native-isolation
+
+Linux 6.8 の Ubuntu preview 専用です。テストは実際の helper、非特権 Native Manager、provisioner を起動し、テスト実行ファイルをエージェントとして使います。2 セッション間のデータ、環境変数、UID、名前空間、tmpfs、通信の分離、権限、ツールの読み取り専用マウントを検証します。削除時に setsid した子の終了と cgroup の消滅を確認し、同じ UID で新規セッションを作成してデータが残っていないことを検査します。接続用トークンは毎回生成し、外部 API や課金サービスには接続しません。
+
+ビルド環境の `e2e/` で `CGO_ENABLED=0 go test -tags=e2e -c -o native.test ./scenarios/api` を実行します。同じリビジョンの preview 用 ccplant、backend の `CGO_ENABLED=0 go build ./cmd/native-helper` の成果物、native.test を、PR 専用の短い絶対パス `$work`（実行可能な /run 配下、noexec の場合は /var/lib/ccplant-pr-<番号>-test-...）に配置します。ディレクトリと実行ファイルは root 所有 0755 とし、祖先も root 所有で group/other 書き込み不可にします。実行直前に preview の GET /health の JSON 応答を root 所有 0644 の `$work/health.json` に保存し、完全な期待バージョンを `$version` に指定します。テストはこの応答の status と version、ccplant --version を照合します。対象ホストに Go は不要です。
+
+`delegated-cgroup-v2` は cpu、memory、io、pids を委譲できる使い捨て systemd unit を必要とします。管理用の `$manager` とセッション用の `$first`、`$first + 1` は互いに異なる未使用の予約済み UID/GID（10000 以上）を選びます。ユーザー作成は不要です。root で次のように実行します。
+
+```bash
+systemd-run --wait --pipe --collect --unit="pr${pr}-native-$$" \
+  -p Delegate=yes -p PrivateNetwork=yes -p RuntimeMaxSec=210 \
+  --setenv=E2E_PARAM_LIVE_SESSION=true \
+  --setenv="E2E_NATIVE_WORK_DIR=$work" \
+  --setenv="E2E_NATIVE_CCPLANT_BINARY=$work/ccplant" \
+  --setenv="E2E_NATIVE_HELPER_BINARY=$work/native-helper" \
+  --setenv="E2E_NATIVE_EXPECTED_VERSION=$version" \
+  --setenv="E2E_NATIVE_MANAGER_UID=$manager" \
+  --setenv="E2E_NATIVE_FIRST_UID=$first" \
+  "$work/native.test" -test.v -test.run='^TestNativeIsolation$' -test.timeout=3m
+```
+
+テストは unit 内に driver と pool を作り、一時状態を終了時に削除します。systemd が unit 内の残存プロセスと cgroup を回収します。タイムアウト時の残存ファイルを含め、実行後は配置した PR 専用ディレクトリを破棄してください。

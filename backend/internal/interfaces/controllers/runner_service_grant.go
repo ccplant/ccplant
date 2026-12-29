@@ -46,6 +46,10 @@ func (g runnerServiceGrant[O]) matches(req *http.Request, r *core.Runner) bool {
 }
 
 func (c *SessionPoolController) runnerSupply(ctx context.Context, r *core.Runner, credential string, poll bool) bool {
+	return c.runnerSupplyForAllocation(ctx, r, credential, poll, nil)
+}
+
+func (c *SessionPoolController) runnerSupplyForAllocation(ctx context.Context, r *core.Runner, credential string, poll bool, requirements map[string]string) bool {
 	manager, err := c.store.GetManager(ctx, r.ManagerID)
 	if err != nil || manager.ID != r.ManagerID || !manager.Enabled || manager.Draining || manager.ConnectionTokenHash != credential {
 		return false
@@ -60,7 +64,7 @@ func (c *SessionPoolController) runnerSupply(ctx context.Context, r *core.Runner
 		}
 	}
 	pool, err := c.store.GetLogicalPool(ctx, r.Pool)
-	if err != nil || pool.Name != r.Pool || !pool.Enabled {
+	if err != nil || pool.Name != r.Pool || !pool.Enabled || !core.NativeIsolationMatches(pool.Labels, manager) || !core.NativeIsolationMatches(requirements, manager) {
 		return false
 	}
 	supplier, err := c.store.GetPoolSupplier(ctx, r.ManagerID, r.Pool)
