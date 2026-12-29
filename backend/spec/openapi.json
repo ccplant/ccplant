@@ -731,7 +731,7 @@
       },
       "post": {
         "summary": "Create a ccplant team",
-        "description": "Creates a team with a generated team-<ULID> identity. Requires team:create and a unique name. The caller becomes the owner.",
+        "description": "Creates a team with a generated team-<ULID> identity. Requires team:create and a unique name. The caller becomes the owner. Initializes default settings under the generated team ID.",
         "operationId": "createTeam",
         "tags": [
           "Settings"

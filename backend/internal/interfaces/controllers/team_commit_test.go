@@ -11,6 +11,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/repositories"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -22,7 +23,9 @@ func TestTeamCommitConflicts(t *testing.T) {
 	store, err := kvstore.NewLibSQLStore(system, "file://"+filepath.Join(t.TempDir(), "team.db"), "")
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
-	repo := repositories.NewKubernetesTeamConfigRepository(kvstore.NewKubernetesAdapter(fake.NewSimpleClientset(), store), "test")
+	client := kvstore.NewKubernetesAdapter(fake.NewSimpleClientset(), store)
+	repo := repositories.NewKubernetesTeamConfigRepository(client, "test")
+	settingsRepo := repositories.NewKubernetesSettingsRepository(client, "test")
 	user := entities.NewUser("alice", entities.UserTypeRegular, "alice")
 	id, err := entities.NewTeamPrincipalID()
 	require.NoError(t, err)
@@ -53,8 +56,15 @@ func TestTeamCommitConflicts(t *testing.T) {
 	mutation, ok := create.Mutation(ctx, entities.PermissionTeamCreate, team)
 	require.True(t, ok)
 	require.NoError(t, repo.CommitTeam(ctx, mutation, team))
+	settings, err := settingsRepo.FindByName(settingsaccess.Launch(ctx, id), id)
+	require.NoError(t, err)
+	require.Equal(t, id, settings.Name())
+	require.NotEmpty(t, settings.SettingsRevision())
 	err = repo.CommitTeam(ctx, mutation, team)
 	require.True(t, apierrors.IsAlreadyExists(err) || apierrors.IsConflict(err))
+	unchanged, err := settingsRepo.FindByName(settingsaccess.Launch(ctx, id), id)
+	require.NoError(t, err)
+	require.Equal(t, settings.SettingsRevision(), unchanged.SettingsRevision())
 	initial, err := repo.FindByTeamID(ctx, id)
 	require.NoError(t, err)
 	grant, _ := auth.IssueTeamGrant(ctx, entities.PermissionTeamDelete, id)
