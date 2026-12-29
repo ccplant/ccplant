@@ -1339,6 +1339,11 @@ func (s *Server) GetPersistenceClient() kubernetes.Interface {
 	return s.persistenceClient
 }
 
+// StartSessionCompletions keeps deliveries independent of browser connections.
+func (s *Server) StartSessionCompletions(ctx context.Context) {
+	go s.router.handlers.sessionController.RunSessionCompletions(ctx)
+}
+
 // GetApplicationKVStore returns the storage-neutral application persistence
 // boundary. Kubernetes-only deployments are exposed through the Store adapter
 // just like libSQL and replicated deployments.

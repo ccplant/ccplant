@@ -75,6 +75,56 @@ ccplant client send --endpoint "$CCPLANT_API" --session-id "$CCPLANT_SESSION_ID"
 
 `ccplant client events` はイベントを継続して読みます。有限の待ち時間が必要な場合は `GET /sessions/{sessionId}/messages/wait?timeout=30` を使います。`updated:false` は待ち時間内に更新がなかったことを示します。次回の呼び出しでは前回更新の `timestamp` を `since` に指定できます。Manager が待機 API に対応しない場合は、間隔をおいて履歴とステータスを確認します。新しい最終応答と、エージェントが待機状態に戻ったことを確認します。エージェント自身の `ccplant client status` では待機状態は `stable`、セッション一覧では `active` と表示されます。
 
+## 別のセッションに最初の依頼の完了を知らせる
+
+作業中のセッション A から、新しいセッション B に調査を任せる例です。A は調査中も別の作業を続けられます。B の最初の依頼が終わると、ccplant が結果の状態と B への参照を短いメッセージにして A のエージェントに届けます。詳しい回答は B の履歴で確認します。後から B に送った別の依頼は通知の対象外です。
+
+A と B は同じ利用者の個人セッションに限ります。A にメッセージを送る権限と B の状態を確認する権限が必要です。`POST /start` で空でない `params.message` と `on_completion.target_session_id` を指定します。返送が不要な場合は `on_completion` を省きます。
+
+B は新しい会話として開始してください。最初の依頼を確実に特定するため、セッションの再利用・復元、ワークスペースやコンテキストテンプレートからの起動、`params.oneshot` との併用はできません。スケジュールなどの自動起動も対象外です。
+
+次の例の `target_session_id` を **受け取る側の A の公開 ID** に置き換えて、`delegate.json` として保存します。
+
+```json
+{
+  "scope": "user",
+  "tags": {"repository": "example/project"},
+  "params": {"message": "README にある2つの導入方法を比較してください。"},
+  "on_completion": {"target_session_id": "af318d41-512a-40c6-b2dd-4791f340fc62"}
+}
+```
+
+```bash
+ccplant_api --json @delegate.json "$CCPLANT_API/start"
+```
+
+配信を確認するときは、作成応答の `session_id`（**依頼を受けた B の公開 ID**）を `CCPLANT_SOURCE_SESSION_ID` に設定します。この ID は配信記録の `source_session_id` と `request_id` にも使われます。
+
+```bash
+ccplant_api "$CCPLANT_API/sessions/$CCPLANT_SOURCE_SESSION_ID/completion"
+```
+
+| `state` | 配信状況 |
+| --- | --- |
+| `pending` | B の最初の依頼の結果を待っています。 |
+| `ready` | 結果が確定し、配信を待っています。A が処理中・確認待ちなら待機状態に戻るまで、サスペンド中なら再開するまで待ちます。 |
+| `sending` | A に送信中です。 |
+| `delivered` | A が通知を受け付けました。A のその後の作業は A の履歴で確認します。 |
+| `undeliverable` | 配信できません。`reason` があれば内容を確認し、A の存在と送信権限を確認します。 |
+
+B の作業結果は `outcome` で確認します。`completed` は完了、`failed` は失敗、`cancelled` は取消、`interrupted` は中断です。たとえば `outcome=failed` かつ `state=delivered` なら、B の失敗が A に届いています。配信が遅い場合は、同じ B の配信記録を再取得してください。`POST /start` を再送すると別の依頼が作られます。
+
+直接接続のランタイムでは、B の Provisioner が確定した結果のコードを親プロキシに報告し、受領を確認できるまで再送します。会話本文はこの報告に含めません。`reason` が `source_unsupported` または `target_unsupported` の場合は、該当するセッションのランタイムが完了通知に対応していません。
+
+送信側の Provisioner と両方のセッションの ACP ブリッジは、この機能に対応するバージョンを使ってください。A は同じ依頼 ID の再送を受けても、記録済みなら新しいターンを開始しません。完了した配信記録と配信不能の記録は、最終更新から30日を過ぎると順次削除されます。
+
+| `reason` | 確認すること |
+| --- | --- |
+| `target_busy` / `runtime_unavailable` | A の応答や接続の回復を待って、自動で再送します。 |
+| `target_deleted` / `target_terminated` | A が削除または終了しています。別の宛先へは転送しません。 |
+| `permission_revoked` | 所有者の変更や、送信に使った名前付き API トークンの失効・権限変更を確認してください。 |
+| `start_failed` | B の起動に失敗しました。`POST /start` のエラーを確認してください。 |
+
 ## セッションを維持・分岐・終了する
 
 | 依頼 | 実行方法 | 成功の確認 |

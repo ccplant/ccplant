@@ -162,6 +162,7 @@ func runProxy(cmd *cobra.Command, args []string) {
 	// Finalize routes whose owning manager/runner is gone so lost lifecycle
 	// events can never leave undeletable stale sessions behind.
 	proxyServer.StartSessionRouteReconciler(serverCtx)
+	proxyServer.StartSessionCompletions(serverCtx)
 
 	// Start session monitoring after proxy is initialized
 	proxyServer.StartMonitoring()

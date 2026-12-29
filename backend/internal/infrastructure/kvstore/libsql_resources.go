@@ -70,6 +70,8 @@ const (
 	contextTemplateTable     = "agentapi_session_context_templates"
 	contextTemplateLabel     = "agentapi.proxy/context-template"
 	contextTemplateKeyPrefix = "agentapi-context-template-"
+	sessionCompletionTable   = "agentapi_session_completions"
+	sessionCompletionPending = `json_extract(metadata, '$.labels."agentapi.proxy/session-completion-pending"')`
 )
 
 var libSQLResourceTables = []libSQLResourceTable{
@@ -93,6 +95,7 @@ var libSQLResourceTables = []libSQLResourceTable{
 	{name: "agentapi_system_addons", kind: KindConfigMap, labelKey: "agentapi.proxy/system-addon", labelValue: "true", keyPrefix: "agentapi-system-addon-"},
 	{name: "agentapi_session_profile_graph_revisions", kind: KindConfigMap, labelKey: "agentapi.proxy/session-profile-graph-revision", labelValue: "true", keyPrefix: "agentapi-session-profile-graph-revision"},
 	{name: contextTemplateTable, kind: KindSecret, labelKey: contextTemplateLabel, labelValue: "true", keyPrefix: contextTemplateKeyPrefix},
+	{name: sessionCompletionTable, kind: KindSecret, labelKey: "agentapi.proxy/session-completion", labelValue: "true", keyPrefix: "agentapi-session-completion-"},
 	{name: "agentapi_notification_subscriptions", kind: KindSecret, keyPrefix: "notification-subscriptions-"},
 	{name: "agentapi_notification_history", kind: KindSecret, keyPrefix: "notification-history-"},
 	{name: "agentapi_audit_retention", kind: KindConfigMap, keyPrefix: "ccplant-retention-audit-"},
@@ -248,6 +251,11 @@ func ensureLibSQLResourceTables(ctx context.Context, db *sql.DB) error {
 		if table == githubBrokerLeaseTable {
 			if _, err := db.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS "+brokerLeaseSessionIndex+" ON "+table+" (namespace, "+libSQLSessionIDHash+")"); err != nil {
 				return fmt.Errorf("initialize libSQL broker lease session index: %w", err)
+			}
+		}
+		if table == sessionCompletionTable {
+			if _, err := db.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS "+table+"_pending_idx ON "+table+" (namespace, "+sessionCompletionPending+", key)"); err != nil {
+				return fmt.Errorf("initialize libSQL session completion index: %w", err)
 			}
 		}
 		columns := []string{"owner_scope"}

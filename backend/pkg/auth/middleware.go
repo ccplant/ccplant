@@ -66,6 +66,7 @@ const (
 type CredentialContext struct {
 	Kind         CredentialKind
 	Token        string
+	TokenID      string // Public ID of the authenticated named API token, never its secret.
 	Provider     string
 	ConnectionID string
 }
@@ -143,7 +144,8 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 			// Try API key authentication first
 			// Always attempt API key auth if an API key is provided.
 			// This allows personal API keys (loaded via bootstrap) to work
-			if user, err = tryInternalAPIKeyAuth(c, cfg, authService); err == nil {
+			var tokenID string
+			if user, tokenID, err = tryInternalAPIKeyAuth(c, authService); err == nil {
 				telemetry.SetAttributes(c.Request().Context(), telemetry.String("auth.method", "api_key"))
 				user = user.Clone()
 				user, narrowed, err := sessionRoleUser(c, cfg.KubernetesSession.ProvisionerToken, user)
@@ -151,7 +153,7 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 					return err
 				}
 				c.Set("internal_user", user)
-				credential := &CredentialContext{Kind: CredentialKindAPIKey}
+				credential := &CredentialContext{Kind: CredentialKindAPIKey, TokenID: tokenID}
 				if resolver, ok := authService.(interface {
 					ResolveAPIKeyConnection(string) (string, string, bool)
 				}); ok {
@@ -658,7 +660,7 @@ func UserOwnsSession(c echo.Context, sessionUserID string) bool {
 }
 
 // tryInternalAPIKeyAuth attempts API key authentication using internal auth service
-func tryInternalAPIKeyAuth(c echo.Context, cfg *config.Config, authService services.AuthService) (*entities.User, error) {
+func tryInternalAPIKeyAuth(c echo.Context, authService services.AuthService) (*entities.User, string, error) {
 	var apiKey string
 
 	// Try the X-API-Key header (used by the AGENTAPI_AUTH_ADMIN_KEY and named API tokens)
@@ -673,16 +675,26 @@ func tryInternalAPIKeyAuth(c echo.Context, cfg *config.Config, authService servi
 	}
 
 	if apiKey == "" {
-		return nil, echo.NewHTTPError(http.StatusUnauthorized, "API key required")
+		return nil, "", echo.NewHTTPError(http.StatusUnauthorized, "API key required")
 	}
 
-	// Use internal auth service to validate API key
-	user, err := authService.ValidateAPIKey(c.Request().Context(), apiKey)
+	// Keep the public ID bound to the same credential snapshot that authenticated
+	// the caller. A second lookup could miss a concurrent revocation.
+	var user *entities.User
+	var tokenID string
+	var err error
+	if validator, ok := authService.(interface {
+		ValidateAPIKeyWithTokenID(context.Context, string) (*entities.User, string, error)
+	}); ok {
+		user, tokenID, err = validator.ValidateAPIKeyWithTokenID(c.Request().Context(), apiKey)
+	} else {
+		user, err = authService.ValidateAPIKey(c.Request().Context(), apiKey)
+	}
 	if err != nil {
-		return nil, echo.NewHTTPError(http.StatusUnauthorized, "Invalid API key")
+		return nil, "", echo.NewHTTPError(http.StatusUnauthorized, "Invalid API key")
 	}
 
-	return user, nil
+	return user, tokenID, nil
 }
 
 // tryInternalGitHubAuth attempts GitHub authentication using internal auth service

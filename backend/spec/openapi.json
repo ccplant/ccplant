@@ -2808,6 +2808,18 @@
                       "message": "Review the latest PRs"
                     }
                   }
+                },
+                "with-completion": {
+                  "summary": "Notify an existing personal session when the initial task ends",
+                  "value": {
+                    "scope": "user",
+                    "params": {
+                      "message": "Compare the two proposed designs."
+                    },
+                    "on_completion": {
+                      "target_session_id": "af318d41-512a-40c6-b2dd-4791f340fc62"
+                    }
+                  }
                 }
               }
             }
@@ -2831,8 +2843,14 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid session request or incompatible on_completion options"
+          },
           "401": {
             "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Session creation or sending to the completion target is forbidden"
           },
           "429": {
             "description": "Session pool binding quota exceeded",
@@ -2879,6 +2897,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Completion target validation or registration is temporarily unavailable"
           }
         }
       }
@@ -3177,6 +3198,60 @@
           },
           "501": {
             "description": "Not implemented for this session manager type"
+          }
+        }
+      }
+    },
+    "/sessions/{sessionId}/completion": {
+      "get": {
+        "summary": "Check delivery of the initial task's completion notice",
+        "description": "Use the public ID returned by POST /start for the new source session. The owner can inspect the initial task outcome and the delivery state independently. Later turns in the source session do not generate additional notices.",
+        "operationId": "getSessionCompletion",
+        "tags": [
+          "Sessions"
+        ],
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "description": "Public ID of the source session",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Completion delivery record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionCompletion"
+                },
+                "example": {
+                  "request_id": "78c743cf-8a04-425b-8d97-0e5759be9cda",
+                  "source_session_id": "78c743cf-8a04-425b-8d97-0e5759be9cda",
+                  "target_session_id": "af318d41-512a-40c6-b2dd-4791f340fc62",
+                  "state": "ready",
+                  "outcome": "completed",
+                  "created_at": "2026-12-29T09:00:00Z",
+                  "updated_at": "2026-12-29T09:05:00Z"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Access to completion status is forbidden"
+          },
+          "404": {
+            "description": "No completion record is available for this source session"
+          },
+          "503": {
+            "description": "Completion status is temporarily unavailable"
           }
         }
       }
@@ -8158,6 +8233,69 @@
         }
       }
     },
+    "/internal/session-runtime/{sessionId}/status": {
+      "post": {
+        "summary": "Report direct runtime status and the initial task outcome",
+        "description": "The provisioner reports the first terminal outcome observed from the agent's /status?completion=1 endpoint, even if the session status did not change. While awaiting a matching acknowledgement, it retries with fresh status reports or sends only the outcome when status is unavailable. A successful response without a matching acknowledgement leaves the outcome pending for the next status change or periodic refresh. No prompt, response text, or destination ID is sent.",
+        "operationId": "reportSessionRuntimeStatus",
+        "tags": ["Sessions"],
+        "security": [{"sessionRuntimeToken": []}],
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {"type": "string"}
+          },
+          {
+            "name": "generation",
+            "in": "query",
+            "required": true,
+            "schema": {"type": "integer", "format": "int64", "minimum": 1}
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "anyOf": [{"required": ["status"]}, {"required": ["initial_outcome"]}],
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Current session status. The parent normalizes runtime stable to active."
+                  },
+                  "initial_outcome": {
+                    "type": "string",
+                    "enum": ["completed", "failed", "cancelled", "interrupted", "unsupported"],
+                    "description": "Omitted while pending or after acknowledgement. A healthy legacy agent without completion delivery support is reported as unsupported."
+                  }
+                }
+              },
+              "example": {"status": "stable", "initial_outcome": "completed"}
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Runtime report accepted. Acknowledgement of the outcome does not imply delivery to the destination session.",
+            "headers": {
+              "X-CCPlant-Completion-Ack": {
+                "description": "Echoes the accepted initial_outcome. Only an exact match on a 2xx response acknowledges the outcome.",
+                "schema": {"type": "string"}
+              }
+            }
+          },
+          "400": {"description": "Missing status and outcome, or invalid outcome report"},
+          "401": {"description": "Invalid runtime credential"},
+          "403": {"description": "Runtime assignment is no longer authorized"},
+          "409": {"description": "Stale runtime generation"},
+          "503": {"description": "Failed to persist the runtime report"}
+        }
+      }
+    },
     "/internal/session-runtime/{sessionId}/requests": {
       "get": {
         "summary": "Long-poll direct runtime requests for a Session Pod",
@@ -9795,6 +9933,13 @@
     }
   },
   "components": {
+    "securitySchemes": {
+      "sessionRuntimeToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Direct runtime token bound to the session and its current generation"
+      }
+    },
     "schemas": {
     "DeliveryEnqueue": {
       "type": "object",
@@ -11065,6 +11210,18 @@
           "params": {
             "$ref": "#/components/schemas/SessionParams"
           },
+          "on_completion": {
+            "type": "object",
+            "description": "Request a one-time agent message with the initial task outcome and a reference to the source session. The full response is not forwarded. Requires permission to check source status, a nonempty params.message and a new personal conversation. Incompatible with reuse, restore, workspaces, context templates, oneshot or triggered starts. Omit to disable completion delivery.",
+            "required": ["target_session_id"],
+            "properties": {
+              "target_session_id": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Public ID of a different personal session owned by the same user. Requires permission to send messages to the target."
+              }
+            }
+          },
           "src_session_id": {
             "type": "string",
             "description": "Live source session to snapshot and restore into the new session without retiring the source"
@@ -11093,6 +11250,46 @@
             "type": "integer",
             "minimum": 1,
             "description": "Retained revision of the explicit session profile. Requires session_profile_id; omitted means the current revision."
+          }
+        }
+      },
+      "SessionCompletion": {
+        "type": "object",
+        "required": ["request_id", "source_session_id", "target_session_id", "state", "created_at", "updated_at"],
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "description": "Identifier for the initial task. Equal to source_session_id."
+          },
+          "source_session_id": {
+            "type": "string",
+            "description": "Public ID of the session that received the initial task."
+          },
+          "target_session_id": {
+            "type": "string",
+            "description": "Public ID of the session designated to receive the notice."
+          },
+          "state": {
+            "type": "string",
+            "description": "Delivery state. A ready notice can wait for the target to become idle. Delivered means the target accepted the notice.",
+            "enum": ["pending", "ready", "sending", "delivered", "undeliverable"]
+          },
+          "outcome": {
+            "type": "string",
+            "description": "Outcome of the initial task in the source session, when known.",
+            "enum": ["completed", "failed", "cancelled", "interrupted"]
+          },
+          "reason": {
+            "type": "string",
+            "description": "Additional information about the delivery state, when available."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },

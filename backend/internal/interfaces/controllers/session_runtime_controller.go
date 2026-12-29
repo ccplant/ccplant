@@ -20,6 +20,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 	core "github.com/takutakahashi/agentapi-proxy/internal/core/esmcontrol"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	infraesmcontrol "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/esmcontrol"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/heartbeat"
@@ -110,16 +111,41 @@ func (c *SessionRuntimeController) UpdateStatus(ctx echo.Context) error {
 	}
 
 	var input struct {
-		Status string `json:"status"`
+		Status         string `json:"status"`
+		InitialOutcome string `json:"initial_outcome,omitempty"`
 	}
-	if err := ctx.Bind(&input); err != nil || input.Status == "" {
+	if err := ctx.Bind(&input); err != nil || input.Status == "" && input.InitialOutcome == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "status is required")
+	}
+	if input.InitialOutcome != "" && !terminalCompletion(input.InitialOutcome) {
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid initial_outcome")
+	}
+	if _, valid := entities.NormalizeSessionStatus(input.Status); input.InitialOutcome != "" && input.Status != "" && !valid {
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid status")
 	}
 	if c.status == nil {
 		return c.unavailable(ctx, route, "record status", errors.New("status recorder is unavailable"))
 	}
 	if !grant.current(c, ctx, reportStatus) {
 		return ctx.NoContent(http.StatusForbidden)
+	}
+	// Save the turn result before publishing a terminal lifecycle status.
+	// A retry can carry just the result if the local runtime is already down.
+	if input.InitialOutcome != "" {
+		if recorder, ok := c.status.(interface {
+			RecordInitialOutcome(context.Context, *repositories.SessionRoute, string) error
+		}); ok {
+			if err := recorder.RecordInitialOutcome(ctx.Request().Context(), route, input.InitialOutcome); err != nil {
+				return c.unavailable(ctx, route, "record initial outcome", err)
+			}
+			ctx.Response().Header().Set("X-CCPlant-Completion-Ack", input.InitialOutcome)
+		}
+		if input.Status == "" {
+			return ctx.NoContent(http.StatusNoContent)
+		}
+		if !grant.current(c, ctx, reportStatus) {
+			return ctx.NoContent(http.StatusForbidden)
+		}
 	}
 	if err := c.status.RecordRemoteSessionStatus(ctx.Request().Context(), route, input.Status); err != nil {
 		return c.unavailable(ctx, route, "record status "+strconv.Quote(input.Status), err)

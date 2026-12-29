@@ -46,10 +46,11 @@ type rpcError struct {
 
 // sessionUpdateParams is the params envelope for a session/update notification.
 type sessionUpdateParams struct {
-	SessionId string            `json:"sessionId"`
-	Update    acp.SessionUpdate `json:"update"`
-	Time      time.Time         `json:"time"`
-	Replayed  bool              `json:"replayed,omitempty"`
+	SessionId    string            `json:"sessionId"`
+	Update       acp.SessionUpdate `json:"update"`
+	Time         time.Time         `json:"time"`
+	Replayed     bool              `json:"replayed,omitempty"`
+	CompletionID string            `json:"completionId,omitempty"`
 }
 
 // ----------------------------------------------------------------------------
@@ -102,6 +103,10 @@ type Bridge struct {
 	// SSE clients can replay missed events via GET /messages.
 	histMu                  sync.RWMutex
 	history                 []json.RawMessage
+	initialOutcome          string
+	completionIDs           map[string]struct{}
+	completionFile          string
+	completionSessionID     string
 	lastUserMessageIdx      int
 	userMessageIndices      []int // history indices of each user_message_chunk
 	lastHistoryWasUserChunk bool
@@ -134,7 +139,7 @@ type Bridge struct {
 	// Mirrors the agentapi status convention so the proxy can watch GET /events.
 	statusMu            sync.RWMutex
 	currentStatus       string
-	promptRunning       bool
+	activePrompts       int
 	promptFailed        bool
 	asyncTasks          map[string]asyncTask // active tasks only
 	backgroundSubagents map[string]struct{}  // live native children, keyed by child session ID
@@ -158,6 +163,9 @@ func (b *Bridge) SetHistoryFile(path string) error {
 	if err != nil {
 		return err
 	}
+	// A single multimodal prompt can persist several adjacent user blocks.
+	// Count them as one turn just as the live history does.
+	previousWasUserChunk := false
 	for _, line := range bytes.Split(data, []byte{'\n'}) {
 		line = bytes.TrimSpace(line)
 		if len(line) == 0 || !json.Valid(line) {
@@ -170,12 +178,15 @@ func (b *Bridge) SetHistoryFile(path string) error {
 		if isPromptContextCanceledErrorRaw(raw) {
 			continue
 		}
-		if isUserMessageRaw(raw) {
+		userChunk := isUserMessageRaw(raw)
+		if userChunk && !previousWasUserChunk {
 			b.promptFailed = false
 			b.lastUserMessageIdx = len(b.history)
 			b.userMessageIndices = append(b.userMessageIndices, len(b.history))
 		}
+		previousWasUserChunk = userChunk
 		var envelope struct {
+			ID     json.RawMessage     `json:"id"`
 			Params sessionUpdateParams `json:"params"`
 			Result json.RawMessage     `json:"result"`
 			Error  *rpcError           `json:"error"`
@@ -196,6 +207,12 @@ func (b *Bridge) SetHistoryFile(path string) error {
 			b.promptFailed = acp.SessionFailureSeverity(result.Meta) == "error"
 		} else if envelope.Error != nil {
 			b.promptFailed = acp.SessionFailureSeverity(rpcErrorMeta(envelope.Error.Data)) == "error"
+		}
+		if update.Kind == acp.SessionUpdateKindUserMessageChunk && envelope.Params.CompletionID != "" {
+			b.completionIDs[envelope.Params.CompletionID] = struct{}{}
+		}
+		if len(envelope.Result) != 0 || envelope.Error != nil {
+			b.recordPromptResultLocked(envelope.ID, result, envelope.Error != nil)
 		}
 		if event := envelope.Params.Update.Subagent; event != nil && envelope.Params.SessionId == b.sessionId {
 			b.subagentHistoryIndices = append(b.subagentHistoryIndices, len(b.history))
@@ -241,6 +258,10 @@ func (b *Bridge) SetHistoryFile(path string) error {
 		b.history = append(b.history, raw)
 	}
 	b.restoredHistory = len(b.history) > 0
+	if len(b.userMessageIndices) != 0 && b.initialOutcome == "pending" {
+		// An unfinished turn from the previous process cannot emit a response here.
+		b.initialOutcome = "interrupted"
+	}
 	if b.promptFailed {
 		b.currentStatus = "error"
 	}
@@ -304,6 +325,8 @@ func New(client *acp.Client, sessionId string, verbose bool, outputFile string, 
 		pendingPermissions:  make(map[int64]pendingPermission),
 		elicitations:        make(map[string]*pendingElicitation),
 		currentStatus:       "stable",
+		initialOutcome:      "pending",
+		completionIDs:       make(map[string]struct{}),
 		ready:               make(chan struct{}),
 		promptCompletions:   make(chan promptCompletion),
 		taskStopCompletions: make(chan asyncTaskStopCompletion),
@@ -556,14 +579,24 @@ func (b *Bridge) setPromptRunning(running bool) {
 func (b *Bridge) setPromptActivity(running, failed bool) {
 	b.statusMu.Lock()
 	defer b.statusMu.Unlock()
-	b.promptRunning = running
+	b.setPromptActivityLocked(running, failed)
+}
+
+func (b *Bridge) setPromptActivityLocked(running, failed bool) {
+	// Ordinary clients may have more than one ACP call in flight. The first
+	// response must not make the bridge eligible for an automated prompt.
+	if running {
+		b.activePrompts++
+	} else if b.activePrompts > 0 {
+		b.activePrompts--
+	}
 	b.promptFailed = failed
 	b.updateActivityStatusLocked()
 }
 
 func (b *Bridge) updateActivityStatusLocked() {
 	status := "stable"
-	if b.promptRunning || len(b.asyncTasks) > 0 || len(b.backgroundSubagents) > 0 {
+	if b.activePrompts > 0 || len(b.asyncTasks) > 0 || len(b.backgroundSubagents) > 0 {
 		status = "running"
 	} else if b.promptFailed {
 		status = "error"
@@ -778,7 +811,7 @@ func (b *Bridge) drainUpdates() {
 		b.emitUpdate(update)
 	}
 	b.statusMu.RLock()
-	promptRunning := b.promptRunning
+	promptRunning := b.activePrompts > 0
 	b.statusMu.RUnlock()
 	if !promptRunning {
 		b.flushChunkBuffer()
@@ -1052,6 +1085,12 @@ func (b *Bridge) SendPrompt(clientID json.RawMessage, prompt []acp.ContentBlock)
 	if b.gateway.Status == "submitting" {
 		return fmt.Errorf("gateway authentication is in progress")
 	}
+	b.setPromptRunning(true)
+	return b.sendPromptLocked(clientID, prompt, "")
+}
+
+// sendPromptLocked starts a reserved prompt while holding forkMu and gatewayMu.
+func (b *Bridge) sendPromptLocked(clientID json.RawMessage, prompt []acp.ContentBlock, completionID string) error {
 	promptCtx := b.serverCtx
 	bridgeRunning := promptCtx != nil
 	if !bridgeRunning {
@@ -1066,13 +1105,15 @@ func (b *Bridge) SendPrompt(clientID json.RawMessage, prompt []acp.ContentBlock)
 	for _, block := range prompt {
 		userContentRaw, err := json.Marshal(block)
 		if err != nil {
+			b.setPromptRunning(false)
 			return fmt.Errorf("marshal prompt content block: %w", err)
 		}
-		b.broadcast(jsonRPCMsg{
+		err = b.broadcastMessage(jsonRPCMsg{
 			JSONRPC: "2.0",
 			Method:  "session/update",
 			Params: sessionUpdateParams{
-				SessionId: b.sessionId,
+				SessionId:    b.sessionId,
+				CompletionID: completionID,
 				Update: acp.SessionUpdate{
 					Kind:    acp.SessionUpdateKindUserMessageChunk,
 					Content: json.RawMessage(userContentRaw),
@@ -1080,8 +1121,11 @@ func (b *Bridge) SendPrompt(clientID json.RawMessage, prompt []acp.ContentBlock)
 				Time: time.Now(),
 			},
 		})
+		if err != nil {
+			b.setPromptRunning(false)
+			return err
+		}
 	}
-	b.setPromptRunning(true)
 
 	go func() {
 		result, err := b.acp.PromptWithResult(promptCtx, prompt)
@@ -1296,12 +1340,15 @@ func (b *Bridge) SubscribeFrom(lastEventID int) (<-chan json.RawMessage, <-chan 
 // ----------------------------------------------------------------------------
 
 func (b *Bridge) broadcast(msg jsonRPCMsg) {
+	if err := b.broadcastMessage(msg); err != nil && b.verbose {
+		log.Printf("[bridge] broadcast error: %v", err)
+	}
+}
+
+func (b *Bridge) broadcastMessage(msg jsonRPCMsg) error {
 	raw, err := json.Marshal(msg)
 	if err != nil {
-		if b.verbose {
-			log.Printf("[bridge] marshal error: %v", err)
-		}
-		return
+		return err
 	}
 	if b.verbose {
 		log.Printf("[bridge] broadcast: %s", raw)
@@ -1316,23 +1363,51 @@ func (b *Bridge) broadcast(msg jsonRPCMsg) {
 	// Persist to history inside subsMu so SubscribeFrom sees a consistent snapshot.
 	b.histMu.Lock()
 	isUserChunk := isUserMessageUpdate(msg)
+	params, _ := msg.Params.(sessionUpdateParams)
+	isDelivery := isUserChunk && params.CompletionID != ""
+	if b.historyFile != "" {
+		// Ordinary transcript writes are best effort. A completion must be
+		// recoverable before the agent can act on it.
+		if err := b.appendHistory(raw, isDelivery); err != nil && isDelivery {
+			b.histMu.Unlock()
+			return err
+		}
+	}
+	if isDelivery {
+		b.completionIDs[params.CompletionID] = struct{}{}
+	}
+	if isDelivery || (isUserChunk && len(b.userMessageIndices) == 0 && b.initialOutcome == "pending") {
+		if err := b.persistCompletionLocked(); err != nil {
+			if isDelivery {
+				delete(b.completionIDs, params.CompletionID)
+				b.histMu.Unlock()
+				return err
+			}
+			log.Printf("[bridge] failed to persist initial prompt marker: %v", err)
+		}
+	}
+	previousOutcome := b.initialOutcome
 	if isUserChunk && !b.lastHistoryWasUserChunk {
 		b.lastUserMessageIdx = len(b.history)
 		b.userMessageIndices = append(b.userMessageIndices, len(b.history))
-	}
-	b.lastHistoryWasUserChunk = isUserChunk
-	if params, ok := msg.Params.(sessionUpdateParams); ok && params.Update.Subagent != nil {
-		b.subagentHistoryIndices = append(b.subagentHistoryIndices, len(b.history))
-	}
-	b.history = append(b.history, raw)
-	if b.historyFile != "" {
-		if err := os.MkdirAll(filepath.Dir(b.historyFile), 0o700); err == nil {
-			if f, openErr := os.OpenFile(b.historyFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); openErr == nil {
-				_, _ = f.Write(append(append([]byte(nil), raw...), '\n'))
-				_ = f.Close()
-			}
+		if len(b.userMessageIndices) > 1 && b.initialOutcome == "pending" {
+			b.initialOutcome = "interrupted"
 		}
 	}
+	b.lastHistoryWasUserChunk = isUserChunk
+	if params.Update.Subagent != nil {
+		b.subagentHistoryIndices = append(b.subagentHistoryIndices, len(b.history))
+	}
+	if msg.ID != nil && (msg.Result != nil || msg.Error != nil) {
+		result, _ := msg.Result.(acp.PromptResult)
+		b.recordPromptResultLocked(*msg.ID, result, msg.Error != nil)
+	}
+	if b.initialOutcome != previousOutcome {
+		if err := b.persistCompletionLocked(); err != nil {
+			log.Printf("[bridge] failed to persist initial prompt outcome: %v", err)
+		}
+	}
+	b.history = append(b.history, raw)
 	b.histMu.Unlock()
 
 	for i := len(b.subs) - 1; i >= 0; i-- {
@@ -1345,6 +1420,21 @@ func (b *Bridge) broadcast(msg jsonRPCMsg) {
 			b.subs = append(b.subs[:i], b.subs[i+1:]...)
 		}
 	}
+	return nil
+}
+
+func (b *Bridge) appendHistory(raw []byte, durable bool) error {
+	if err := os.MkdirAll(filepath.Dir(b.historyFile), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(b.historyFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(append(append([]byte(nil), raw...), '\n')); err == nil && durable {
+		err = f.Sync()
+	}
+	return errors.Join(err, f.Close())
 }
 
 func isUserMessageUpdate(msg jsonRPCMsg) bool {
