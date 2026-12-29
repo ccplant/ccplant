@@ -1,0 +1,55 @@
+name: Native isolation on Darwin
+
+on:
+  pull_request:
+    paths:
+      - 'backend/pkg/nativeisolation/**'
+      - 'backend/cmd/native-helper/**'
+      - 'e2e/scenarios/api/native_isolation_darwin_test.go'
+      - '.github/workflows/native-isolation-darwin.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  native-isolation:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+
+      - name: Build native binaries and API scenarios
+        run: |
+          go -C backend build -o "$RUNNER_TEMP/ccplant" ./cmd/ccplant
+          go -C backend build -o "$RUNNER_TEMP/native-helper" ./cmd/native-helper
+          go -C e2e test -tags=e2e -c -o "$RUNNER_TEMP/native.test" ./scenarios/api
+
+      - name: Test Darwin sandbox as the runner user
+        env:
+          CCPLANT_TEST_DARWIN_SANDBOX: '1'
+        run: go -C backend test -count=1 ./pkg/nativeisolation
+
+      - name: Run native isolation with the synthetic agent
+        run: |
+          umask 022
+          work=/private/var/ccplant-e2e
+          sudo -n /bin/mkdir -m 0755 "$work"
+          sudo -n /usr/sbin/chown root:wheel "$work"
+          sudo -n /usr/bin/install -o root -g wheel -m 0755 \
+            "$RUNNER_TEMP/ccplant" "$RUNNER_TEMP/native-helper" "$RUNNER_TEMP/native.test" "$work/"
+
+          # The scenario checks that 60000, 60001 and 60002 are unmapped and idle.
+          sudo -n /usr/bin/env -i PATH=/usr/bin:/bin E2E_PARAM_LIVE_SESSION=true \
+            E2E_NATIVE_DISPOSABLE=reserved-uid-gid \
+            E2E_NATIVE_MANAGER_UID=60000 E2E_NATIVE_FIRST_UID=60001 \
+            "$work/native.test" -test.v -test.count=1 \
+            -test.run='^TestNativeIsolationDarwin$' -test.timeout=4m
