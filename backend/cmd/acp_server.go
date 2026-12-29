@@ -209,6 +209,11 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 	if err := b.SetHistoryFile(historyFile); err != nil {
 		return fmt.Errorf("load ACP bridge history: %w", err)
 	}
+	if historyFile == "" {
+		if err := b.SetCompletionFile(sessionFile+".completion.json", os.Getenv("AGENTAPI_SESSION_ID")); err != nil {
+			return fmt.Errorf("load ACP completion state: %w", err)
+		}
+	}
 	if err := b.SetCursorFile(cursorFile); err != nil {
 		return fmt.Errorf("initialize ACP cursor state: %w", err)
 	}

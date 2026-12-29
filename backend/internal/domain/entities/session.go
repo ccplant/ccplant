@@ -209,8 +209,14 @@ type UpdateSessionAnnotationsRequest struct {
 	RunningTask *string `json:"running_task,omitempty"`
 }
 
+// OnCompletion is a one-shot return address for a new session's initial prompt.
+type OnCompletion struct {
+	TargetSessionID string `json:"target_session_id"`
+}
+
 // StartRequest represents the request body for starting a new agentapi server
 type StartRequest struct {
+	OnCompletion *OnCompletion `json:"on_completion,omitempty"`
 	// SrcSessionID snapshots a live session and restores that snapshot into the
 	// new session. The source session remains active and is not retired.
 	SrcSessionID string `json:"src_session_id,omitempty"`

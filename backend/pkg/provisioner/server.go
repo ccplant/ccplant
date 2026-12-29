@@ -91,6 +91,7 @@ type Server struct {
 
 	mu                     sync.RWMutex
 	status                 Status
+	failedInitialSession   string
 	message                string
 	errorCode              string
 	phase                  string

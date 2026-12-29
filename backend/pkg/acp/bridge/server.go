@@ -76,6 +76,7 @@ func (s *Server) registerRoutes() {
 	// It must return HTTP 200; the body mirrors the agentapi status shape so
 	// that existing tooling can parse it without changes.
 	s.echo.GET("/status", s.handleStatus)
+	s.echo.POST("/internal/session-completion", s.handleSessionCompletion)
 	s.echo.GET("/session", s.handleGetSession)
 	// /messages returns the most recent in-memory message history as a JSON array
 	// of raw JSON-RPC 2.0 objects.
@@ -143,6 +144,12 @@ func (s *Server) SetNewConversation(newConversation bool) {
 // such as Markdown rendering.
 func (s *Server) handleStatus(c echo.Context) error {
 	resp := map[string]string{"status": s.bridge.Status()}
+	if c.QueryParam("completion") == "1" {
+		s.bridge.histMu.RLock()
+		resp["initial_outcome"] = s.bridge.initialOutcome
+		s.bridge.histMu.RUnlock()
+		resp["completion_delivery"] = "v1"
+	}
 	if s.newConversation && s.bridge.UserPromptCount() == 0 {
 		resp["conversation"] = "unprompted"
 	}
@@ -306,6 +313,9 @@ func (s *Server) handleRPC(c echo.Context) error {
 		if env.ID == nil {
 			return c.JSON(http.StatusBadRequest,
 				rpcErrorResp(nil, -32600, "id is required for session/prompt"))
+		}
+		if _, reserved := completionRequestID(*env.ID); reserved {
+			return c.JSON(http.StatusBadRequest, rpcErrorResp(nil, -32600, "reserved prompt id"))
 		}
 		var params acp.PromptParams
 		if err := json.Unmarshal(env.Params, &params); err != nil {

@@ -104,23 +104,27 @@ func newDirectRuntimeWorker(transport http.RoundTripper, cfg *sessionsettings.Pa
 	}
 }
 
+type directRuntimeStatus struct {
+	Status         string `json:"status,omitempty"`
+	InitialOutcome string `json:"initial_outcome,omitempty"`
+}
+
+// Only the status loop owns this state. A prompt may finish between two
+// identical status samples, and agent restarts can erase an unacknowledged result.
+type directRuntimeStatusProgress struct {
+	previous     directRuntimeStatus
+	lastPostedAt time.Time
+	pending      string
+	acknowledged bool
+}
+
 func (w *directRuntimeWorker) reportStatus(ctx context.Context) {
-	var previous string
-	var lastPostedAt time.Time
+	var progress directRuntimeStatusProgress
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
-		status := w.localStatus(ctx)
-		// Refresh unchanged status periodically. Manager heartbeats and proxied
-		// agent /status reads can race with the richer hc-aware runtime status;
-		// a refresh heals those coarser writes without waiting for another turn.
-		if status != "" && (status != previous || time.Since(lastPostedAt) >= directRuntimeStatusRefreshInterval) {
-			if err := w.postStatus(ctx, status); err != nil {
-				log.Printf("[DIRECT_RUNTIME] status push failed: %v", err)
-			} else {
-				previous = status
-				lastPostedAt = time.Now()
-			}
+		if err := w.reportStatusOnce(ctx, &progress, time.Now()); err != nil {
+			log.Printf("[DIRECT_RUNTIME] status push failed: %v", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -130,19 +134,67 @@ func (w *directRuntimeWorker) reportStatus(ctx context.Context) {
 	}
 }
 
+func (w *directRuntimeWorker) reportStatusOnce(ctx context.Context, progress *directRuntimeStatusProgress, now time.Time) error {
+	status := w.localRuntimeStatus(ctx)
+	if w.server != nil && w.cfg != nil && w.cfg.SessionID != "" && status.InitialOutcome == "" {
+		w.server.mu.RLock()
+		failed := w.server.failedInitialSession == w.cfg.SessionID
+		w.server.mu.RUnlock()
+		if failed {
+			status.InitialOutcome = "failed"
+		}
+	}
+	// While the agent is unavailable, retry only the observed outcome. A
+	// cached status could overwrite a more recent suspension on the parent.
+	if status.Status == "" && progress.pending == "" && (status.InitialOutcome == "" || progress.acknowledged) {
+		return nil
+	}
+	if !progress.acknowledged && progress.pending == "" {
+		progress.pending = status.InitialOutcome
+	}
+	status.InitialOutcome = progress.pending
+	// Refreshes heal coarser writes from manager heartbeats or proxied /status
+	// reads. An older parent may accept status without acknowledging the outcome.
+	// Retry it on the same refresh cadence, without generating extra traffic.
+	changed := status.Status != "" && status.Status != progress.previous.Status
+	if !changed && status.InitialOutcome == progress.previous.InitialOutcome && now.Sub(progress.lastPostedAt) < directRuntimeStatusRefreshInterval {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, directRuntimeStatusRefreshInterval)
+	defer cancel()
+	acked, err := w.postStatus(ctx, status)
+	if err != nil && status.Status != "" {
+		return err
+	}
+	// Old parents reject outcome-only retries. Rate-limit those failures too
+	// until a fresh local status becomes available.
+	if acked {
+		progress.acknowledged = true
+		progress.pending = ""
+		status.InitialOutcome = ""
+	}
+	progress.previous = status
+	progress.lastPostedAt = now
+	return err
+}
+
 func (w *directRuntimeWorker) localStatus(ctx context.Context) string {
-	provisionerStatus := w.readLocalStatus(ctx, w.provisionerURL+"/status", true)
+	return w.localRuntimeStatus(ctx).Status
+}
+
+func (w *directRuntimeWorker) localRuntimeStatus(ctx context.Context) directRuntimeStatus {
+	provisionerStatus := w.readLocalStatus(ctx, w.provisionerURL+"/status", true).Status
 	// Provisioner lifecycle states are internal vocabulary. The parent accepts
 	// only public session states, so report both pre-start phases as starting
 	// instead of repeatedly pushing values it must reject with HTTP 503.
 	if provisionerStatus == string(StatusPending) || provisionerStatus == string(StatusProvisioning) {
-		return "starting"
+		return directRuntimeStatus{Status: "starting"}
 	}
 	if provisionerStatus == "paused" || provisionerStatus == string(statusStopping) {
-		return ""
+		return directRuntimeStatus{}
 	}
 	if provisionerStatus != string(StatusReady) {
-		return provisionerStatus
+		return directRuntimeStatus{Status: provisionerStatus}
 	}
 
 	// Once provisioning has completed, the provisioner remains "ready" for the
@@ -150,9 +202,9 @@ func (w *directRuntimeWorker) localStatus(ctx context.Context) string {
 	// from agentapi, which changes between "running" and "stable" for each turn.
 	// If agentapi is briefly unavailable, do not replace the last known runtime
 	// status with the coarser provisioner state; the next one-second poll retries.
-	status := w.readLocalStatus(ctx, w.agentURL+"/status", false)
-	if status == "stable" && w.hasRunningHerdrTerminal(ctx) {
-		return "running"
+	status := w.readLocalStatus(ctx, w.agentURL+"/status?completion=1", false)
+	if status.Status == "stable" && w.hasRunningHerdrTerminal(ctx) {
+		status.Status = "running"
 	}
 	return status
 }
@@ -206,54 +258,72 @@ func (w *directRuntimeWorker) hasRunningHerdrTerminal(ctx context.Context) bool 
 	return false
 }
 
-func (w *directRuntimeWorker) readLocalStatus(ctx context.Context, endpoint string, allowStructuredError bool) string {
+func (w *directRuntimeWorker) readLocalStatus(ctx context.Context, endpoint string, allowStructuredError bool) directRuntimeStatus {
 	reqCtx, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return ""
+		return directRuntimeStatus{}
 	}
 	resp, err := w.client.Do(req)
 	if err != nil {
-		return ""
+		return directRuntimeStatus{}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	// The provisioner intentionally returns HTTP 500 together with a structured
 	// StatusError response. Preserve that terminal state so the parent session
 	// does not remain "starting" (or become "active" from pod readiness alone).
 	if resp.StatusCode/100 != 2 && (!allowStructuredError || resp.StatusCode != http.StatusInternalServerError) {
-		return ""
+		return directRuntimeStatus{}
 	}
 	var result struct {
-		Status string `json:"status"`
+		Status             string `json:"status"`
+		InitialOutcome     string `json:"initial_outcome"`
+		CompletionDelivery string `json:"completion_delivery"`
 	}
 	if json.NewDecoder(resp.Body).Decode(&result) != nil {
-		return ""
+		return directRuntimeStatus{}
 	}
 	if resp.StatusCode == http.StatusInternalServerError && result.Status != string(StatusError) {
-		return ""
+		return directRuntimeStatus{}
 	}
-	return result.Status
+	status := directRuntimeStatus{Status: result.Status}
+	// Only a healthy agent response can establish support. Provisioner errors
+	// and transient agent failures carry no information about the first prompt.
+	if allowStructuredError || resp.StatusCode != http.StatusOK || result.Status == "" {
+		return status
+	}
+	if result.CompletionDelivery != "v1" {
+		if result.Status == "stable" || result.Status == "running" {
+			status.InitialOutcome = "unsupported"
+		}
+	} else {
+		switch result.InitialOutcome {
+		case "completed", "failed", "cancelled", "interrupted":
+			status.InitialOutcome = result.InitialOutcome
+		}
+	}
+	return status
 }
 
-func (w *directRuntimeWorker) postStatus(ctx context.Context, status string) error {
-	raw, _ := json.Marshal(map[string]string{"status": status})
+func (w *directRuntimeWorker) postStatus(ctx context.Context, status directRuntimeStatus) (bool, error) {
+	raw, _ := json.Marshal(status)
 	u := strings.TrimRight(w.cfg.Endpoint, "/") + "/internal/session-runtime/" + url.PathEscape(w.cfg.SessionID) + "/status?generation=" + fmt.Sprintf("%d", w.cfg.Generation)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(raw))
 	if err != nil {
-		return err
+		return false, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	w.authorize(req)
 	resp, err := w.client.Do(req)
 	if err != nil {
-		return err
+		return false, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("status push returned HTTP %d%s", resp.StatusCode, responseErrorDetail(resp.Body))
+		return false, fmt.Errorf("status push returned HTTP %d%s", resp.StatusCode, responseErrorDetail(resp.Body))
 	}
-	return nil
+	return status.InitialOutcome != "" && resp.Header.Get("X-CCPlant-Completion-Ack") == status.InitialOutcome, nil
 }
 
 // responseErrorDetail returns the parent's error message so a rejected push is
@@ -537,7 +607,7 @@ func (w *directRuntimeWorker) waitUntilAgentReady(ctx context.Context, commandID
 	defer ticker.Stop()
 	held := false
 	for {
-		if w.readLocalStatus(ctx, w.provisionerURL+"/status", true) == string(StatusReady) {
+		if w.readLocalStatus(ctx, w.provisionerURL+"/status", true).Status == string(StatusReady) {
 			return nil
 		}
 		if !held {
@@ -714,5 +784,6 @@ func confirmRuntimeStart(ctx context.Context, cfg *sessionsettings.ParentRuntime
 	requestCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	worker := &directRuntimeWorker{cfg: cfg, client: client}
-	return worker.postStatus(requestCtx, "starting")
+	_, err = worker.postStatus(requestCtx, directRuntimeStatus{Status: "starting"})
+	return err
 }

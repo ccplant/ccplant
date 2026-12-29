@@ -237,6 +237,14 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 		controllers.WithRouteStatusEventBus(server.routeStatusBus),
 	}
 	var slackPostingController *controllers.SlackPostingController
+	if server.container != nil && (server.kvStore != nil || server.persistenceClient != nil) {
+		if simpleAuth, ok := server.container.AuthService.(*services.SimpleAuthService); ok {
+			sessionControllerOptions = append(sessionControllerOptions, controllers.WithSessionCompletions(
+				repositories.NewSessionCompletionRepository(server.GetApplicationKVStore(), server.namespace),
+				simpleAuth.AuthorizeSessionCompletion,
+			))
+		}
+	}
 	if server.persistenceClient != nil {
 		sessionControllerOptions = append(sessionControllerOptions, controllers.WithGitHubWebhookRepository(repositories.NewKubernetesWebhookRepository(server.persistenceClient, server.namespace)))
 	}
@@ -557,6 +565,7 @@ func (r *Router) registerCoreRoutes() error {
 	log.Printf("[ROUTES] Registering session management endpoints...")
 	r.echo.POST("/start", r.handlers.sessionController.StartSession)
 	r.echo.GET("/search", r.handlers.sessionController.SearchSessions)
+	r.echo.GET("/sessions/:sessionId/completion", r.handlers.sessionController.CompletionStatus)
 	if r.handlers.usageController != nil {
 		r.echo.POST("/internal/usage-events", r.handlers.usageController.Create)
 		r.echo.GET("/usage", r.handlers.usageController.Get)

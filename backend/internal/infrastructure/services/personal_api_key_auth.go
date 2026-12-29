@@ -79,10 +79,73 @@ func (s *SimpleAuthService) validatePersonalKeyOwner(ctx context.Context, owner 
 }
 
 func (s *SimpleAuthService) authenticateNamedAPIKey(ctx context.Context, secret string, record *apiTokenRecord, localUsers repositories.LocalUserAuthenticator) (*entities.User, error) {
+	// Never let a malformed named token appear as a legacy credential or
+	// expose the credential itself as its public identifier.
+	if strings.TrimSpace(record.tokenID) == "" || record.tokenID == secret {
+		return nil, errors.New("invalid API key")
+	}
 	if record.scope == entities.APITokenScopeUser && record.tokenID == apitoken.MigrationTokenID("personal-"+string(record.userID)) {
 		if err := s.validateStoredPersonalKey(ctx, record.userID, secret); err != nil {
 			return nil, err
 		}
 	}
 	return validateAPITokenRecord(ctx, record, localUsers, time.Now())
+}
+
+// AuthorizeSessionCompletion rechecks the caller's authority before delivery.
+// A revoked token may still be in the authentication cache on another replica,
+// so only the persisted record is authoritative here. A lookup error is retryable.
+func (s *SimpleAuthService) AuthorizeSessionCompletion(ctx context.Context, ownerID, tokenID string) (bool, error) {
+	if strings.TrimSpace(ownerID) == "" {
+		return false, nil
+	}
+	s.mu.RLock()
+	tokens, localUsers, personalKeys := s.apiTokenRepo, s.localUserRepo, s.personalKeyLookup
+	s.mu.RUnlock()
+
+	owner := entities.UserID(ownerID)
+	if localUsers != nil {
+		local, err := localUsers.LookupForAuthentication(ctx, owner)
+		switch {
+		case errors.Is(err, entities.ErrLocalUserDeleted):
+			return false, nil
+		case errors.Is(err, entities.ErrLocalUserNotFound):
+			// External identities need not have a local account.
+		case err != nil:
+			return false, err
+		case local == nil || local.ID != owner || local.Status != entities.UserStatusActive:
+			return false, nil
+		}
+	}
+	if tokenID == "" {
+		return true, nil
+	}
+	if tokens == nil {
+		return false, errors.New("API token repository unavailable")
+	}
+	token, err := tokens.GetByID(ctx, tokenID)
+	if errors.Is(err, entities.ErrAPITokenNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if token == nil || token.ID() != tokenID || token.Scope() != entities.APITokenScopeUser ||
+		token.UserID() != owner || token.TeamID() != "" || token.IsExpired() ||
+		!token.HasPermission(entities.PermissionSessionSendMessage) || !token.HasPermission(entities.PermissionSessionStatus) {
+		return false, nil
+	}
+	// A migrated personal token is also invalidated by rotating or revoking
+	// the original personal key, independently of the named token record.
+	if tokenID == apitoken.MigrationTokenID("personal-"+ownerID) && personalKeys != nil {
+		key, err := personalKeys.FindByUserID(ctx, owner)
+		if errors.Is(err, entities.ErrPersonalAPIKeyNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return key != nil && key.UserID() == owner && subtle.ConstantTimeCompare([]byte(key.APIKey()), []byte(token.Secret())) == 1, nil
+	}
+	return true, nil
 }

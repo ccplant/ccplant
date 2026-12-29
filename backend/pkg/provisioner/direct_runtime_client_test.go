@@ -28,7 +28,7 @@ func TestDirectRuntimeStatusErrorIncludesBoundedResponseDetail(t *testing.T) {
 		cfg:    &sessionsettings.ParentRuntimeConfig{Endpoint: parent.URL, SessionID: "session-a", Token: "secret", Generation: 1},
 		client: parent.Client(),
 	}
-	err := worker.postStatus(context.Background(), "running")
+	_, err := worker.postStatus(context.Background(), directRuntimeStatus{Status: "running"})
 	if err == nil || !strings.Contains(err.Error(), "route status conflict") {
 		t.Fatalf("postStatus error = %v", err)
 	}
@@ -191,6 +191,126 @@ func TestDirectRuntimeLocalStatusDoesNotDowngradeToReadyWhenAgentUnavailable(t *
 	}
 }
 
+func TestDirectRuntimeInitialOutcomeRequiresHealthyAgent(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		code int
+		body string
+		want string
+	}{
+		{"completed", 200, `{"status":"stable","completion_delivery":"v1","initial_outcome":"completed"}`, "completed"},
+		{"failed", 200, `{"status":"error","completion_delivery":"v1","initial_outcome":"failed"}`, "failed"},
+		{"cancelled", 200, `{"status":"stable","completion_delivery":"v1","initial_outcome":"cancelled"}`, "cancelled"},
+		{"interrupted", 200, `{"status":"stable","completion_delivery":"v1","initial_outcome":"interrupted"}`, "interrupted"},
+		{"pending", 200, `{"status":"running","completion_delivery":"v1","initial_outcome":"pending"}`, ""},
+		{"no prompt", 200, `{"status":"stable","completion_delivery":"v1"}`, ""},
+		{"unrecognized", 200, `{"status":"stable","completion_delivery":"v1","initial_outcome":"private text"}`, ""},
+		{"old bridge", 200, `{"status":"stable"}`, "unsupported"},
+		{"incomplete response", 200, `{}`, ""},
+		{"invalid response", 200, `{"status":`, ""},
+		{"unavailable", 503, `{"status":"stable"}`, ""},
+		{"server error", 500, `{"status":"error"}`, ""},
+		{"agent error without version", 200, `{"status":"error"}`, ""},
+		{"not ready", 202, `{"status":"running"}`, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.code)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer agent.Close()
+			worker := directRuntimeWorker{client: agent.Client()}
+			if got := worker.readLocalStatus(t.Context(), agent.URL+"/status?completion=1", false); got.InitialOutcome != tt.want {
+				t.Fatalf("initial outcome = %q, want %q", got.InitialOutcome, tt.want)
+			}
+			if got := worker.readLocalStatus(t.Context(), agent.URL+"/status", true); got.InitialOutcome != "" {
+				t.Fatalf("provisioner supplied initial outcome %q", got.InitialOutcome)
+			}
+		})
+	}
+}
+
+func TestDirectRuntimeReportsInitialOutcomeUntilAcknowledged(t *testing.T) {
+	// Keep the session busy via hc for the whole test. There is no observable
+	// status transition, including on a fast completion between two polls.
+	var progress directRuntimeStatusProgress
+	for _, step := range []struct {
+		second       int64
+		agentOutcome string
+		response     int // zero means no status POST is expected
+		ack          string
+		wantOutcome  string
+	}{
+		{0, "pending", 204, "", ""},
+		{1, "completed", 503, "completed", "completed"}, // non-2xx ACK is invalid
+		{2, "", 400, "", "completed"},                   // unavailable agent, legacy parent requires status
+		{3, "", 0, "", ""},
+		{4, "pending", 204, "", "completed"}, // bridge restarted, parent lost its ACK
+		{5, "pending", 0, "", ""},
+		{9, "pending", 204, "failed", "completed"},
+		{10, "completed", 0, "", ""},
+		{14, "completed", 204, "completed", "completed"},
+		{15, "completed", 0, "", ""},
+		{19, "completed", 204, "", ""}, // ordinary refresh after ACK
+		{24, "", 0, "", ""},            // no stale outcome or status
+	} {
+		var posts atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.RequestURI() {
+			case "/provisioner/status":
+				_ = json.NewEncoder(w).Encode(StatusResponse{Status: StatusReady})
+			case "/provisioner/herdr/rpc":
+				_, _ = w.Write([]byte(`{"result":{"terminals":[{"state":"live"}]}}`))
+			case "/agent/status?completion=1":
+				if step.agentOutcome == "" {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]string{
+					"status": "stable", "initial_outcome": step.agentOutcome, "completion_delivery": "v1", "message": "private response",
+				})
+			case "/internal/session-runtime/session-a/status?generation=3":
+				posts.Add(1)
+				if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer runtime-token" {
+					t.Errorf("unexpected method or credential at second %d", step.second)
+				}
+				want := map[string]string{}
+				if step.agentOutcome != "" {
+					want["status"] = "running"
+				}
+				if step.wantOutcome != "" {
+					want["initial_outcome"] = step.wantOutcome
+				}
+				var body map[string]string
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !reflect.DeepEqual(body, want) {
+					t.Errorf("second %d: posted %v, want %v, decode error %v", step.second, body, want, err)
+				}
+				if step.ack != "" {
+					w.Header().Set("X-CCPlant-Completion-Ack", step.ack)
+				}
+				if step.response != 0 {
+					w.WriteHeader(step.response)
+				}
+			default:
+				t.Errorf("unexpected path %s", r.URL)
+				http.NotFound(w, r)
+			}
+		}))
+		worker := directRuntimeWorker{
+			client: server.Client(), agentURL: server.URL + "/agent", provisionerURL: server.URL + "/provisioner",
+			cfg: &sessionsettings.ParentRuntimeConfig{Endpoint: server.URL, SessionID: "session-a", Token: "runtime-token", Generation: 3},
+		}
+		err := worker.reportStatusOnce(t.Context(), &progress, time.Unix(step.second, 0))
+		server.Close()
+		if (err != nil) != (step.response >= 400) {
+			t.Fatalf("second %d: unexpected status error %v", step.second, err)
+		}
+		if (posts.Load() == 1) != (step.response != 0) {
+			t.Fatalf("second %d: got %d posts, expected response %d", step.second, posts.Load(), step.response)
+		}
+	}
+}
+
 func TestDirectRuntimeWorkerFallsBackToProvisionerPort(t *testing.T) {
 	t.Setenv("PROVISIONER_LOCAL_SOCKET", "")
 	worker := newDirectRuntimeWorker(nil, &sessionsettings.ParentRuntimeConfig{}, "runner-a", 19001)
@@ -223,7 +343,7 @@ func TestDirectRuntimeWorkerConnectsToProvisionerUnixSocket(t *testing.T) {
 	if got, want := worker.provisionerURL, "http://provisioner.local"; got != want {
 		t.Fatalf("provisionerURL = %q, want %q", got, want)
 	}
-	if got := worker.readLocalStatus(context.Background(), worker.provisionerURL+"/status", true); got != string(StatusReady) {
+	if got := worker.readLocalStatus(context.Background(), worker.provisionerURL+"/status", true).Status; got != string(StatusReady) {
 		t.Fatalf("status = %q, want %q", got, StatusReady)
 	}
 }
@@ -246,7 +366,7 @@ func TestDirectRuntimeWorkerConnectsToAgentUnixSocket(t *testing.T) {
 	go func() { _ = server.Serve(listener) }()
 
 	worker := newDirectRuntimeWorker(nil, &sessionsettings.ParentRuntimeConfig{}, "runner-a", 19001)
-	if got := worker.readLocalStatus(context.Background(), worker.agentURL+"/status", false); got != "stable" {
+	if got := worker.readLocalStatus(context.Background(), worker.agentURL+"/status", false).Status; got != "stable" {
 		t.Fatalf("status = %q, want stable", got)
 	}
 }
@@ -745,7 +865,7 @@ func TestDirectRuntimeStatusPushErrorIncludesParentMessage(t *testing.T) {
 	defer parent.Close()
 	worker := &directRuntimeWorker{cfg: &sessionsettings.ParentRuntimeConfig{Endpoint: parent.URL, SessionID: "session-a", Token: "secret", Generation: 1}, client: parent.Client()}
 
-	err := worker.postStatus(context.Background(), "starting")
+	_, err := worker.postStatus(context.Background(), directRuntimeStatus{Status: "starting"})
 
 	want := `status push returned HTTP 503: "save session route secret: conflict"`
 	if err == nil || err.Error() != want {
@@ -760,7 +880,7 @@ func TestDirectRuntimeStatusPushErrorWithoutBody(t *testing.T) {
 	defer parent.Close()
 	worker := &directRuntimeWorker{cfg: &sessionsettings.ParentRuntimeConfig{Endpoint: parent.URL, SessionID: "session-a", Token: "secret", Generation: 1}, client: parent.Client()}
 
-	err := worker.postStatus(context.Background(), "starting")
+	_, err := worker.postStatus(context.Background(), directRuntimeStatus{Status: "starting"})
 
 	if err == nil || err.Error() != "status push returned HTTP 503" {
 		t.Fatalf("postStatus() error = %v", err)
@@ -793,5 +913,37 @@ func TestDirectRuntimeSandboxDomainRead(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Fatal("expected only current authorized read")
+	}
+}
+
+func TestDirectRuntimeReportsFailureToSubmitInitialPrompt(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/status":
+			_, _ = w.Write([]byte(`{"status":"stable"}`))
+		case "/messages":
+			_, _ = w.Write([]byte(`{"messages":[]}`))
+		case "/internal/session-runtime/source/status":
+			var report directRuntimeStatus
+			if err := json.NewDecoder(req.Body).Decode(&report); err != nil || report.InitialOutcome != "failed" || report.Status != "" {
+				t.Errorf("unexpected status: %+v, error %v", report, err)
+			}
+			w.Header().Set("X-CCPlant-Completion-Ack", "failed")
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer srv.Close()
+	if sendInitialMessage(t.Context(), srv.URL, "task", "codex-acp", 0, false, "") {
+		t.Fatal("missing /session must fail the initial request")
+	}
+	worker := directRuntimeWorker{
+		server: &Server{failedInitialSession: "source"}, client: srv.Client(), provisionerURL: srv.URL + "/unavailable",
+		cfg: &sessionsettings.ParentRuntimeConfig{Endpoint: srv.URL, SessionID: "source", Generation: 3},
+	}
+	var progress directRuntimeStatusProgress
+	if err := worker.reportStatusOnce(t.Context(), &progress, time.Now()); err != nil || !progress.acknowledged {
+		t.Fatalf("failure not acknowledged: %v", err)
 	}
 }

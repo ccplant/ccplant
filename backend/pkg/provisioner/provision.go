@@ -722,7 +722,13 @@ func (s *Server) runProvisionWithConversation(parent context.Context, settings *
 				log.Printf("[PROVISIONER] Warning: invalid INITIAL_MESSAGE_WAIT_SECOND=%q: %v", v, err)
 			}
 		}
-		sendInitialMessage(ctx, agentapiURL, settings.InitialMessage, agentType, waitSec, strings.TrimSpace(settings.Session.ResumeFrom) != "", initialMessageMarkerPath(runtimeHome, settings.Session.ID))
+		sent := sendInitialMessage(ctx, agentapiURL, settings.InitialMessage, agentType, waitSec, strings.TrimSpace(settings.Session.ResumeFrom) != "", initialMessageMarkerPath(runtimeHome, settings.Session.ID))
+		if !sent && ctx.Err() == nil {
+			// The bridge can be ready even though the first turn never started.
+			s.mu.Lock()
+			s.failedInitialSession = settings.Session.ID
+			s.mu.Unlock()
+		}
 	}
 
 	// ── Step 10: mark ready and supervise ────────────────────────────────────
@@ -2244,11 +2250,10 @@ type acpMessagesResponse struct {
 
 // sendInitialMessage sends an initial message to agentapi after it has
 // started, replicating the logic of initialMessageSenderScript.
-func sendInitialMessage(ctx context.Context, agentapiURL, message, agentType string, waitSec int, restored bool, markerPath string) {
+func sendInitialMessage(ctx context.Context, agentapiURL, message, agentType string, waitSec int, restored bool, markerPath string) bool {
 	// ACP sessions use a different transport (JSON-RPC 2.0 over POST /rpc).
 	if agentType == "claude-acp" || agentType == "codex-acp" || agentType == "pi" || agentType == "cursor" || agentType == "antigravity" {
-		sendACPInitialMessage(ctx, agentapiURL, message, waitSec, restored, markerPath)
-		return
+		return sendACPInitialMessage(ctx, agentapiURL, message, waitSec, restored, markerPath)
 	}
 
 	client := localAgentHTTPClient(agentapiURL)
@@ -2256,7 +2261,7 @@ func sendInitialMessage(ctx context.Context, agentapiURL, message, agentType str
 	// Check for existing user messages (idempotency / Pod restart).
 	if count := countUserMessages(client, agentapiURL); count > 0 {
 		log.Printf("[PROVISIONER] User messages already exist (%d), skipping initial message", count)
-		return
+		return true
 	}
 
 	// Wait for Claude to be ready (strategy depends on agentType).
@@ -2272,14 +2277,14 @@ func sendInitialMessage(ctx context.Context, agentapiURL, message, agentType str
 	log.Printf("[PROVISIONER] Waiting %d second(s) before sending initial message", waitSec)
 	select {
 	case <-ctx.Done():
-		return
+		return false
 	case <-time.After(time.Duration(waitSec) * time.Second):
 	}
 
 	// Double-check race condition.
 	if count := countUserMessages(client, agentapiURL); count > 0 {
 		log.Printf("[PROVISIONER] User messages appeared during wait (%d), skipping", count)
-		return
+		return true
 	}
 
 	// Send.
@@ -2297,7 +2302,7 @@ func sendInitialMessage(ctx context.Context, agentapiURL, message, agentType str
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
 				log.Printf("[PROVISIONER] Initial message sent successfully")
-				return
+				return true
 			}
 			log.Printf("[PROVISIONER] Send failed (HTTP %d), attempt %d/5", resp.StatusCode, attempt)
 		} else {
@@ -2307,22 +2312,23 @@ func sendInitialMessage(ctx context.Context, agentapiURL, message, agentType str
 		if attempt < 5 {
 			select {
 			case <-ctx.Done():
-				return
+				return false
 			case <-time.After(3 * time.Second):
 			}
 		}
 	}
 	log.Printf("[PROVISIONER] ERROR: Failed to send initial message after 5 attempts")
+	return false
 }
 
 // sendACPInitialMessage sends an initial message to an ACP bridge session
 // via POST /rpc (JSON-RPC 2.0 session/prompt).
-func sendACPInitialMessage(ctx context.Context, agentapiURL, message string, waitSec int, restored bool, markerPath string) {
+func sendACPInitialMessage(ctx context.Context, agentapiURL, message string, waitSec int, restored bool, markerPath string) bool {
 	client := localAgentHTTPClient(agentapiURL)
 
 	// Idempotency: check whether user messages already exist in ACP format.
 	if acpInitialMessageDelivered(client, agentapiURL, message, restored, markerPath) {
-		return
+		return true
 	}
 
 	// Wait for the ACP bridge /status to report "stable".
@@ -2332,20 +2338,20 @@ func sendACPInitialMessage(ctx context.Context, agentapiURL, message string, wai
 	log.Printf("[PROVISIONER] Waiting %d second(s) before sending ACP initial message", waitSec)
 	select {
 	case <-ctx.Done():
-		return
+		return false
 	case <-time.After(time.Duration(waitSec) * time.Second):
 	}
 
 	// Double-check idempotency after wait.
 	if acpInitialMessageDelivered(client, agentapiURL, message, restored, markerPath) {
-		return
+		return true
 	}
 
 	// Fetch the ACP session ID from GET /session.
 	acpSessionId, err := getACPSessionId(client, agentapiURL)
 	if err != nil {
 		log.Printf("[PROVISIONER] ERROR: failed to get ACP session ID: %v", err)
-		return
+		return false
 	}
 	log.Printf("[PROVISIONER] ACP session ID: %s", acpSessionId)
 
@@ -2388,7 +2394,7 @@ func sendACPInitialMessage(ctx context.Context, agentapiURL, message string, wai
 			if resp.StatusCode == http.StatusAccepted || resp.StatusCode == http.StatusOK {
 				log.Printf("[PROVISIONER] ACP initial message sent successfully (HTTP %d)", resp.StatusCode)
 				writeInitialMessageMarker(markerPath)
-				return
+				return true
 			}
 			log.Printf("[PROVISIONER] ACP send failed (HTTP %d), attempt %d/5", resp.StatusCode, attempt)
 		} else {
@@ -2398,12 +2404,13 @@ func sendACPInitialMessage(ctx context.Context, agentapiURL, message string, wai
 		if attempt < 5 {
 			select {
 			case <-ctx.Done():
-				return
+				return false
 			case <-time.After(3 * time.Second):
 			}
 		}
 	}
 	log.Printf("[PROVISIONER] ERROR: Failed to send ACP initial message after 5 attempts")
+	return false
 }
 
 func localAgentHTTPClient(agentapiURL string) *http.Client {

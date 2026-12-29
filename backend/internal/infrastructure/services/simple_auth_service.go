@@ -390,14 +390,28 @@ func (s *SimpleAuthService) AuthenticateUser(ctx context.Context, credentials *s
 
 // ValidateAPIKey validates an API key and returns the associated user
 func (s *SimpleAuthService) ValidateAPIKey(ctx context.Context, apiKey string) (*entities.User, error) {
-	user, err := s.validateAPIKey(ctx, apiKey)
-	if err != nil || user.UserType() == entities.UserTypeServiceAccount {
-		return user, err
+	user, _, err := s.ValidateAPIKeyWithTokenID(ctx, apiKey)
+	return user, err
+}
+
+// ValidateAPIKeyWithTokenID also returns the public ID of a named credential.
+// Legacy keys have no named token ID.
+func (s *SimpleAuthService) ValidateAPIKeyWithTokenID(ctx context.Context, apiKey string) (*entities.User, string, error) {
+	user, tokenID, err := s.validateAPIKey(ctx, apiKey)
+	if err != nil {
+		return nil, "", err
+	}
+	if user.UserType() == entities.UserTypeServiceAccount {
+		return user, tokenID, nil
 	}
 
 	// Application sessions can reuse the same API key across team changes.
 	// Resolve ownership from storage on a request-local user.
-	return s.resolveApplicationMemberships(ctx, user.Clone())
+	user, err = s.resolveApplicationMemberships(ctx, user.Clone())
+	if err != nil {
+		return nil, "", err
+	}
+	return user, tokenID, nil
 }
 
 // ScheduleTeams uses the same expiring provider cache and direct memberships
@@ -454,7 +468,7 @@ func (s *SimpleAuthService) resolveApplicationMemberships(ctx context.Context, u
 	return user, nil
 }
 
-func (s *SimpleAuthService) validateAPIKey(ctx context.Context, apiKey string) (*entities.User, error) {
+func (s *SimpleAuthService) validateAPIKey(ctx context.Context, apiKey string) (*entities.User, string, error) {
 	s.apiTokenLifecycleMu.RLock()
 	defer s.apiTokenLifecycleMu.RUnlock()
 	s.mu.RLock()
@@ -470,9 +484,10 @@ func (s *SimpleAuthService) validateAPIKey(ctx context.Context, apiKey string) (
 		rec, repo, err := s.copyAPITokenLocked(apiKey)
 		s.mu.RUnlock()
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		return s.authenticateNamedAPIKey(ctx, apiKey, rec, repo)
+		user, err := s.authenticateNamedAPIKey(ctx, apiKey, rec, repo)
+		return user, rec.tokenID, err
 	}
 
 	// Check if API key exists
@@ -481,17 +496,18 @@ func (s *SimpleAuthService) validateAPIKey(ctx context.Context, apiKey string) (
 		rec, repo, err := s.copyAPITokenLocked(apiKey)
 		s.mu.RUnlock()
 		if err == nil {
-			return s.authenticateNamedAPIKey(ctx, apiKey, rec, repo)
+			user, err := s.authenticateNamedAPIKey(ctx, apiKey, rec, repo)
+			return user, rec.tokenID, err
 		}
 		// A token created on another replica is already authoritative in the
 		// repository even though this replica's periodic cache reconciliation
 		// has not run yet. Resolve a cache miss synchronously so create's 201
 		// response is an immediate global authentication boundary.
-		user, err := s.authenticateAPITokenRepositoryMiss(ctx, apiKey)
+		user, tokenID, err := s.authenticateAPITokenRepositoryMiss(ctx, apiKey)
 		if errors.Is(err, errNamedAPITokenNotFound) {
-			return s.authenticateStoredPersonalKey(ctx, apiKey)
+			user, err = s.authenticateStoredPersonalKey(ctx, apiKey)
 		}
-		return user, err
+		return user, tokenID, err
 	}
 
 	// Check if API key is expired
@@ -499,7 +515,7 @@ func (s *SimpleAuthService) validateAPIKey(ctx context.Context, apiKey string) (
 		expiresAt, err := time.Parse(time.RFC3339, *key.ExpiresAt)
 		if err == nil && !time.Now().Before(expiresAt) {
 			s.mu.RUnlock()
-			return nil, errors.New("API key expired")
+			return nil, "", errors.New("API key expired")
 		}
 	}
 
@@ -508,31 +524,31 @@ func (s *SimpleAuthService) validateAPIKey(ctx context.Context, apiKey string) (
 	user, exists := s.users[userID]
 	if !exists {
 		s.mu.RUnlock()
-		return nil, errors.New("user not found")
+		return nil, "", errors.New("user not found")
 	}
 	owner, personal := s.personalKeyOwners[apiKey]
 	s.mu.RUnlock()
 	if personal {
 		if err := s.validateStoredPersonalKey(ctx, owner, apiKey); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		// A cached login may carry interactive Memory permissions. Personal keys predate v23.
 		limited := *user
 		limited.SetPermissions(entities.StripLegacyMemoryPermissions(user.Permissions()))
-		return &limited, nil
+		return &limited, "", nil
 	}
-	return user, nil
+	return user, "", nil
 }
 
 var errNamedAPITokenNotFound = errors.New("invalid API key")
 
-func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Context, secret string) (*entities.User, error) {
+func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Context, secret string) (*entities.User, string, error) {
 	s.mu.RLock()
 	repo := s.apiTokenRepo
 	localUsers := s.localUserRepo
 	s.mu.RUnlock()
 	if repo == nil {
-		return nil, errNamedAPITokenNotFound
+		return nil, "", errNamedAPITokenNotFound
 	}
 	var token *entities.APIToken
 	var err error
@@ -548,10 +564,10 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 		telemetry.SetAttributes(ctx, telemetry.String("auth.outcome", outcome))
 	})
 	if errors.Is(err, entities.ErrAPITokenNotFound) {
-		return nil, errNamedAPITokenNotFound
+		return nil, "", errNamedAPITokenNotFound
 	}
 	if err != nil {
-		return nil, errors.New("API token repository unavailable")
+		return nil, "", errors.New("API token repository unavailable")
 	}
 	rec := &apiTokenRecord{
 		tokenID: token.ID(), userID: token.UserID(), scope: token.Scope(), teamID: token.TeamID(),
@@ -585,13 +601,13 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 	}
 	user, err := s.authenticateNamedAPIKey(ctx, secret, rec, localUsers)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	s.mu.Lock()
 	s.apiTokens[secret] = rec
 	s.markShadowedLocked(secret)
 	s.mu.Unlock()
-	return user, nil
+	return user, rec.tokenID, nil
 }
 
 func (s *SimpleAuthService) copyAPITokenLocked(secret string) (*apiTokenRecord, repositories.LocalUserAuthenticator, error) {

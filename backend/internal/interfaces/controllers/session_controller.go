@@ -119,6 +119,7 @@ type sessionConfigurationOwnerProvider interface {
 
 // SessionController handles session management endpoints
 type SessionController struct {
+	completions            *completionService
 	githubWebhookRepo      repositories.WebhookRepository
 	sandboxPolicies        repositories.SandboxPolicyRepository
 	shareController        *ShareController
@@ -389,6 +390,7 @@ func (c *SessionController) RegisterRoutes(e *echo.Echo) error {
 	// Session management routes
 	e.POST("/start", c.StartSession)
 	e.GET("/search", c.SearchSessions)
+	e.GET("/sessions/:sessionId/completion", c.CompletionStatus)
 	e.PATCH("/sessions/:sessionId/annotations", c.UpdateSessionAnnotations)
 	e.POST("/sessions/:sessionId/resume", c.ResumeSession)
 	e.POST("/sessions/:sessionId/restart", c.RestartSession)
@@ -440,7 +442,17 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		sessionID = claims.SessionID
 	}
 	if err := ctx.Bind(&startReq); err != nil {
+		if startReq.OnCompletion != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, "invalid on_completion request")
+		}
 		log.Print("Invalid start body, using defaults")
+	}
+	// The return address belongs to this invocation only. Never copy it into
+	// a restart configuration, profile, worker payload or the child session.
+	returnTo := startReq.OnCompletion
+	startReq.OnCompletion = nil
+	if triggered && returnTo != nil {
+		return echo.ErrForbidden
 	}
 	if triggered && claims.SlackBotID != "" && (claims.SlackRequestHash == "" || claims.SlackDryRun != dryRun || claims.SlackRequestHash != executiontoken.WebhookRequestDigest(startReq)) {
 		return echo.ErrForbidden
@@ -554,6 +566,11 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 	}
 	if !sessionAllowed(ctx, entities.PermissionSessionStart, sessionID, userID, string(startReq.Scope), startReq.TeamID) {
 		return echo.ErrForbidden
+	}
+	if returnTo != nil {
+		if err := c.validateCompletion(ctx, sessionID, userID, returnTo.TargetSessionID, startReq); err != nil {
+			return err
+		}
 	}
 	repository, profileConnectionID, err := c.githubRoutingDefaults(ctx.Request().Context(), startReq, userID, authzCtx)
 	if err != nil {
@@ -814,6 +831,12 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		startReq.Params.CredentialSource = "none"
 	}
 	launchActor, _ := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context())
+	if returnTo != nil {
+		if err := validateCompletionSource(startReq); err != nil {
+			c.revokeGitHubBrokerLeases(ctx.Request().Context(), sessionID)
+			return err
+		}
+	}
 	if len(startReq.ProfileAPITokenRoles) > 0 || launchActor.UsesSessionAPIRoles() {
 		startReq.ReuseMatchTags, startReq.ReuseMessage = nil, ""
 	}
@@ -912,6 +935,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		}
 		sort.Strings(redactions)
 		effects := []map[string]interface{}{{"kind": "persist_configuration", "would_execute": true}, {"kind": "create_session", "would_execute": true}}
+		if returnTo != nil {
+			effects = append(effects, map[string]interface{}{"kind": "register_completion", "target_session_id": returnTo.TargetSessionID, "would_execute": true})
+		}
 		if sessionTTLDuration > 0 {
 			effects = append(effects, map[string]interface{}{"kind": "schedule_ttl_deletion", "would_execute": true, "after_active": sessionTTLDuration.String()})
 		}
@@ -968,8 +994,20 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		}
 		return echo.ErrForbidden
 	}
+	if returnTo != nil {
+		if err := c.registerCompletion(ctx, sessionID, userID, returnTo.TargetSessionID, startReq); err != nil {
+			if hasSlackPosting {
+				c.slackPosting.deleteGrant(ctx.Request().Context(), sessionID)
+			}
+			c.revokeGitHubBrokerLeases(ctx.Request().Context(), sessionID)
+			return err
+		}
+	}
 	session, err := c.sessionCreator.CreateSession(ctx.Request().Context(), sessionID, startReq, userID, userRole, teams)
 	if err != nil {
+		if returnTo != nil {
+			c.cancelCompletion(ctx.Request().Context(), sessionID)
+		}
 		if hasSlackPosting {
 			c.slackPosting.deleteGrant(ctx.Request().Context(), sessionID)
 		}
@@ -1010,6 +1048,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 	if sessionTTLDuration > 0 {
 		if c.sessionTTLDeletions != nil {
 			if err := c.sessionTTLDeletions.Schedule(ctx.Request().Context(), session.ID(), time.Now().UTC(), sessionTTLDuration); err != nil {
+				if returnTo != nil {
+					c.cancelCompletion(ctx.Request().Context(), sessionID)
+				}
 				if cleanupErr := c.sessionCreator.DeleteSessionByID(session.ID()); cleanupErr != nil {
 					log.Printf("Failed to compensate session %s after TTL reservation failure: %v", session.ID(), cleanupErr)
 				}
@@ -2543,7 +2584,8 @@ func (c *SessionController) runtimeSessionRoute(ctx echo.Context, lookup func(co
 
 // RouteToSession routes requests to the appropriate agentapi server instance.
 func (c *SessionController) RouteToSession(ctx echo.Context) error {
-	if path.Clean("/"+ctx.Param("*")) == acp.GatewayAuthBridgePath {
+	switch path.Clean("/" + ctx.Param("*")) {
+	case acp.GatewayAuthBridgePath, completionBridgePath:
 		return echo.NewHTTPError(http.StatusNotFound)
 	}
 	if ctx.Request().Method == http.MethodOptions {
