@@ -1143,7 +1143,16 @@ func (m *NativeSessionManager) CurrentProvisionClaim(ctx context.Context, sessio
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	p := m.provisionRequests[session]
-	if ctx.Err() != nil || !p.matchesClaim(session, id, pod) {
+	if ctx.Err() != nil || p == nil {
+		return nil, false
+	}
+	var valid bool
+	if m.isolation != nil {
+		valid = m.matchesIsolatedClaim(p, session, id, pod)
+	} else {
+		valid = p.matchesClaim(session, id, pod)
+	}
+	if !valid {
 		return nil, false
 	}
 	snapshot := *p

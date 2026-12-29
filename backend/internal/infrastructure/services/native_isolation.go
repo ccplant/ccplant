@@ -26,10 +26,15 @@ type NativeIsolation struct {
 	Helper, Upstream, ManagerID string
 	Callbacks, Egress           http.Handler
 }
+
+const isolatedRuntimeEndpoint = "http://127.0.0.1:9080"
+
 type isolatedSession struct {
-	lease  *nativeisolation.Lease
-	token  string
-	parent *sessionsettings.ParentRuntimeConfig
+	claim    *ProvisionRequest
+	revision string
+	lease    *nativeisolation.Lease
+	token    string
+	parent   *sessionsettings.ParentRuntimeConfig
 }
 
 var isolatedID = regexp.MustCompile("^[a-zA-Z0-9_-]{1,96}$")
@@ -92,7 +97,7 @@ func (m *NativeSessionManager) createIsolated(ctx context.Context, id string, re
 		}
 		iso.parent = &p
 		local := p
-		local.Endpoint = "http://127.0.0.1:9080"
+		local.Endpoint = isolatedRuntimeEndpoint
 		local.Token = iso.token
 		local.CheckpointToken = ""
 		settings.ParentRuntime = &local
@@ -152,6 +157,9 @@ func (m *NativeSessionManager) createIsolated(ctx context.Context, id string, re
 		return nil, err
 	}
 	iso.lease = lease
+	if iso.parent != nil {
+		iso.claim, iso.revision = claim, claim.RequestID
+	}
 	s.agentTransport = isolatedTransport{lease.Runtime}
 	m.mu.Lock()
 	if _, err = os.Lstat(m.deletionFence(id)); !os.IsNotExist(err) || ctx.Err() != nil {
@@ -297,3 +305,50 @@ func forwardRuntime(w http.ResponseWriter, r *http.Request, p *sessionsettings.P
 	proxy.ServeHTTP(w, r.WithContext(ctx))
 }
 func (m *NativeSessionManager) NativeIsolationEnabled() bool { return m.isolation != nil }
+
+// Caller holds the manager lock. The runner claims its own pod, while the
+// settings identify the public session routed through the local relay.
+func (m *NativeSessionManager) matchesIsolatedClaim(p *ProvisionRequest, runner, id, pod string) bool {
+	s := m.sessions[runner]
+	if s == nil || s.isolation == nil || s.id != runner {
+		return false
+	}
+	iso := s.isolation
+	parent := iso.parent
+	if parent == nil {
+		return iso.claim == nil && (p.Settings == nil || p.Settings.ParentRuntime == nil) && p.matchesClaim(runner, id, pod)
+	}
+	if !isolatedID.MatchString(runner) || pod != runner || id == "" || iso.revision != id ||
+		iso.claim != p || p.RequestID != id || p.SessionID != runner || p.ClaimedBy != pod || p.Status != "claimed" {
+		return false
+	}
+	if iso.lease == nil || iso.lease.Done == nil {
+		return false
+	}
+	select {
+	case <-iso.lease.Done:
+		return false
+	default:
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	switch s.status {
+	case "creating", "starting", "provisioning":
+	default:
+		return false
+	}
+	if !parent.Enabled || !isolatedID.MatchString(parent.SessionID) ||
+		parent.Generation < 1 || parent.ManagerID == "" || parent.ManagerID != m.isolation.ManagerID ||
+		parent.Endpoint == "" || parent.Endpoint != m.isolation.Upstream || parent.Token == "" {
+		return false
+	}
+	if p.Settings == nil || p.Settings.Session.ID != parent.SessionID ||
+		s.request == nil || s.request.ProvisionSettings != p.Settings {
+		return false
+	}
+	local := p.Settings.ParentRuntime
+	return local != nil && local.Enabled && local.SessionID == parent.SessionID &&
+		local.Generation == parent.Generation && local.ManagerID == parent.ManagerID &&
+		local.Endpoint == isolatedRuntimeEndpoint && local.CheckpointToken == "" &&
+		iso.token != "" && local.Token == iso.token
+}

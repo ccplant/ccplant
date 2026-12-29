@@ -10,12 +10,14 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -133,6 +135,10 @@ func serveIsolationProbe(t *testing.T, marker, address string) {
 	isolationCheck(t, http.Serve(listener, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		result := report
 		result.Error = check()
+		if marker == "remote" && result.Error == "" {
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "stable"})
+			return
+		}
 		_ = json.NewEncoder(w).Encode(result)
 	})))
 }
@@ -239,8 +245,30 @@ func TestNativeIsolation(t *testing.T) {
 	if err != nil || !strings.HasSuffix(strings.TrimSpace(string(out)), " "+version) {
 		t.Fatal("ccplant --version failed or mismatched")
 	}
-	api, address := startIsolationManager(t, ctx, root, home, helper, binary, tools, manager, first, nil, "--cgroup", pool)
+	parent := &isolationParent{t: t}
+	server := httptest.NewServer(parent)
+	t.Cleanup(server.Close)
+	api, address := startIsolationManagerWithParent(t, ctx, root, home, helper, binary, tools, manager, first, nil, server.URL, "native-test", "--cgroup", pool)
 	runIsolationSessions(t, ctx, api, pool, first, address)
+	t.Run("remote-allocation", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		defer cancel()
+		parent.mu.Lock()
+		parent.wrapper = fmt.Sprintf("exec %s %s -- remote %s {{ .Command }}", probePath, probeTest, address)
+		parent.mu.Unlock()
+		var runner string
+		awaitNative(t, ctx, "runner ack, stable public runtime status and response frame", func() bool {
+			parent.mu.Lock()
+			defer parent.mu.Unlock()
+			if parent.failed {
+				t.Fatal("remote allocation failed")
+			}
+			runner = parent.runner
+			return parent.acked && parent.stable && parent.framed
+		})
+		_, err := api.call(ctx, "DELETE", sessions+"/"+runner, nil, 204)
+		isolationCheck(t, err)
+	})
 }
 
 func runIsolationSessions(t *testing.T, ctx context.Context, api isolationAPI, pool string, first int, address string) {
@@ -356,4 +384,121 @@ func detachedChild(t *testing.T, group, marker string) int {
 	}
 	t.Fatalf("no detached %s child in %s", marker, group)
 	return -1
+}
+
+// Offer one slot only after the local isolation checks have released both UIDs.
+// The real runner worker constructs parent_runtime from the allocation.
+type isolationParent struct {
+	t                                   *testing.T
+	mu                                  sync.Mutex
+	wrapper, runner                     string
+	acked, failed, stable, sent, framed bool
+}
+
+func (p *isolationParent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	const public = "public-session"
+	const runtimeBase = "/internal/session-runtime/" + public
+	const allocations = "/internal/session-runners/allocations/"
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	reject := func() {
+		p.t.Errorf("unexpected synthetic parent request %s %s", r.Method, r.URL.Path)
+		p.failed = true
+		w.WriteHeader(http.StatusForbidden)
+	}
+	if strings.HasPrefix(r.URL.Path, "/internal/session-runtime/") {
+		q := r.URL.Query()
+		if p.runner == "" || r.Header.Get("Authorization") != "Bearer synthetic-runtime" || q.Get("generation") != "7" ||
+			(r.URL.Path != runtimeBase+"/status" && q.Get("instance_id") != p.runner) {
+			reject()
+			return
+		}
+	}
+	switch r.Method + " " + r.URL.Path {
+	case "POST /internal/session-managers/native-test/heartbeat":
+		if p.wrapper != "" && p.runner == "" {
+			fmt.Fprint(w, `{"pools":[{"pool":"linux","enabled":true,"max_runners":1}]}`)
+		} else {
+			fmt.Fprint(w, `{}`)
+		}
+	case "POST /internal/session-runners/register":
+		var registration struct {
+			ID string `json:"runner_id"`
+		}
+		if json.NewDecoder(r.Body).Decode(&registration) != nil || registration.ID == "" || registration.ID == public || p.runner != "" {
+			reject()
+			return
+		}
+		p.runner = registration.ID
+		fmt.Fprint(w, `{"runner_token":"synthetic-runner"}`)
+	case "GET " + allocations + "next":
+		if p.runner == "" || r.Header.Get("X-Session-Runner-ID") != p.runner || r.Header.Get("Authorization") != "Bearer synthetic-runner" {
+			reject()
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"allocation": map[string]any{
+				"session_id": public, "runner_id": p.runner, "manager_id": "native-test", "generation": 7,
+				"allocation_id": "allocation", "requirements": map[string]string{"native_isolation": "linux-v1"},
+			},
+			"lease_id": "lease", "runtime_token": "synthetic-runtime",
+			"settings": map[string]any{
+				"session": map[string]string{"id": public, "user_id": "native-remote", "agent_type": "pi"},
+				"startup": map[string]string{"command_wrapper_template": p.wrapper},
+			},
+		})
+	case "POST " + allocations + public + "/ack":
+		if r.Header.Get("X-Session-Runner-ID") != p.runner {
+			reject()
+			return
+		}
+		p.acked = true
+		w.WriteHeader(http.StatusNoContent)
+	case "POST " + allocations + public + "/fail":
+		p.failed = true
+		w.WriteHeader(http.StatusNoContent)
+	case "POST " + runtimeBase + "/status":
+		var body struct{ Status string }
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body.Status == "" {
+			reject()
+			return
+		}
+		p.stable = p.stable || body.Status == "stable"
+		w.WriteHeader(http.StatusNoContent)
+	case "GET " + runtimeBase + "/requests":
+		if p.sent {
+			p.mu.Unlock()
+			select {
+			case <-r.Context().Done():
+			case <-time.After(time.Second):
+			}
+			p.mu.Lock()
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		// Cancellation produces a deterministic terminal frame even during startup.
+		p.sent = true
+		fmt.Fprint(w, `{"requests":[{"id":"cancel","stream_id":"1-0","cancel_request_id":"unused"}],"next_cursor":"1-0"}`)
+	case "POST " + runtimeBase + "/frames":
+		var body struct {
+			Frames []struct {
+				RequestID string `json:"request_id"`
+				Status    int
+				Done      bool
+			}
+		}
+		if json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Frames) != 1 || body.Frames[0].RequestID != "cancel" || !body.Frames[0].Done || body.Frames[0].Status != http.StatusNoContent {
+			reject()
+			return
+		}
+		p.framed = true
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		if strings.HasPrefix(r.URL.Path, "/internal/session-runtime/") {
+			reject()
+			return
+		}
+		http.NotFound(w, r)
+	}
 }

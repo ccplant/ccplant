@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/pkg/nativeisolation"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 )
 
@@ -96,4 +97,108 @@ func TestNativeIsolationRuntimeHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = resp.Body.Close()
+}
+
+func TestIsolatedNativeCurrentProvisionClaim(t *testing.T) {
+	for _, name := range []string{
+		"valid", "missing session", "missing isolation", "missing parent", "missing settings",
+		"missing request", "missing claim", "rejected", "cancelled",
+		"missing runtime", "blank public ID", "runner as public ID", "wrong runtime ID",
+		"generation", "manager", "upstream", "token", "endpoint", "disabled",
+		"wrong runner", "wrong pod", "blank revision", "replaced revision", "replayed claim",
+		"completed", "terminating", "missing lease", "nil lease signal", "ended lease", "deleted",
+	} {
+		t.Run(name, func(t *testing.T) {
+			parent := &sessionsettings.ParentRuntimeConfig{
+				Enabled: true, SessionID: "public", Generation: 4, ManagerID: "manager",
+				Endpoint: "https://parent.invalid", Token: "upstream",
+			}
+			local := *parent
+			local.Token, local.Endpoint = "local", "http://127.0.0.1:9080"
+			settings := &sessionsettings.SessionSettings{ParentRuntime: &local}
+			settings.Session.ID = parent.SessionID
+			p := &ProvisionRequest{SessionID: "runner", RequestID: "revision", Status: "pending", Settings: settings}
+			done := make(chan struct{})
+			lease := &nativeisolation.Lease{Done: done}
+			iso := &isolatedSession{parent: parent, token: local.Token, lease: lease, claim: p, revision: p.RequestID}
+			s := &NativeSession{id: "runner", isolation: iso, status: "creating", request: &entities.RunServerRequest{ProvisionSettings: settings}}
+			m := &NativeSessionManager{
+				isolation:         &NativeIsolation{ManagerID: parent.ManagerID, Upstream: parent.Endpoint},
+				sessions:          map[string]*NativeSession{"runner": s},
+				provisionRequests: map[string]*ProvisionRequest{"runner": p},
+			}
+			ctx := context.Background()
+			if _, ok, err := m.ClaimProvisionRequest(ctx, "runner", "runner"); !ok || err != nil {
+				t.Fatalf("claim failed: %v", err)
+			}
+			switch name {
+			case "missing request":
+				s.request = nil
+			case "missing claim":
+				iso.claim = nil
+			case "rejected":
+				p.Status = "rejected"
+			case "cancelled":
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			case "missing session":
+				delete(m.sessions, "runner")
+			case "missing isolation":
+				s.isolation = nil
+			case "missing parent":
+				iso.parent = nil
+			case "missing settings":
+				p.Settings = nil
+			case "missing runtime":
+				settings.ParentRuntime = nil
+			case "blank public ID":
+				settings.Session.ID = ""
+			case "runner as public ID":
+				settings.Session.ID = "runner"
+			case "wrong runtime ID":
+				local.SessionID = "other"
+			case "generation":
+				local.Generation++
+			case "manager":
+				local.ManagerID = "other"
+			case "upstream":
+				parent.Endpoint = "https://other.invalid"
+			case "token":
+				local.Token = parent.Token
+			case "endpoint":
+				local.Endpoint = parent.Endpoint
+			case "disabled":
+				local.Enabled = false
+			case "wrong runner":
+				p.SessionID = "other"
+			case "wrong pod":
+				p.ClaimedBy = "other"
+			case "blank revision":
+				p.RequestID = ""
+			case "replaced revision":
+				p.RequestID = "replacement"
+			case "replayed claim":
+				copy := *p
+				m.provisionRequests["runner"] = &copy
+			case "completed":
+				p.Status = "ready"
+			case "terminating":
+				s.status = "terminating"
+			case "missing lease":
+				iso.lease = nil
+			case "nil lease signal":
+				lease.Done = nil
+			case "ended lease":
+				close(done)
+			case "deleted":
+				delete(m.provisionRequests, "runner")
+			}
+			got, ok := m.CurrentProvisionClaim(ctx, "runner", p.RequestID, p.ClaimedBy)
+			want := name == "valid"
+			if ok != want || (got != nil) != want {
+				t.Fatalf("authorized = %v, want %v", ok, want)
+			}
+		})
+	}
 }
