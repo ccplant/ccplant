@@ -78,7 +78,6 @@ type SimpleAuthService struct {
 	githubAuthConfig          *config.GitHubAuthConfig
 	githubCredentialResolver  GitHubConnectionCredentialResolver
 	githubConnectionProviders map[string]*auth.GitHubAuthProvider
-	githubUserMu              sync.Mutex
 	teamConfigRepo            repositories.TeamConfigRepository
 	teamDiscovery             []config.TeamDiscoveryRule
 	githubMembershipResolver  interface {
@@ -982,13 +981,9 @@ func (s *SimpleAuthService) authenticateWithToken(ctx context.Context, token str
 		// Try to authenticate with GitHub
 		userContext, err := githubProvider.Authenticate(ctx, token)
 		if err == nil && userContext != nil {
-			// GitHubAuthProvider intentionally shares the result of concurrent
-			// requests through singleflight. The service enriches that result and
-			// updates its canonical user below, so keep those mutations in one
-			// serialization domain. Remote GitHub work has already completed at
-			// this point; this lock only covers the in-memory mapping step.
-			s.githubUserMu.Lock()
-			defer s.githubUserMu.Unlock()
+			// The provider returns a request-local UserContext and GitHubUser even
+			// on cache hits and shared lookups. Identity and membership I/O must
+			// remain outside the service lock.
 			s.mu.RLock()
 			membershipResolver := s.githubMembershipResolver
 			s.mu.RUnlock()
@@ -1069,14 +1064,12 @@ func (s *SimpleAuthService) authenticateWithToken(ctx context.Context, token str
 				userContext.Role = string(entities.RoleUser)
 			}
 
-			// Check if user already exists
+			// Snapshot the account before applying request-specific grants.
 			s.mu.RLock()
-			existingUser, exists := s.users[userID]
+			existingUser := s.users[userID].Clone()
 			s.mu.RUnlock()
 
-			if exists {
-				// Avoid mutating another request or extending its cached membership.
-				existingUser = existingUser.Clone()
+			if existingUser != nil {
 				existingUser.SetGitHubInfo(githubInfo, teams)
 				if userContext.Role != "" {
 					if err := existingUser.SetRoles([]entities.Role{entities.Role(userContext.Role)}); err != nil {
@@ -1121,8 +1114,16 @@ func (s *SimpleAuthService) authenticateWithToken(ctx context.Context, token str
 				return nil, fmt.Errorf("resolve ccplant team memberships: %w", err)
 			}
 
+			// Concurrent first logins can complete out of order. Publish only
+			// the first successful registration and keep its mutable state
+			// separate from the user returned to the caller.
+			stored := newUser.Clone()
+			storedInfo := *githubInfo
+			stored.SetGitHubInfo(&storedInfo, slices.Clone(teams))
 			s.mu.Lock()
-			s.users[userID] = newUser
+			if _, exists := s.users[userID]; !exists {
+				s.users[userID] = stored
+			}
 			s.mu.Unlock()
 			return newUser, nil
 		}
