@@ -928,18 +928,11 @@ func runNativeRotateToken(_ *cobra.Command, _ []string) error {
 	if resp.StatusCode != http.StatusOK {
 		return responseError(resp)
 	}
-	var issued struct {
-		RegistrationToken string `json:"registration_token"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&issued); err != nil {
+	payload, err := nativeRotationPayload(cfg, resp.Body)
+	if err != nil {
 		return err
 	}
-	registration, err := enrollNativeManager(cfg.UpstreamURL, map[string]interface{}{
-		"registration_token": issued.RegistrationToken,
-		"labels":             cfg.Labels,
-		"instance_id":        cfg.InstanceID,
-		"name":               cfg.Name,
-	})
+	registration, err := enrollNativeManager(cfg.UpstreamURL, payload)
 	if err != nil {
 		return err
 	}
@@ -962,6 +955,30 @@ func runNativeRotateToken(_ *cobra.Command, _ []string) error {
 	}
 	fmt.Printf("Connection token rotated and daemon %s restarted\n", nativeServiceName(instance))
 	return nil
+}
+
+func nativeRotationPayload(cfg nativeDaemonConfig, body io.Reader) (map[string]any, error) {
+	var issued struct {
+		RegistrationToken string `json:"registration_token"`
+		Manager           struct {
+			Labels map[string]string `json:"labels"`
+		} `json:"manager"`
+	}
+	if err := json.NewDecoder(body).Decode(&issued); err != nil {
+		return nil, err
+	}
+	if err := validateEnrollmentPolicy(cfg.Labels, issued.Manager.Labels); err != nil {
+		return nil, err
+	}
+	payload := map[string]any{
+		"registration_token": issued.RegistrationToken,
+		"instance_id":        cfg.InstanceID,
+		"name":               cfg.Name,
+	}
+	if cfg.IsolationHelper != "" {
+		payload["labels"] = issued.Manager.Labels
+	}
+	return payload, nil
 }
 
 func runNativeUninstall(_ *cobra.Command, _ []string) error {
