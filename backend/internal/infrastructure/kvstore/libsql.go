@@ -370,7 +370,7 @@ func (s *LibSQLStore) Create(ctx context.Context, record Record) (Record, error)
 	table := libSQLTableForRecord(record)
 	routedTable, routed := libSQLSessionRunnerTableForKey(record.Kind, record.Key)
 	if !routed || routedTable != table {
-		if _, err := s.tableContaining(ctx, record.Kind, record.Namespace, record.Key); err == nil {
+		if _, err := s.lookupTableContaining(ctx, record.Kind, record.Namespace, record.Key); err == nil {
 			return Record{}, ErrConflict
 		} else if !errors.Is(err, ErrNotFound) {
 			return Record{}, err
