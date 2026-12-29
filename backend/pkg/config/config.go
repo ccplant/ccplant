@@ -558,6 +558,7 @@ type AddonConfig struct {
 var addonCapabilities = map[string]struct{}{
 	"schedules.read":        {},
 	"schedules.create":      {},
+	"schedules.openchat":    {},
 	"schedules.delete":      {},
 	"webhooks.read":         {},
 	"webhooks.create":       {},

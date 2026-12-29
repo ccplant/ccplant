@@ -11,12 +11,16 @@ const COMPONENT_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/
 const ADDON_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 const ACTION_PATTERN = /^[a-z]+(?:\.[a-z]+)*$/
+const RESOURCE_ID_PATTERN = /^[A-Za-z0-9_-]{1,256}$/
 const MAX_MESSAGE_BYTES = 128 * 1024
 const RESERVED_ADDON_LABELS = new Set([ADDON_LABEL, INSTANCE_LABEL, COMPONENT_LABEL])
 
 type AddonAPI = {
   getSchedules(params?: { scope?: 'user' | 'team'; team_id?: string; labels?: Record<string, string> }): Promise<ScheduleListResponse>
   getSchedule(id: string): Promise<Schedule>
+  getUserInfo(): Promise<{ principal_id: string }>
+  getSessionAccess(id: string): Promise<{ mode: string }>
+  triggerSchedule(id: string): Promise<{ session_id: string }>
   createSchedule(input: CreateScheduleRequest): Promise<Schedule>
   deleteSchedule(id: string): Promise<void>
   getWebhooks(params?: { scope?: 'user' | 'team'; team_id?: string; labels?: Record<string, string> }): Promise<WebhookListResponse>
@@ -31,6 +35,7 @@ export type AddonBrokerOptions = {
   addon: AddonCatalogEntry
   api: AddonAPI
   confirm: (message: string) => boolean | Promise<boolean>
+  openSessionChat: (sessionID: string) => void
   onGeneratedSecret?: (resource: { type: 'webhook'; id: string; name: string; secret: string }) => void
   now?: () => number
 }
@@ -166,6 +171,7 @@ export function isAddonRequestMessage(value: unknown): value is AddonRequestMess
 
 export class AddonCapabilityBroker {
   private readonly instanceIDs = new Set<string>()
+  private readonly openingChats = new Map<string, Promise<{ opened: true }>>()
   private readonly timestamps: number[] = []
   private readonly capabilities: Set<string>
   private readonly now: () => number
@@ -222,6 +228,74 @@ export class AddonCapabilityBroker {
     return { ...labels, ...(policy.required || {}) }
   }
 
+  private openChat(payload: Record<string, unknown>) {
+    this.allow('schedules.openchat')
+    this.allow('schedules.read')
+    if (this.options.addon.scope !== 'operator') throw new AddonBrokerError('scope_boundary', 'operator registration required')
+    const id = string(payload.id, 'id')
+    if (!RESOURCE_ID_PATTERN.test(id) || Object.keys(payload).some(key => key !== 'id' && key !== 'start')
+      || (payload.start !== undefined && typeof payload.start !== 'boolean')) {
+      throw new AddonBrokerError('invalid_payload', 'expected a schedule id and optional start flag')
+    }
+    const start = payload.start === true
+    if (start) this.allow('schedules.create')
+
+    // A manual trigger sends a message even on reuse. Coalesce concurrent request IDs.
+    const pending = this.openingChats.get(id)
+    if (pending) return pending
+    const opening = this.openScheduleChat(id, start).catch((error) => {
+      if (error instanceof AddonBrokerError) throw error
+      // Native errors can include session IDs, prompts or other private details.
+      throw new AddonBrokerError('request_failed', 'could not open the schedule chat')
+    }).finally(() => this.openingChats.delete(id))
+    this.openingChats.set(id, opening)
+    return opening
+  }
+
+  private async openScheduleChat(id: string, start: boolean) {
+    const { api, confirm, openSessionChat } = this.options
+    const [schedule, user] = await Promise.all([api.getSchedule(id), api.getUserInfo()])
+    if (schedule.id !== id || !this.owns(schedule) || schedule.scope !== 'user' || schedule.team_id
+      || !user.principal_id || user.principal_id === 'anonymous' || schedule.user_id !== user.principal_id
+      || schedule.session_config?.reuse_session !== true) {
+      throw new AddonBrokerError('resource_boundary', 'expected a personal reusable schedule owned by this addon')
+    }
+
+    const latest = [schedule.last_execution, ...(schedule.execution_history ?? []).slice().reverse()]
+      .find(record => record?.status === 'success' && record.session_id)
+    const checkAccess = async (sessionID: string) => {
+      if (!sessionID || !RESOURCE_ID_PATTERN.test(sessionID) || (await api.getSessionAccess(sessionID)).mode !== 'direct') {
+        throw new AddonBrokerError('access_denied', 'direct chat access required')
+      }
+    }
+    let sessionID = latest?.session_id
+    if (sessionID) {
+      try {
+        await checkAccess(sessionID)
+      } catch (error) {
+        // A deleted session can be replaced, but never restart on access or transport errors.
+        if (!(error && typeof error === 'object' && 'status' in error && error.status === 404)) throw error
+        sessionID = undefined
+      }
+    }
+    if (!sessionID) {
+      if (schedule.status === 'completed') {
+        throw new AddonBrokerError('chat_ended', 'schedule completed without an available chat')
+      }
+      // One-shot schedules are claimed by the worker. A parallel manual trigger could deliver twice.
+      if (!start || schedule.status !== 'active' || !schedule.cron_expr) {
+        throw new AddonBrokerError('chat_unavailable', 'no available chat')
+      }
+      if (!await confirm(`「${schedule.name}」を今すぐ実行してチャットを開きますか？\n既存のセッションがあればメッセージを送信します。利用料が発生する場合があります。`)) {
+        throw new AddonBrokerError('cancelled', 'schedule start was cancelled')
+      }
+      sessionID = (await api.triggerSchedule(id)).session_id
+      await checkAccess(sessionID)
+    }
+    openSessionChat(sessionID)
+    return { opened: true } as const
+  }
+
   async request(message: AddonRequestMessage): Promise<unknown> {
     if (message.addon !== this.options.addon.name) throw new AddonBrokerError('addon_mismatch', 'addon identity does not match this shell')
     this.rateLimit()
@@ -238,6 +312,8 @@ export class AddonCapabilityBroker {
     const payload = object(message.payload)
     const labels = { ...(this.options.addon.tag_policy?.required || {}), [ADDON_LABEL]: this.options.addon.name }
     switch (message.action) {
+      case 'schedules.openchat':
+        return this.openChat(payload)
       case 'schedules.list': {
         this.allow('schedules.read')
 		const scope = this.scope(payload)

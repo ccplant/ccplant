@@ -16,14 +16,131 @@ function setup(catalogAddon: AddonCatalogEntry = addon) {
   const api = {
     getSchedules: vi.fn().mockResolvedValue({ schedules: [] }),
     getSchedule: vi.fn(), createSchedule: vi.fn(), deleteSchedule: vi.fn(),
+    getUserInfo: vi.fn().mockResolvedValue({ principal_id: 'owner' }),
+    getSessionAccess: vi.fn().mockResolvedValue({ mode: 'direct' }),
+    triggerSchedule: vi.fn().mockResolvedValue({ session_id: 'new-chat' }),
     getWebhooks: vi.fn().mockResolvedValue({ webhooks: [] }),
     getWebhook: vi.fn(), createWebhook: vi.fn(), deleteWebhook: vi.fn(),
     getSessionProfiles: vi.fn().mockResolvedValue({ session_profiles: [] }),
     listWorkspaces: vi.fn().mockResolvedValue({ workspaces: [] }),
   }
-  const broker = new AddonCapabilityBroker({ addon: catalogAddon, api, confirm: () => true })
-  return { api, broker }
+  const confirm = vi.fn(() => true)
+  const openSessionChat = vi.fn()
+  const broker = new AddonCapabilityBroker({ addon: catalogAddon, api, confirm, openSessionChat })
+  return { api, broker, confirm, openSessionChat }
 }
+
+describe('schedules.openchat', () => {
+  const registration: AddonCatalogEntry = {
+    ...addon, scope: 'operator', capabilities: ['schedules.openchat', 'schedules.read', 'schedules.create'],
+    tag_policy: { required: { purpose: 'assistant' } },
+  }
+  const schedule = {
+    id: 's1', name: 'Assistant', scope: 'user', user_id: 'owner', status: 'active', cron_expr: '0 9 * * 1-5',
+    labels: { 'ccplant.io/addon': addon.name, purpose: 'assistant' },
+    session_config: { reuse_session: true },
+  }
+  const open = (start = false) => message('schedules.openchat', start ? { id: 's1', start } : { id: 's1' })
+
+  it('starts only on confirmation and coalesces concurrent launches with different request IDs', async () => {
+    const { api, broker, confirm, openSessionChat } = setup(registration)
+    api.getSchedule.mockResolvedValue(schedule)
+    await expect(broker.request(open())).rejects.toMatchObject({ code: 'chat_unavailable' })
+    expect(confirm).not.toHaveBeenCalled()
+    expect(api.triggerSchedule).not.toHaveBeenCalled()
+    const results = await Promise.all([broker.request(open(true)), broker.request(open(true))])
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(api.triggerSchedule).toHaveBeenCalledOnce()
+    expect(api.triggerSchedule).toHaveBeenCalledWith('s1')
+    expect(api.getSessionAccess).toHaveBeenCalledWith('new-chat')
+    expect(openSessionChat).toHaveBeenCalledOnce()
+    expect(openSessionChat).toHaveBeenCalledWith('new-chat')
+    expect(results).toEqual([{ opened: true }, { opened: true }])
+  })
+
+  it('opens the latest success on a paused schedule without triggering or revealing its session ID', async () => {
+    const { api, broker, confirm, openSessionChat } = setup(registration)
+    api.getSchedule.mockResolvedValue({
+      ...schedule, status: 'paused', last_execution: { status: 'failed', session_id: 'failed' },
+      execution_history: [{ status: 'success', session_id: 'older' }, { status: 'success', session_id: 'latest' }],
+    })
+    await expect(broker.request(open(true))).resolves.toEqual({ opened: true })
+    expect(openSessionChat).toHaveBeenCalledWith('latest')
+    expect(confirm).not.toHaveBeenCalled()
+    expect(api.triggerSchedule).not.toHaveBeenCalled()
+  })
+
+  it('leaves one-shot execution to the worker and opens it after completion', async () => {
+    const { api, broker, confirm, openSessionChat } = setup(registration)
+    const once = { ...schedule, cron_expr: undefined, scheduled_at: '2026-12-29T00:00:00Z' }
+    api.getSchedule.mockResolvedValueOnce(once).mockResolvedValueOnce({
+      ...once, status: 'completed', last_execution: { status: 'success', session_id: 'first-chat' },
+    }).mockResolvedValueOnce({
+      ...once, status: 'completed', last_execution: { status: 'failed', session_id: 'private' },
+    })
+    await expect(broker.request(open(true))).rejects.toMatchObject({ code: 'chat_unavailable' })
+    await expect(broker.request(open())).resolves.toEqual({ opened: true })
+    await expect(broker.request(open())).rejects.toMatchObject({ code: 'chat_ended' })
+    expect(openSessionChat).toHaveBeenCalledWith('first-chat')
+    expect(confirm).not.toHaveBeenCalled()
+    expect(api.triggerSchedule).not.toHaveBeenCalled()
+  })
+
+  it('does not launch paused schedules, cancelled requests, or retry after an ambiguous response', async () => {
+    const { api, broker, confirm, openSessionChat } = setup(registration)
+    api.getSchedule.mockResolvedValueOnce({ ...schedule, status: 'paused' }).mockResolvedValue(schedule)
+    await expect(broker.request(open(true))).rejects.toMatchObject({ code: 'chat_unavailable' })
+    confirm.mockReturnValueOnce(false)
+    await expect(broker.request(open(true))).rejects.toMatchObject({ code: 'cancelled' })
+    api.triggerSchedule.mockRejectedValue(new Error('private-session-id'))
+    await expect(broker.request(open(true))).rejects.toMatchObject({ code: 'request_failed', message: 'could not open the schedule chat' })
+    await expect(broker.request(open())).rejects.toMatchObject({ code: 'chat_unavailable' })
+    expect(api.triggerSchedule).toHaveBeenCalledOnce()
+    expect(openSessionChat).not.toHaveBeenCalled()
+  })
+
+  it('requires explicit grants and rejects team registrations and arbitrary targets before lookup', async () => {
+    for (const capability of registration.capabilities) {
+      const { api, broker } = setup({ ...registration, capabilities: registration.capabilities.filter(c => c !== capability) })
+      await expect(broker.request(open(true))).rejects.toMatchObject({ code: 'capability_denied' })
+      expect(api.getSchedule).not.toHaveBeenCalled()
+    }
+    const team = setup({ ...registration, scope: 'team', team_id: 'team' })
+    await expect(team.broker.request(open())).rejects.toMatchObject({ code: 'scope_boundary' })
+    const { api, broker } = setup(registration)
+    for (const payload of [{ id: '../s1' }, { id: 's1', url: '/foo' }, { id: 's1', session_id: 's2' }, { id: 's1', start: 1 }]) {
+      await expect(broker.request(message('schedules.openchat', payload))).rejects.toMatchObject({ code: 'invalid_payload' })
+    }
+    expect(api.getSchedule).not.toHaveBeenCalled()
+  })
+
+  it('checks registration, tag policy, owner, scope, resource ID and reuse settings', async () => {
+    const { api, broker, openSessionChat } = setup(registration)
+    for (const overrides of [
+      { labels: { ...schedule.labels, 'ccplant.io/addon': 'other' } }, { labels: { ...schedule.labels, purpose: 'other' } },
+      { user_id: 'someone' }, { scope: 'team' }, { team_id: 'team' }, { id: 's2' }, { session_config: {} },
+    ]) {
+      api.getSchedule.mockResolvedValue({ ...schedule, ...overrides })
+      await expect(broker.request(open(true))).rejects.toMatchObject({ code: 'resource_boundary' })
+    }
+    expect(api.triggerSchedule).not.toHaveBeenCalled()
+    expect(openSessionChat).not.toHaveBeenCalled()
+  })
+
+  it('never replaces a shared or inaccessible session, and offers manual recovery after deletion', async () => {
+    const { api, broker, openSessionChat } = setup(registration)
+    api.getSchedule.mockResolvedValue({ ...schedule, last_execution: { status: 'success', session_id: 'previous' } })
+    api.getSessionAccess.mockResolvedValueOnce({ mode: 'read_write' }).mockRejectedValueOnce({ status: 403 })
+      .mockRejectedValueOnce({ status: 404 }).mockRejectedValueOnce({ status: 404 })
+    await expect(broker.request(open(true))).rejects.toMatchObject({ code: 'access_denied' })
+    await expect(broker.request(open(true))).rejects.toMatchObject({ code: 'request_failed' })
+    await expect(broker.request(open())).rejects.toMatchObject({ code: 'chat_unavailable' })
+    expect(openSessionChat).not.toHaveBeenCalled()
+    expect(api.triggerSchedule).not.toHaveBeenCalled()
+    await expect(broker.request(open(true))).resolves.toEqual({ opened: true })
+    expect(openSessionChat).toHaveBeenCalledWith('new-chat')
+  })
+})
 
 describe('AddonCapabilityBroker', () => {
   it('rejects malformed and oversized cross-origin messages', () => {

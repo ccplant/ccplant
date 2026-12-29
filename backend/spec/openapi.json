@@ -12437,7 +12437,7 @@
             "additionalProperties": false,
             "required": ["capabilities"],
             "properties": {
-              "capabilities": {"type": "array", "maxItems": 16, "uniqueItems": true, "items": {"type": "string"}},
+              "capabilities": {"type": "array", "description": "Approved broker capabilities. schedules.openchat permits an operator addon to open the owner’s reusable personal schedule chat. Starting it requires confirmation and schedules.create.", "maxItems": 16, "uniqueItems": true, "items": {"type": "string"}},
               "tag_policy": {"$ref": "#/components/schemas/AddonTagPolicy"}
             }
           },
