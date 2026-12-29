@@ -9017,7 +9017,7 @@ func (m *KubernetesSessionManager) readLegacyBaseMCPPatch(ctx context.Context, s
 }
 
 // readSettingsPatchByName reads an agentapi settings entry through SettingsRepository.
-// The repository is responsible for storage details such as encrypted_env_vars, so
+// The repository is responsible for storage details such as the settings-managed environment Secret, so
 // session startup receives plaintext values before merge/materialize.
 func (m *KubernetesSessionManager) readSettingsPatchByName(ctx context.Context, settingsName string) *settingspatch.SettingsPatch {
 	if settingsName != "base" {

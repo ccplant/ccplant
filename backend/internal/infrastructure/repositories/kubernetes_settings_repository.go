@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"log"
 	"maps"
 	"regexp"
 	"slices"
@@ -140,6 +139,10 @@ type encryptedEnvVarJSON struct {
 	EncryptedAt    time.Time `json:"at"`
 	Version        string    `json:"ver,omitempty"`
 }
+
+// Settings-managed environment variables retain their implicit scope.
+// This reserved ID is excluded from the settings Secret API.
+const settingsEnvironmentSecretID = "system:environment"
 
 type secretSettingJSON struct {
 	Tags            []string                       `json:"tags,omitempty"`
@@ -340,7 +343,16 @@ func (r *KubernetesSettingsRepository) saveSettings(ctx context.Context, setting
 		updated = current
 	}
 	updated.Name = settings.Name()
-	updated.SecretSettings = current.SecretSettings
+	if write {
+		updated.SecretSettings = slices.DeleteFunc(updated.SecretSettings, func(item secretSettingJSON) bool {
+			return item.ID != settingsEnvironmentSecretID
+		})
+		for _, stored := range current.SecretSettings {
+			if stored.ID != settingsEnvironmentSecretID {
+				updated.SecretSettings = append(updated.SecretSettings, stored)
+			}
+		}
+	}
 	updated.PendingSecretDetaches = current.PendingSecretDetaches
 	if mutation == nil {
 		updated.SlackIdentity = current.SlackIdentity
@@ -402,7 +414,7 @@ func (r *KubernetesSettingsRepository) appendSettingsSecrets(ctx context.Context
 		}
 		changed := false
 		for _, secret := range additions {
-			if slices.Contains(settings.PendingSecretDetaches(), secret.ID) {
+			if secret.ID == settingsEnvironmentSecretID || slices.Contains(settings.PendingSecretDetaches(), secret.ID) {
 				return false, portrepos.ErrSettingsSecretConflict
 			}
 			if index, ok := byID[secret.ID]; ok {
@@ -602,7 +614,9 @@ func (r *KubernetesSettingsRepository) Delete(ctx context.Context, name string) 
 	stored, err := secrets.Get(ctx, secretName, metav1.GetOptions{})
 	if err == nil {
 		var current settingsJSON
-		if json.Unmarshal(stored.Data[SecretKeySettings], &current) != nil || storedOwner(stored, current.Name) != name || len(current.SecretSettings) > 0 || len(current.PendingSecretDetaches) > 0 {
+		if json.Unmarshal(stored.Data[SecretKeySettings], &current) != nil || storedOwner(stored, current.Name) != name || slices.ContainsFunc(current.SecretSettings, func(item secretSettingJSON) bool {
+			return item.ID != settingsEnvironmentSecretID
+		}) || len(current.PendingSecretDetaches) > 0 {
 			return portrepos.ErrSettingsSecretConflict
 		}
 		if !auth.SettingsGranted(ctx, name, entities.PermissionSettingsDelete, settingsRevision(stored)) {
@@ -758,27 +772,6 @@ func (r *KubernetesSettingsRepository) toJSON(ctx context.Context, settings *ent
 		sj.Skills = skills
 	}
 
-	if envVars := settings.EnvVars(); len(envVars) > 0 {
-		if enc := r.encryptionSvc(); enc != nil && enc.Algorithm() != "noop" {
-			sj.EncryptedEnvVars = make(map[string]encryptedEnvVarJSON, len(envVars))
-			for k, v := range envVars {
-				encrypted, err := enc.Encrypt(ctx, v)
-				if err != nil {
-					return nil, fmt.Errorf("failed to encrypt env var %q: %w", k, err)
-				}
-				sj.EncryptedEnvVars[k] = encryptedEnvVarJSON{
-					EncryptedValue: encrypted.EncryptedValue,
-					Algorithm:      encrypted.Metadata.Algorithm,
-					KeyID:          encrypted.Metadata.KeyID,
-					EncryptedAt:    encrypted.Metadata.EncryptedAt,
-					Version:        encrypted.Metadata.Version,
-				}
-			}
-		} else {
-			sj.EnvVars = envVars
-		}
-	}
-
 	if preferredTeamID := settings.PreferredTeamID(); preferredTeamID != "" {
 		sj.PreferredTeamID = preferredTeamID
 	}
@@ -815,7 +808,14 @@ func (r *KubernetesSettingsRepository) toJSON(ctx context.Context, settings *ent
 	}
 	sj.AutoSuspend = settings.AutoSuspend()
 	sj.PendingSecretDetaches = settings.PendingSecretDetaches()
-	for _, secretSetting := range settings.SecretSettings() {
+	secrets := settings.SecretSettings()
+	if env := settings.EnvVars(); len(env) > 0 {
+		secrets = append([]entities.SecretSetting{{
+			ID: settingsEnvironmentSecretID, Name: "Environment Variables",
+			Values: env, Version: 1, CreatedAt: settings.CreatedAt(), UpdatedAt: settings.UpdatedAt(),
+		}}, secrets...)
+	}
+	for _, secretSetting := range secrets {
 		stored := secretSettingJSON{
 			ID: secretSetting.ID, Name: secretSetting.Name, Tags: secretSetting.Tags,
 			Projections: secretSetting.Projections, Version: secretSetting.Version,
@@ -869,29 +869,14 @@ func (r *KubernetesSettingsRepository) fromSecret(ctx context.Context, secret *c
 	if len(sj.SecretSettings) > 0 {
 		secretSettings := make([]entities.SecretSetting, 0, len(sj.SecretSettings))
 		for _, stored := range sj.SecretSettings {
-			values := make(map[string]string, len(stored.Values)+len(stored.EncryptedValues))
-			for key, value := range stored.Values {
-				values[key] = value
+			if stored.ID == settingsEnvironmentSecretID {
+				sj.EnvVars = stored.Values
+				sj.EncryptedEnvVars = stored.EncryptedValues
+				continue
 			}
-			for key, encrypted := range stored.EncryptedValues {
-				decSvc := r.decryptionSvc(domainservices.EncryptionMetadata{
-					Algorithm: encrypted.Algorithm, KeyID: encrypted.KeyID,
-					EncryptedAt: encrypted.EncryptedAt, Version: encrypted.Version,
-				})
-				if decSvc == nil {
-					return nil, fmt.Errorf("no decryption service for secret setting %q key %q", stored.ID, key)
-				}
-				plaintext, err := decSvc.Decrypt(ctx, &domainservices.EncryptedData{
-					EncryptedValue: encrypted.EncryptedValue,
-					Metadata: domainservices.EncryptionMetadata{
-						Algorithm: encrypted.Algorithm, KeyID: encrypted.KeyID,
-						EncryptedAt: encrypted.EncryptedAt, Version: encrypted.Version,
-					},
-				})
-				if err != nil {
-					return nil, fmt.Errorf("failed to decrypt secret setting %q key %q: %w", stored.ID, key, err)
-				}
-				values[key] = plaintext
+			values, err := r.decodeSettingsSecretValues(ctx, stored)
+			if err != nil {
+				return nil, err
 			}
 			secretSettings = append(secretSettings, entities.SecretSetting{
 				ID: stored.ID, Name: stored.Name, Tags: stored.Tags, Values: values, Projections: stored.Projections,
@@ -976,49 +961,16 @@ func (r *KubernetesSettingsRepository) fromSecret(ctx context.Context, secret *c
 	settings.SetCodexConnection(codexConnection)
 	settings.SetClaudeConnection(claudeConnection)
 	settings.SetUpdatedAt(sj.UpdatedAt)
-	// Load env vars: encrypted_env_vars takes precedence; plain env_vars serves as
-	// fallback for legacy data and is merged for keys not present in the encrypted map.
-	{
-		merged := make(map[string]string)
-		// 1. Decrypt encrypted_env_vars
-		if len(sj.EncryptedEnvVars) > 0 {
-			for k, ev := range sj.EncryptedEnvVars {
-				decSvc := r.decryptionSvc(domainservices.EncryptionMetadata{
-					Algorithm:   ev.Algorithm,
-					KeyID:       ev.KeyID,
-					EncryptedAt: ev.EncryptedAt,
-					Version:     ev.Version,
-				})
-				if decSvc == nil {
-					log.Printf("[SETTINGS] No decryption service for env var %q (alg=%s kid=%s), skipping", k, ev.Algorithm, ev.KeyID)
-					continue
-				}
-				plaintext, err := decSvc.Decrypt(ctx, &domainservices.EncryptedData{
-					EncryptedValue: ev.EncryptedValue,
-					Metadata: domainservices.EncryptionMetadata{
-						Algorithm:   ev.Algorithm,
-						KeyID:       ev.KeyID,
-						EncryptedAt: ev.EncryptedAt,
-						Version:     ev.Version,
-					},
-				})
-				if err != nil {
-					log.Printf("[SETTINGS] Failed to decrypt env var %q: %v, skipping", k, err)
-					continue
-				}
-				merged[k] = plaintext
-			}
-		}
-		// 2. Merge plain env_vars (backward compat; don't overwrite already-decrypted keys)
-		for k, v := range sj.EnvVars {
-			if _, exists := merged[k]; !exists {
-				merged[k] = v
-			}
-		}
-		if len(merged) > 0 {
-			settings.SetEnvVars(merged)
-			settings.SetUpdatedAt(sj.UpdatedAt)
-		}
+	// The same decoder handles legacy fields and the settings-managed Secret.
+	env, err := r.decodeSettingsSecretValues(ctx, secretSettingJSON{
+		ID: settingsEnvironmentSecretID, Values: sj.EnvVars, EncryptedValues: sj.EncryptedEnvVars,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(env) > 0 {
+		settings.SetEnvVars(env)
+		settings.SetUpdatedAt(sj.UpdatedAt)
 	}
 
 	if sj.PreferredTeamID != "" {
@@ -1082,6 +1034,30 @@ func (r *KubernetesSettingsRepository) fromSecret(ctx context.Context, secret *c
 // sanitizeSecretName sanitizes a string to be used as a Kubernetes Secret name
 // Secret names must be lowercase, alphanumeric, and may contain dashes
 // Example: "myorg/backend-team" -> "myorg-backend-team"
+func (r *KubernetesSettingsRepository) decodeSettingsSecretValues(ctx context.Context, stored secretSettingJSON) (map[string]string, error) {
+	values := make(map[string]string, len(stored.Values)+len(stored.EncryptedValues))
+	maps.Copy(values, stored.Values)
+	for key, encrypted := range stored.EncryptedValues {
+		metadata := domainservices.EncryptionMetadata{
+			Algorithm: encrypted.Algorithm, KeyID: encrypted.KeyID,
+			EncryptedAt: encrypted.EncryptedAt, Version: encrypted.Version,
+		}
+		service := r.decryptionSvc(metadata)
+		if service == nil {
+			return nil, fmt.Errorf("no decryption service for secret setting %q", stored.ID)
+		}
+		value, err := service.Decrypt(ctx, &domainservices.EncryptedData{
+			EncryptedValue: encrypted.EncryptedValue,
+			Metadata:       metadata,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to decrypt secret setting %q", stored.ID)
+		}
+		values[key] = value
+	}
+	return values, nil
+}
+
 func sanitizeSecretName(s string) string {
 	// Convert to lowercase
 	sanitized := strings.ToLower(s)
@@ -1141,6 +1117,9 @@ func (r *KubernetesSettingsRepository) ListSettingsSecretMetadata(ctx context.Co
 	}
 	result := make([]entities.SecretSetting, 0, len(doc.SecretSettings))
 	for _, item := range doc.SecretSettings {
+		if item.ID == settingsEnvironmentSecretID {
+			continue
+		}
 		keys := make(map[string]string, len(item.Values)+len(item.EncryptedValues))
 		for key := range item.Values {
 			keys[key] = ""

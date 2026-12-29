@@ -2,6 +2,7 @@ package repositories
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"path/filepath"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
+	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -748,4 +750,64 @@ func TestSlackPostingSettingsVersionSurvivesDefaultAgentRead(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, s.UpdatedAt().UnixNano(), got.UpdatedAt().UnixNano())
 	}
+}
+
+func TestSettingsEnvironmentMigratesOnSave(t *testing.T) {
+	ctx := t.Context()
+	const owner = "alice"
+	values := map[string]string{"APP_TOKEN": "fixture", "SECOND_TOKEN": "encrypted fixture"}
+	t.Setenv("CCPLANT_TEST_SETTINGS_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	encryption, err := services.NewLocalEncryptionService("", "CCPLANT_TEST_SETTINGS_ENCRYPTION_KEY")
+	require.NoError(t, err)
+	encrypted, err := encryption.Encrypt(ctx, values["SECOND_TOKEN"])
+	require.NoError(t, err)
+	legacy, err := json.Marshal(settingsJSON{
+		Name:    owner,
+		EnvVars: map[string]string{"APP_TOKEN": values["APP_TOKEN"], "SECOND_TOKEN": "legacy fallback"},
+		EncryptedEnvVars: map[string]encryptedEnvVarJSON{
+			"SECOND_TOKEN": {
+				EncryptedValue: encrypted.EncryptedValue, Algorithm: encrypted.Metadata.Algorithm,
+				KeyID: encrypted.Metadata.KeyID, EncryptedAt: encrypted.Metadata.EncryptedAt,
+				Version: encrypted.Metadata.Version,
+			},
+		},
+		SecretSettings: []secretSettingJSON{{ID: "sec_existing", Name: "Existing", Version: 1}},
+	})
+	require.NoError(t, err)
+	client := fake.NewSimpleClientset(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default", Name: SettingsSecretPrefix + owner,
+			Annotations: settingsAnnotations(owner),
+		},
+		Data: map[string][]byte{SecretKeySettings: legacy},
+	})
+	repo := NewKubernetesSettingsRepository(client, "default", services.NewEncryptionServiceRegistry(encryption))
+	stored, err := repo.FindByName(settingsaccess.Launch(ctx, owner), owner)
+	require.NoError(t, err)
+	require.Equal(t, values, stored.EnvVars())
+	require.NoError(t, repo.Save(settingsWriteRequest(t, stored), stored))
+
+	raw, err := client.CoreV1().Secrets("default").Get(ctx, SettingsSecretPrefix+owner, metav1.GetOptions{})
+	require.NoError(t, err)
+	var doc settingsJSON
+	require.NoError(t, json.Unmarshal(raw.Data[SecretKeySettings], &doc))
+	require.Empty(t, doc.EnvVars)
+	require.Empty(t, doc.EncryptedEnvVars)
+	require.Len(t, doc.SecretSettings, 2)
+	require.Equal(t, settingsEnvironmentSecretID, doc.SecretSettings[0].ID)
+	require.Empty(t, doc.SecretSettings[0].Values)
+	require.Len(t, doc.SecretSettings[0].EncryptedValues, len(values))
+
+	stored, err = repo.FindByName(settingsaccess.Launch(ctx, owner), owner)
+	require.NoError(t, err)
+	require.Equal(t, values, stored.EnvVars())
+	require.Len(t, stored.SecretSettings(), 1)
+	require.Equal(t, "sec_existing", stored.SecretSettings()[0].ID)
+
+	stored.SetEnvVars(nil)
+	require.NoError(t, repo.Save(settingsWriteRequest(t, stored), stored))
+	stored, err = repo.FindByName(settingsaccess.Launch(ctx, owner), owner)
+	require.NoError(t, err)
+	require.Empty(t, stored.EnvVars())
+	require.Len(t, stored.SecretSettings(), 1)
 }
