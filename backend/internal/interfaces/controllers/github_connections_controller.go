@@ -38,6 +38,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/util/retry"
 )
 
 const (
@@ -819,7 +820,27 @@ func (c *GitHubConnectionsController) ResolveApplicationUserIDForGitHubUser(ctx 
 		return "", err
 	}
 	if principal.ApplicationUserID == "" && login != "" {
-		principal, err = c.bindPrincipalToApplicationUser(ctx, principal.InternalUserID, principal, login)
+		// Concurrent first logins may both see an unbound legacy principal.
+		// Check the binding on the same revision we update and preserve the
+		// winner if another request (or replica) binds it first.
+		err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			var current githubPrincipal
+			secret, err := c.loadObject(ctx, principalSecretName(principal.InternalUserID), &current)
+			if err != nil {
+				return err
+			}
+			if current.ID != principal.ID || current.InternalUserID != principal.InternalUserID {
+				return echo.ErrForbidden
+			}
+			if current.ApplicationUserID == "" {
+				current.ApplicationUserID = login
+				if err := c.updatePrincipal(ctx, secret, current); err != nil {
+					return err
+				}
+			}
+			principal = current
+			return nil
+		})
 		if err != nil {
 			return "", err
 		}
@@ -1961,15 +1982,20 @@ func (c *GitHubConnectionsController) bindPrincipalToApplicationUser(ctx context
 		return githubPrincipal{}, err
 	}
 	principal.ApplicationUserID = userID
-	record, err := json.Marshal(principal)
-	if err != nil {
-		return githubPrincipal{}, err
-	}
-	secret.Data["record.json"] = record
-	if _, err := c.client.CoreV1().Secrets(c.namespace).Update(ctx, secret, metav1.UpdateOptions{}); err != nil {
+	if err := c.updatePrincipal(ctx, secret, principal); err != nil {
 		return githubPrincipal{}, err
 	}
 	return principal, nil
+}
+
+func (c *GitHubConnectionsController) updatePrincipal(ctx context.Context, secret *corev1.Secret, principal githubPrincipal) error {
+	record, err := json.Marshal(principal)
+	if err != nil {
+		return err
+	}
+	secret.Data["record.json"] = record
+	_, err = c.client.CoreV1().Secrets(c.namespace).Update(ctx, secret, metav1.UpdateOptions{})
+	return err
 }
 
 func (c *GitHubConnectionsController) getOrCreatePrincipalForUser(ctx context.Context, user *entities.User) (githubPrincipal, error) {

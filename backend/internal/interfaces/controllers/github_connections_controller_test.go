@@ -26,6 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
@@ -611,6 +612,30 @@ func TestLegacyGitHubLoginResolvesStablePrincipalID(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, first, second)
 	require.NotEqual(t, "alice", first)
+}
+
+func TestConcurrentLegacyGitHubLoginKeepsFirstBinding(t *testing.T) {
+	t.Parallel()
+	client := fake.NewSimpleClientset()
+	controller := NewGitHubConnectionsController(client, "test", "")
+	principal, err := controller.getOrCreatePrincipal(t.Context(), "github:42")
+	require.NoError(t, err)
+	updates := 0
+	client.PrependReactor("update", "secrets", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		updates++
+		// The concurrent login commits between the read and the update.
+		secret := a.(k8stesting.UpdateAction).GetObject().(*corev1.Secret).DeepCopy()
+		principal.ApplicationUserID = "first-login"
+		data, err := json.Marshal(principal)
+		require.NoError(t, err)
+		secret.Data["record.json"] = data
+		require.NoError(t, client.Tracker().Update(a.GetResource(), secret, "test"))
+		return true, nil, apierrors.NewConflict(a.GetResource().GroupResource(), secret.Name, nil)
+	})
+	got, err := controller.ResolveApplicationUserIDForGitHubUser(t.Context(), 42, "renamed")
+	require.NoError(t, err)
+	require.Equal(t, "first-login", got)
+	require.Equal(t, 1, updates)
 }
 
 func TestLegacyGitHubLoginUsesLoginAsApplicationUserID(t *testing.T) {

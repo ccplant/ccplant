@@ -40,6 +40,14 @@ type Store struct {
 	now       func() time.Time
 
 	metaRepairAttempted sync.Map
+
+	poolMu      sync.Mutex
+	poolWaiters map[string]*poolWaiters
+}
+
+type poolWaiters struct {
+	slot chan struct{}
+	refs int
 }
 
 func NewStore(kv kvstore.Store, namespace string) *Store {
@@ -1102,8 +1110,39 @@ func (s *Store) WithPoolLock(ctx context.Context, pool string, fn func(context.C
 	if pool == "" {
 		return core.ErrUnauthorized
 	}
-	// Use a distinct lock target from replication of the pool record itself.
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
+
+	// A notification wakes every idle runner in the pool. Queue contenders
+	// locally so only one per store polls the distributed lock. Other pools
+	// can proceed while this one is waiting on storage.
+	s.poolMu.Lock()
+	if s.poolWaiters == nil {
+		s.poolWaiters = make(map[string]*poolWaiters)
+	}
+	waiters := s.poolWaiters[pool]
+	if waiters == nil {
+		waiters = &poolWaiters{slot: make(chan struct{}, 1)}
+		s.poolWaiters[pool] = waiters
+	}
+	waiters.refs++
+	s.poolMu.Unlock()
+	defer func() {
+		s.poolMu.Lock()
+		waiters.refs--
+		if waiters.refs == 0 {
+			delete(s.poolWaiters, pool)
+		}
+		s.poolMu.Unlock()
+	}()
+
+	select {
+	case waiters.slot <- struct{}{}:
+		defer func() { <-waiters.slot }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+
+	// Use a distinct lock target from replication of the pool record itself.
 	return kvstore.WithRecordLock(ctx, s.kv, kvstore.Record{Kind: kvstore.KindSecret, Namespace: s.namespace, Key: "session-pool-policy-" + hashName(pool)}, fn)
 }
