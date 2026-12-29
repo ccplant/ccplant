@@ -9,7 +9,8 @@ import { useSettingsScope } from '../../../SettingsScopeContext'
 export default function TeamProfilePage() {
   const router = useRouter()
   const { scopeId, userTeamNames, setUserTeamName } = useSettingsScope()
-  const [name, setName] = useState(userTeamNames[scopeId] || '')
+  const currentName = userTeamNames[scopeId]
+  const [name, setName] = useState(currentName || '')
   const [loading, setLoading] = useState(!name)
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -20,7 +21,10 @@ export default function TeamProfilePage() {
     let cancelled = false
     createAgentAPIProxyClientFromStorage().getTeamConfig(scopeId)
       .then((team) => {
-        if (!cancelled) setName(team.name)
+        if (!cancelled) {
+          setName(team.name)
+          setUserTeamName(scopeId, team.name)
+        }
       })
       .catch(() => {
         if (!cancelled) setError('チーム情報を読み込めませんでした')
@@ -29,7 +33,7 @@ export default function TeamProfilePage() {
         if (!cancelled) setLoading(false)
       })
     return () => { cancelled = true }
-  }, [scopeId, name])
+  }, [scopeId, name, setUserTeamName])
 
   const rename = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -49,8 +53,13 @@ export default function TeamProfilePage() {
   }
 
   const remove = async () => {
-    const currentName = userTeamNames[scopeId] || name || scopeId
-    if (!confirm(`「${currentName}」を削除しますか？この操作は取り消せません。`)) return
+    if (!currentName || saving || deleting) return
+    const enteredName = window.prompt(`この操作は取り消せません。削除するにはチーム名「${currentName}」を入力してください。`)
+    if (enteredName === null) return
+    if (enteredName !== currentName) {
+      setError('入力したチーム名が一致しません。')
+      return
+    }
     setDeleting(true)
     setError(null)
     try {
@@ -90,7 +99,7 @@ export default function TeamProfilePage() {
             <p className="text-sm font-medium text-gray-900 dark:text-white">このチームを削除</p>
             <p className="mt-1 text-xs text-gray-500">チーム設定と GitHub チームのマッピングが削除されます。この操作は取り消せません。</p>
           </div>
-          <button type="button" onClick={remove} disabled={deleting} className="shrink-0 rounded-md border border-red-300 px-3 py-2 text-sm font-medium text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/30">
+          <button type="button" onClick={remove} disabled={!currentName || saving || deleting} className="shrink-0 rounded-md border border-red-300 px-3 py-2 text-sm font-medium text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/30">
             {deleting ? '削除中...' : 'チームを削除'}
           </button>
         </div>
