@@ -251,24 +251,16 @@ func (r *KubernetesSettingsRepository) Save(ctx context.Context, settings *entit
 func (r *KubernetesSettingsRepository) SaveSlackIdentity(ctx context.Context, settings *entities.Settings, mutation auth.SlackIdentityMutation) error {
 	return r.saveSettings(ctx, settings, &mutation)
 }
-func (r *KubernetesSettingsRepository) saveSettings(ctx context.Context, settings *entities.Settings, mutation *auth.SlackIdentityMutation) error {
-	if err := settings.Validate(); err != nil {
-		return fmt.Errorf("invalid settings: %w", err)
-	}
-
-	write := auth.SettingsGranted(ctx, settings.Name(), entities.PermissionSettingsWrite, settings.SettingsRevision())
-	if (!write && mutation == nil) || settingsaccess.Scope(settings.Name()) == "" {
-		return portrepos.ErrSettingsConflict
-	}
+func (r *KubernetesSettingsRepository) newSettingsSecret(ctx context.Context, settings *entities.Settings) (*corev1.Secret, error) {
 	secretName := r.secretName(settings.Name())
 	labelValue := sanitizeLabelValue(settings.Name())
 
 	data, err := r.toJSON(ctx, settings)
 	if err != nil {
-		return fmt.Errorf("failed to marshal settings: %w", err)
+		return nil, fmt.Errorf("failed to marshal settings: %w", err)
 	}
 
-	secret := &corev1.Secret{
+	return &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        secretName,
 			Annotations: settingsAnnotations(settings.Name()),
@@ -282,7 +274,24 @@ func (r *KubernetesSettingsRepository) saveSettings(ctx context.Context, setting
 		Data: map[string][]byte{
 			SecretKeySettings: data,
 		},
+	}, nil
+}
+
+func (r *KubernetesSettingsRepository) saveSettings(ctx context.Context, settings *entities.Settings, mutation *auth.SlackIdentityMutation) error {
+	if err := settings.Validate(); err != nil {
+		return fmt.Errorf("invalid settings: %w", err)
 	}
+
+	write := auth.SettingsGranted(ctx, settings.Name(), entities.PermissionSettingsWrite, settings.SettingsRevision())
+	if (!write && mutation == nil) || settingsaccess.Scope(settings.Name()) == "" {
+		return portrepos.ErrSettingsConflict
+	}
+	secret, err := r.newSettingsSecret(ctx, settings)
+	if err != nil {
+		return err
+	}
+	secretName := secret.Name
+	data := secret.Data[SecretKeySettings]
 
 	secrets := r.client.CoreV1().Secrets(r.namespace)
 	existing, err := secrets.Get(ctx, secretName, metav1.GetOptions{})

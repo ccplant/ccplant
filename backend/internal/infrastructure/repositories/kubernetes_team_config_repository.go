@@ -517,9 +517,18 @@ func (r *KubernetesTeamConfigRepository) CommitTeam(ctx context.Context, m auth.
 	secret.Data = map[string][]byte{SecretKeyConfig: data}
 	secret.Labels = teamConfigLabels(t, sanitizeTeamIDForLabel(t.TeamID()))
 	if op == entities.PermissionTeamCreate {
+		// Initialize settings before publishing the team.
+		settingsRepo := NewKubernetesSettingsRepository(r.client, r.namespace)
+		settings, err := settingsRepo.newSettingsSecret(ctx, entities.NewSettings(t.TeamID()))
+		if err != nil {
+			return err
+		}
+		if _, err := secrets.Create(ctx, settings, metav1.CreateOptions{}); err != nil {
+			return fmt.Errorf("failed to initialize team settings: %w", err)
+		}
 		_, err = secrets.Create(ctx, secret, metav1.CreateOptions{})
-	} else {
-		_, err = secrets.Update(ctx, secret, metav1.UpdateOptions{})
+		return err
 	}
+	_, err = secrets.Update(ctx, secret, metav1.UpdateOptions{})
 	return err
 }
