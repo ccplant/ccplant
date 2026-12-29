@@ -131,6 +131,10 @@ func isolationUID(t *testing.T, key string) int {
 }
 
 func startIsolationManager(t *testing.T, ctx context.Context, root, home, helper, binary, tools string, manager, first int, afterManagerStop func(), extra ...string) (isolationAPI, string) {
+	return startIsolationManagerWithParent(t, ctx, root, home, helper, binary, tools, manager, first, afterManagerStop, "", "", extra...)
+}
+
+func startIsolationManagerWithParent(t *testing.T, ctx context.Context, root, home, helper, binary, tools string, manager, first int, afterManagerStop func(), upstream, managerID string, extra ...string) (isolationAPI, string) {
 	socket := root + "/helper.sock"
 	h := exec.Command(helper, "--directory", root, "--binary", binary, "--tools", tools, "--manager-uid", strconv.Itoa(manager), "--first-uid", strconv.Itoa(first), "--slots", "2")
 	h.Args = append(h.Args, extra...)
@@ -154,8 +158,11 @@ func startIsolationManager(t *testing.T, ctx context.Context, root, home, helper
 	addr := l.Addr().String()
 	isolationCheck(t, l.Close())
 	api := isolationAPI{base: "http://" + addr, token: hex.EncodeToString(randBytes(t)), client: http.Client{Timeout: 25 * time.Second, Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	if upstream == "" {
+		upstream = api.base
+	}
 	config, err := json.Marshal(map[string]any{
-		"listen": addr, "upstream_url": api.base, "connection_token": api.token,
+		"listen": addr, "upstream_url": upstream, "manager_id": managerID, "connection_token": api.token,
 		"state_dir": home + "/state", "binary_path": binary, "isolation_helper": socket,
 		"labels": map[string]string{"native_isolation": runtime.GOOS + "-v1"},
 	})
