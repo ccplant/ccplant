@@ -164,6 +164,18 @@ List operations are restricted to the current addon label. Delete operations fet
 
 Supported v1 actions and payloads are maintained in `.agents/skills/build-ccplant-addon/references/protocol.md` and `frontend/src/lib/addon-broker.ts`.
 
+## Open a native chat
+
+An operator addon with `schedules.read` and `schedules.openchat` can return a user to a personal schedule created with `session_config.reuse_session: true`. The shell checks ownership, registration labels, required tags and direct session access. It replaces the addon page with the latest successful session's chat. The only success response is `{opened: true}`. Session IDs, routing, history, and chat content stay in ccplant.
+
+```ts
+await request('schedules.openchat', { id: schedule.id })
+```
+
+Use this read-only request on every revisit. For a one-time schedule, let the worker start the session. If the broker returns `chat_unavailable` while waiting, repeat the lookup with a fresh request ID and a bounded delay. On `chat_ended`, stop polling and direct the user to the completed schedule in ccplant. The native chat must use the current deployment’s standard proxy.
+
+To start an active recurring schedule when no chat is available, send `{id: schedule.id, start: true}` after an explicit user action. This requires `schedules.create` and confirmation in ccplant. Allow several minutes for startup. A manual trigger can send a message to an existing session if history is unavailable. If the response is lost, check the chat without `start` before offering another manual attempt. Concurrent requests are coalesced within one shell only.
+
 ## Secret handling
 
 Do not put secrets in addon forms or messages. The broker rejects schedule/webhook environment values, GitHub tokens, Docker credentials, and explicit webhook secrets. If webhook creation generates a secret, ccplant shows it once outside the iframe; the addon receives only `has_secret`.

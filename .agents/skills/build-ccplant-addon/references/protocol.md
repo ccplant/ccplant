@@ -35,6 +35,7 @@ Errors use `ok:false` and `error:{code,message}`. Keep each request ID stable ac
 - `instance.start` → `{instance_id}`. No resource capability required.
 - `schedules.list` with optional `{scope,team_id}`. Requires `schedules.read`.
 - `schedules.create` with `{instance_id,component,resource}`. Requires `schedules.create`.
+- `schedules.openchat` with `{id, start?: boolean}`. Operator only. Requires `schedules.read` and `schedules.openchat`. Opens the native chat of the caller's personal, reusable schedule under this registration. Returns only `{opened:true}` on success. If there is no chat, `start:true` can run an active recurring schedule with `schedules.create` and trusted confirmation. For one-shot schedules wait for worker execution, then retry without `start` using a fresh request ID on `chat_unavailable`. Stop polling on `chat_ended` (completed with no available chat). Never automatically resend a trigger.
 - `schedules.delete` with `{id}`. Requires `schedules.delete` and trusted-shell confirmation.
 - `webhooks.list` with optional `{scope,team_id}`. Requires `webhooks.read`.
 - `webhooks.create` with `{instance_id,component,resource}`. Requires `webhooks.create`.

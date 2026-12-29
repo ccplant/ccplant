@@ -1,6 +1,7 @@
 export type AddonCapability =
   | 'schedules.read'
   | 'schedules.create'
+  | 'schedules.openchat'
   | 'schedules.delete'
   | 'webhooks.read'
   | 'webhooks.create'

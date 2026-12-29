@@ -3,9 +3,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { ArrowLeft, Copy, LoaderCircle, TriangleAlert, X } from 'lucide-react'
-import { useParams } from 'next/navigation'
+import { useParams, useRouter } from 'next/navigation'
 import { AddonBrokerError, AddonCapabilityBroker, isAddonRequestMessage } from '@/lib/addon-broker'
-import { createCurrentDeploymentAgentAPIProxyClient } from '@/lib/agentapi-proxy-client'
+import { createCurrentDeploymentAgentAPIProxyClient, getAgentAPIProxyConfigFromStorage } from '@/lib/agentapi-proxy-client'
 import type { AddonCatalogEntry, AddonResponseMessage } from '@/types/addon'
 import NavigationTabs from '../../components/NavigationTabs'
 import TopBar from '../../components/TopBar'
@@ -13,8 +13,16 @@ import { ResourceSidebar, getAddonAppearance } from '@/design-system'
 
 type GeneratedSecret = { type: 'webhook'; id: string; name: string; secret: string }
 
+// The chat route uses the user's saved endpoint. Keep deployment-local session IDs on this deployment.
+const endpointError = 'チャットを開くには、接続先をこの ccplant の標準プロキシに戻してください。'
+function chatUsesCurrentDeployment() {
+  const { baseURL } = getAgentAPIProxyConfigFromStorage()
+  return new URL(baseURL, window.location.href).href.replace(/\/$/, '') === `${window.location.origin}/api/v1`
+}
+
 export default function AddonShellPage() {
   const params = useParams<{ addon: string }>()
+  const router = useRouter()
   const addonName = params.addon
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const responses = useRef(new Map<string, Promise<AddonResponseMessage>>())
@@ -36,6 +44,7 @@ export default function AddonShellPage() {
     api.getAddonCatalog().then(async (catalog) => {
       const found = catalog.addons.find((item) => item.name === addonName)
       if (!found) throw new Error('このaddonは無効か、利用権限がありません')
+      if (found.capabilities.includes('schedules.openchat') && !chatUsesCurrentDeployment()) throw new Error(endpointError)
       if (new URL(found.ui_origin).origin === window.location.origin) throw new Error('Addonはccplantと別originで配信する必要があります')
       const approval = await api.validateAddonManifest(found.name)
       if (!approval.valid || !found.revision || approval.revision !== found.revision) {
@@ -50,15 +59,23 @@ export default function AddonShellPage() {
     return () => { active = false }
   }, [addonName, api])
 
-  const broker = useMemo(() => addon ? new AddonCapabilityBroker({
-    addon,
-    api,
-    confirm: (message) => window.confirm(message),
-    onGeneratedSecret: setGeneratedSecret,
-  }) : null, [addon, api])
-
   useEffect(() => {
-    if (!addon || !broker) return
+    if (!addon || addon.name !== addonName) return
+    let active = true
+    const broker = new AddonCapabilityBroker({
+      addon,
+      api,
+      confirm: (message) => active && window.confirm(message),
+      openSessionChat: (sessionID) => {
+        if (!active) return
+        if (!chatUsesCurrentDeployment()) {
+          setError(endpointError)
+          return
+        }
+        router.replace(`/sessions/${encodeURIComponent(sessionID)}`)
+      },
+      onGeneratedSecret: setGeneratedSecret,
+    })
     const listener = (event: MessageEvent) => {
       if (event.source !== iframeRef.current?.contentWindow || event.origin !== addon.ui_origin || !isAddonRequestMessage(event.data) || event.data.addon !== addon.name) return
       let response = responses.current.get(event.data.request_id)
@@ -73,11 +90,16 @@ export default function AddonShellPage() {
         }
         responses.current.set(event.data.request_id, response)
       }
-      void response.then((value) => iframeRef.current?.contentWindow?.postMessage(value, addon.ui_origin))
+      void response.then((value) => {
+        if (active) iframeRef.current?.contentWindow?.postMessage(value, addon.ui_origin)
+      })
     }
     window.addEventListener('message', listener)
-    return () => window.removeEventListener('message', listener)
-  }, [addon, broker])
+    return () => {
+      active = false
+      window.removeEventListener('message', listener)
+    }
+  }, [addon, addonName, api, router])
 
   const notifyReady = useCallback(() => {
     setFrameLoaded(true)
