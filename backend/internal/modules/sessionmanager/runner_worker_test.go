@@ -106,3 +106,30 @@ func TestActiveSessionCountExcludesTerminalSessions(t *testing.T) {
 	}
 	require.Equal(t, 2, activeSessionCount(sessions))
 }
+
+type isolatedRecorder struct{ directCreateRecorder }
+
+func (*isolatedRecorder) NativeIsolationEnabled() bool { return true }
+
+func TestNativeRunnerAdmission(t *testing.T) {
+	c := &nativeClaim{LeaseID: "lease"}
+	a := &c.Allocation
+	a.Generation = 1
+	a.RunnerID = "runner"
+	a.ManagerID = "manager"
+	a.AllocationID = "allocation"
+	trusted := NewRunnerWorker(&directCreateRecorder{}, "", "manager", "")
+	isolated := NewRunnerWorker(&isolatedRecorder{}, "", "manager", "")
+	require.True(t, trusted.admitNativeClaim(c, "runner"))
+	for _, v := range []string{"", "unknown", "linux-v1"} {
+		a.Requirements = map[string]string{"native_isolation": v}
+		require.False(t, trusted.admitNativeClaim(c, "runner"))
+		require.Equal(t, v == "linux-v1", isolated.admitNativeClaim(c, "runner"))
+	}
+	require.False(t, isolated.admitNativeClaim(c, "other"))
+	a.ManagerID = "other"
+	require.False(t, isolated.admitNativeClaim(c, "runner"))
+	a.ManagerID = "manager"
+	a.Generation = 0
+	require.False(t, isolated.admitNativeClaim(c, "runner"))
+}

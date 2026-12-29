@@ -2769,3 +2769,37 @@ func TestManagerHeartbeatUnauthorizedCorrelation(t *testing.T) {
 		t.Fatalf("expected a correlated 401, got status %d", rec.Code)
 	}
 }
+
+func TestNativeIsolationRunnerSupply(t *testing.T) {
+	ctx := context.Background()
+	store := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
+	controller := NewSessionPoolController(store, nil)
+	labels := map[string]string{core.NativeIsolationLabel: "linux-v1"}
+	manager := &core.Manager{ID: "manager", Enabled: true, LastHeartbeatAt: time.Now()}
+	runner := &core.Runner{ManagerID: manager.ID, Pool: "linux", Capabilities: labels}
+	pool := &core.LogicalPool{Name: runner.Pool, Enabled: true, Labels: labels}
+	for _, err := range []error{store.CreateManager(ctx, manager), store.CreateLogicalPool(ctx, pool), store.CreatePoolSupplier(ctx, &core.PoolSupplier{ManagerID: manager.ID, Pool: pool.Name, Enabled: true})} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, poll := range []bool{false, true} {
+		if controller.runnerSupply(ctx, runner, "", poll) {
+			t.Fatal("runner capabilities bypassed manager policy")
+		}
+	}
+	pool.Labels = nil
+	if err := store.UpdateLogicalPool(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	if controller.runnerSupplyForAllocation(ctx, runner, "", true, labels) {
+		t.Fatal("pool edit discarded pinned isolation")
+	}
+	manager.Labels = labels
+	if err := store.UpdateManager(ctx, manager); err != nil {
+		t.Fatal(err)
+	}
+	if !controller.runnerSupplyForAllocation(ctx, runner, "", true, labels) {
+		t.Fatal("matching manager denied")
+	}
+}

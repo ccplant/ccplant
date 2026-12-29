@@ -39,6 +39,8 @@ func registerNativeManagementRoutes(e *echo.Echo, options struct {
 	listen, upstreamURL, connectionToken, upstreamAuthToken, stateDir, binaryPath, managerID, configPath string
 	filesystemSandbox                                                                                    bool
 	inheritRuntimeProfile                                                                                bool
+	isolationHelper                                                                                      string
+	isolationHosts                                                                                       []string
 }, manager *services.NativeSessionManager, secret []byte) {
 	group := e.Group("/internal/esm-management", nativeManagementAuth(secret))
 	group.GET("/status", func(c echo.Context) error {

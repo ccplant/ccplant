@@ -60,6 +60,7 @@ type StatusResponse struct {
 
 // Server is the agent-provisioner HTTP server.
 type Server struct {
+	nativeFence       *os.File
 	lifecycleMu       sync.Mutex
 	unpromptedSuspend *sessionsettings.SessionSettings // protected by lifecycleMu; never accepted from a request
 	processMu         sync.Mutex                       // Orders ready and exit notifications.

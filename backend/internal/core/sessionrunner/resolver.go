@@ -130,20 +130,14 @@ func (r *Resolver) WithLocalFallback(enabled bool) *Resolver {
 }
 
 func (r *Resolver) availablePools(ctx context.Context, subject Subject) ([]*ResolvedPool, error) {
-	pools, _, bindings, suppliers, healthyManagers, err := r.loadInventory(ctx)
+	pools, bindings, healthySuppliers, err := r.loadInventory(ctx)
 	if err != nil {
 		return nil, err
-	}
-	healthy := make(map[string]bool)
-	for _, supplier := range suppliers {
-		if supplier.Enabled && !supplier.Draining && healthyManagers[supplier.ManagerID] {
-			healthy[supplier.Pool] = true
-		}
 	}
 	result := make([]*ResolvedPool, 0, len(pools))
 	for _, pool := range pools {
 		binding := effectiveBinding(bindings, pool.Name, subject)
-		if binding == nil || !binding.GrantsUse() || !binding.Enabled || !pool.Enabled || !healthy[pool.Name] {
+		if binding == nil || !binding.GrantsUse() || !binding.Enabled || !pool.Enabled || healthySuppliers[pool.Name] == 0 {
 			continue
 		}
 		result = append(result, &ResolvedPool{Pool: pool, Binding: binding})
@@ -237,7 +231,7 @@ func (r *Resolver) ResolveRoute(ctx context.Context, subject Subject, request Ro
 			continue
 		}
 		supplier := allowed[manager.ID]
-		if supplier == nil || !managerSupportsDirectRuntime(manager) {
+		if supplier == nil || !NativeIsolationMatches(resolved.Pool.Labels, manager) || !managerSupportsDirectRuntime(manager) {
 			continue
 		}
 		available, err := r.managerAvailable(ctx, manager)
@@ -272,7 +266,7 @@ func (r *Resolver) ResolveRoute(ctx context.Context, subject Subject, request Ro
 	}
 	route.selected = selected.manager
 	route.tags = maps.Clone(request.Tags)
-	route.policy = routePolicy{subject: subject, managerID: selected.manager.ID, managerScope: selected.manager.Scope, managerOwner: selected.manager.OwnerID, managerCreated: selected.manager.CreatedAt, poolCreated: resolved.Pool.CreatedAt, poolUpdated: resolved.Pool.UpdatedAt, bindingCreated: resolved.Binding.CreatedAt, bindingUpdated: resolved.Binding.UpdatedAt, supplierCreated: selected.supplier.CreatedAt, supplierUpdated: selected.supplier.UpdatedAt}
+	route.policy = routePolicy{subject: subject, isolation: resolved.Pool.Labels[NativeIsolationLabel], managerID: selected.manager.ID, managerScope: selected.manager.Scope, managerOwner: selected.manager.OwnerID, managerCreated: selected.manager.CreatedAt, poolCreated: resolved.Pool.CreatedAt, poolUpdated: resolved.Pool.UpdatedAt, bindingCreated: resolved.Binding.CreatedAt, bindingUpdated: resolved.Binding.UpdatedAt, supplierCreated: selected.supplier.CreatedAt, supplierUpdated: selected.supplier.UpdatedAt}
 	return route, nil
 }
 
@@ -295,15 +289,9 @@ func managerSupportsDirectRuntime(manager *Manager) bool {
 // ResolveWithTrace applies the same scheduling algorithm as Resolve and also
 // returns stable reason codes suitable for dry-run assertions.
 func (r *Resolver) ResolveWithTrace(ctx context.Context, subject Subject, requestedPool string, tags map[string]string) (*ResolvedPool, *ResolutionTrace, error) {
-	pools, _, bindings, suppliers, healthyManagers, err := r.loadInventory(ctx)
+	pools, bindings, healthySuppliers, err := r.loadInventory(ctx)
 	if err != nil {
 		return nil, nil, err
-	}
-	healthySuppliers := make(map[string]int)
-	for _, supplier := range suppliers {
-		if supplier.Enabled && !supplier.Draining && healthyManagers[supplier.ManagerID] {
-			healthySuppliers[supplier.Pool]++
-		}
 	}
 	requested := strings.TrimSpace(requestedPool)
 	trace := &ResolutionTrace{RequestedPool: requested, Reason: "no_eligible_pool", Candidates: []PoolCandidateResolution{}}
@@ -356,7 +344,7 @@ func (r *Resolver) ResolveWithTrace(ctx context.Context, subject Subject, reques
 	return selected, trace, nil
 }
 
-func (r *Resolver) loadInventory(ctx context.Context) ([]*LogicalPool, []*Manager, []*Binding, []*PoolSupplier, map[string]bool, error) {
+func (r *Resolver) loadInventory(ctx context.Context) ([]*LogicalPool, []*Binding, map[string]int, error) {
 	var pools []*LogicalPool
 	var managers []*Manager
 	var bindings []*Binding
@@ -367,7 +355,7 @@ func (r *Resolver) loadInventory(ctx context.Context) ([]*LogicalPool, []*Manage
 	group.Go(func() (err error) { bindings, err = r.store.ListBindings(groupCtx, ""); return err })
 	group.Go(func() (err error) { suppliers, err = r.store.ListPoolSuppliers(groupCtx); return err })
 	if err := group.Wait(); err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	availability := make([]bool, len(managers))
@@ -382,13 +370,25 @@ func (r *Resolver) loadInventory(ctx context.Context) ([]*LogicalPool, []*Manage
 		})
 	}
 	if err := liveness.Wait(); err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, err
 	}
-	healthyManagers := make(map[string]bool, len(managers))
+	healthy := make(map[string]*Manager, len(managers))
 	for i, manager := range managers {
-		healthyManagers[manager.ID] = availability[i]
+		if availability[i] {
+			healthy[manager.ID] = manager
+		}
 	}
-	return pools, managers, bindings, suppliers, healthyManagers, nil
+	byName := make(map[string]*LogicalPool, len(pools))
+	for _, pool := range pools {
+		byName[pool.Name] = pool
+	}
+	counts := make(map[string]int)
+	for _, supplier := range suppliers {
+		if supplier != nil && supplier.Enabled && !supplier.Draining && byName[supplier.Pool] != nil && NativeIsolationMatches(byName[supplier.Pool].Labels, healthy[supplier.ManagerID]) {
+			counts[supplier.Pool]++
+		}
+	}
+	return pools, bindings, counts, nil
 }
 
 func allocatorLabels(tags map[string]string) map[string]string {
@@ -499,7 +499,7 @@ func poolMatchesTags(pool *LogicalPool, tags map[string]string) bool {
 			continue
 		}
 		label := strings.TrimPrefix(key, "allocator.")
-		if pool.Labels[label] != value {
+		if (label == NativeIsolationLabel && value != linuxIsolation) || pool.Labels[label] != value {
 			return false
 		}
 	}
@@ -509,6 +509,7 @@ func poolMatchesTags(pool *LogicalPool, tags map[string]string) bool {
 // routePolicy snapshots the selected binding, supplier, and manager identity.
 // Heartbeats update liveness independently of the configuration versions.
 type routePolicy struct {
+	isolation                                                                                  string
 	subject                                                                                    Subject
 	managerID                                                                                  string
 	managerScope                                                                               ManagerScope
@@ -531,4 +532,21 @@ func (r *Resolver) RevalidateRoute(ctx context.Context, subject Subject, route A
 		return ErrUnauthorized
 	}
 	return nil
+}
+
+const NativeIsolationLabel = "native_isolation"
+const linuxIsolation = "linux-v1"
+
+// NativeIsolationMatches uses the admin pool and manager records only.
+// A supplier label or a runner-provided capability cannot opt into isolation.
+func NativeIsolationMatches(labels map[string]string, manager *Manager) bool {
+	if manager == nil {
+		return false
+	}
+	required, requested := labels[NativeIsolationLabel]
+	advertised, present := manager.Labels[NativeIsolationLabel]
+	if present && advertised != linuxIsolation {
+		return false
+	}
+	return !requested || required == linuxIsolation && advertised == required
 }

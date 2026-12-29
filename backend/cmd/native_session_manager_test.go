@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -63,4 +64,19 @@ func nativeSessionControlToken(master, sessionID string) string {
 func TestNativeSessionManagerLocalURLRejectsInvalidListenAddress(t *testing.T) {
 	_, err := nativeSessionManagerLocalURL("8080")
 	require.Error(t, err)
+}
+
+func TestNativeIsolationRegistrationCannotDowngrade(t *testing.T) {
+	old := nativeSessionManagerOptions
+	defer func() { nativeSessionManagerOptions = old }()
+	file := filepath.Join(t.TempDir(), "native.json")
+	nativeSessionManagerOptions.configPath = file
+	nativeSessionManagerOptions.isolationHelper = ""
+	require.NoError(t, os.WriteFile(file, []byte(`{"labels":{"native_isolation":"linux-v1"}}`), 0600))
+	require.ErrorContains(t, runNativeSessionManager(NativeSessionManagerCmd, nil), "requires a Linux helper")
+	require.NoError(t, os.WriteFile(file, []byte(`{"isolation_helper":"/run/test/helper.sock","isolation_https_hosts":["git.example.com"]}`), 0600))
+	cfg, err := readNativeConfig(file)
+	require.NoError(t, err)
+	require.Equal(t, "/run/test/helper.sock", cfg.IsolationHelper)
+	require.Equal(t, []string{"git.example.com"}, cfg.IsolationHosts)
 }

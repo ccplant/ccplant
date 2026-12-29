@@ -20,6 +20,17 @@ The bounds assume a single daemon per state directory, a functioning local files
 
 The runner checks early publication, delayed create, missing agent start fence, volatile deletion, a separate agent process group, restoration of terminal state and an open terminating route. For an implementation mutation, temporarily allow `terminating` in the switch in `nativeexecution.Start`, or use a Go source overlay. `cd backend && mise x go@1.26.11 -- go test ./pkg/nativeexecution -run TestNativeStartRequiresOutstandingProvision -count=1` must fail the `terminating` subtest. Restore the guard and rerun the verifier.
 
+## Linux UID leases
+
+`NativeSlots.tla` checks safety separately from the process-group lifecycle. Two fixed UID slots and three single-use lease identities allow concurrent tenants, pool exhaustion and a replacement while another tenant remains active. The root-owned helper selects a free slot by exclusive cgroup v2 directory creation. No free slot means no reservation. The manager commits a prepared lease over its private channel. Disconnect before or after commit starts draining.
+
+- `Exclusive` rejects sharing a UID even during preparation or teardown (`share-uid`).
+- `ReservedUntilClean` requires the directory to survive disconnect and ambiguous cleanup (`early-release`, `forget-failure`). Successful drain combines killing descendants, confirming populated=0 and removing the directory. Failed drain quarantines the slot until a successful retry.
+- `RestartFenced` rejects restoring live leases (`restore-live`). Restart combines manager channel loss and helper startup reconciliation. Admission resumes only after all residual directories drain. A failed recovery may block indefinitely.
+- `CurrentLeaseOnly` checks stop requests against lease identity. The `uid-only` counterexample requires successful cleanup, reuse and a delayed request from the previous lease.
+
+The model assumes a trusted manager, one authenticated helper with fixed policy, distinct lease channels, cgroup confinement from birth and fresh namespaces whose private writable state disappears with the last descendant. It abstracts commit as launch and restart as a global fence. It does not verify kernel isolation, channel authentication, in-flight protocol timing, persistent storage cleanup, macOS or eventual recovery. Check these assumptions against the implementation and host tests.
+
 ## Synchronization
 
 Last synchronized against implementation commit `3f727965df1eaad595ede5a494dcbb608006a345`. Compare the transitions with the implementation and rerun the verifier before advancing the synchronization commit.

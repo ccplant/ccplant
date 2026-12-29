@@ -47,10 +47,12 @@ type runnerPool struct {
 }
 type nativeClaim struct {
 	Allocation struct {
-		AllocationID string `json:"allocation_id"`
-		SessionID    string `json:"session_id"`
-		ManagerID    string `json:"manager_id"`
-		Generation   int64  `json:"generation"`
+		AllocationID string            `json:"allocation_id"`
+		RunnerID     string            `json:"runner_id"`
+		Requirements map[string]string `json:"requirements"`
+		SessionID    string            `json:"session_id"`
+		ManagerID    string            `json:"manager_id"`
+		Generation   int64             `json:"generation"`
 	} `json:"allocation"`
 	LeaseID      string                           `json:"lease_id"`
 	RuntimeToken string                           `json:"runtime_token"`
@@ -194,6 +196,10 @@ func (w *RunnerWorker) runSlotOnce(ctx context.Context, pool string) {
 			_ = w.complete(ctx, runnerID, runnerToken, claim.Allocation.SessionID, claim.LeaseID, claim.Allocation.AllocationID, claim.Allocation.Generation, "fail")
 			continue
 		}
+		if !w.admitNativeClaim(claim, runnerID) {
+			_ = w.complete(ctx, runnerID, runnerToken, claim.Allocation.SessionID, claim.LeaseID, claim.Allocation.AllocationID, claim.Allocation.Generation, "fail")
+			return
+		}
 		claim.Settings.ParentRuntime = &sessionsettings.ParentRuntimeConfig{Enabled: true, Endpoint: w.upstream, SessionID: claim.Allocation.SessionID, ManagerID: claim.Allocation.ManagerID, Token: claim.RuntimeToken, Generation: claim.Allocation.Generation}
 		req := runRequestFromSettings(claim.Settings)
 		creator, ok := w.manager.(directSessionManager)
@@ -290,4 +296,20 @@ func sleepOrDone(ctx context.Context, duration time.Duration) {
 	case <-ctx.Done():
 	case <-timer.C:
 	}
+}
+
+// Recheck the parent-pinned requirement locally. A stale or manually edited
+// registration label must never cause a trusted-only daemon to execute it.
+func (w *RunnerWorker) admitNativeClaim(c *nativeClaim, runner string) bool {
+	policy, required := c.Allocation.Requirements["native_isolation"]
+	capable, ok := w.manager.(interface{ NativeIsolationEnabled() bool })
+	isolated := ok && capable.NativeIsolationEnabled()
+	if required && (policy != "linux-v1" || !isolated) {
+		return false
+	}
+	if !isolated {
+		return true
+	}
+	a := c.Allocation
+	return runner != "" && a.RunnerID == runner && a.ManagerID != "" && a.ManagerID == w.managerID && a.Generation > 0 && a.AllocationID != "" && c.LeaseID != ""
 }

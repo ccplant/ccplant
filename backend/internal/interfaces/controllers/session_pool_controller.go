@@ -2374,7 +2374,7 @@ func (c *SessionPoolController) deliverRunnerSettings(ctx echo.Context, grant ru
 	copy.RuntimeToken, copy.RuntimeTokenHash, copy.ProvisionSettings = "", "", nil
 	copy.SettingsID, copy.RunnerRegistration = "", ""
 	runner, err := c.store.GetRunner(ctx.Request().Context(), grant.runner)
-	if err != nil || runner == nil || runner.Status != core.RunnerClaiming || !c.runnerSupply(ctx.Request().Context(), runner, grant.managerCredential, true) || core.RegistrationDigest(runner) != allocation.RunnerRegistration || runner.ID != grant.runner || runner.ManagerID != grant.manager || runner.Pool != grant.pool || !verifySessionRunnerToken(runner.TokenHash, bearerToken(ctx.Request())) {
+	if err != nil || runner == nil || runner.Status != core.RunnerClaiming || !c.runnerSupplyForAllocation(ctx.Request().Context(), runner, grant.managerCredential, true, allocation.Requirements) || core.RegistrationDigest(runner) != allocation.RunnerRegistration || runner.ID != grant.runner || runner.ManagerID != grant.manager || runner.Pool != grant.pool || !verifySessionRunnerToken(runner.TokenHash, bearerToken(ctx.Request())) {
 		return echo.ErrForbidden
 	}
 	latest, err := c.store.GetAllocation(ctx.Request().Context(), grant.session)

@@ -1,6 +1,6 @@
 # Native External Session Manager
 
-`agentapi-proxy native-session-manager` runs sessions as native process groups on a Linux or macOS host. It does not provide a sandbox; dedicate the host to one user or a mutually trusted team.
+The default direct-process mode requires a dedicated Linux or macOS host for one user or a mutually trusted team. For Linux shared execution, see [opt-in native isolation](isolation.md) before installation. The macOS filesystem profile is a trusted-host safeguard only.
 
 ## One-command installation
 

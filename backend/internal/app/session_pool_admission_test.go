@@ -100,3 +100,26 @@ func TestPoolAdmissionSerializesQuota(t *testing.T) {
 	var exceeded *core.QuotaExceededError
 	require.ErrorAs(t, second, &exceeded)
 }
+
+func TestPoolAdmissionPinsNativeIsolation(t *testing.T) {
+	s := &Server{}
+	ctx, _ := poolFixture(t, s, "owner")
+	store := s.sessionRunnerStore
+	pool, err := store.GetLogicalPool(ctx, "pool")
+	require.NoError(t, err)
+	manager, err := store.GetManager(ctx, "test-manager")
+	require.NoError(t, err)
+	pool.Labels = map[string]string{core.NativeIsolationLabel: "linux-v1"}
+	manager.Labels = pool.Labels
+	require.NoError(t, store.UpdateLogicalPool(ctx, pool))
+	require.NoError(t, store.UpdateManager(ctx, manager))
+	ctx, route := poolFixture(t, s, "owner")
+	subject := core.Subject{Type: core.SubjectUser, ID: "owner"}
+	grant, ok := auth.AuthorizeSessionPoolUse(ctx, subject)
+	require.True(t, ok)
+	a := &core.Allocation{SessionID: "isolated", Pool: pool.Name, BindingID: route.BindingID(), AuthorizedManagerIDs: []string{manager.ID}, Requirements: map[string]string{"dind": "false"}}
+	require.NoError(t, s.enqueuePoolAllocation(ctx, grant, subject, route, a))
+	saved, err := store.GetAllocation(ctx, a.SessionID)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"dind": "false", core.NativeIsolationLabel: "linux-v1"}, saved.Requirements)
+}
