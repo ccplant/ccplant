@@ -22,6 +22,11 @@ The important property is that a delayed recovery captured for generation N
 cannot requeue generation N+1, even if the new allocation has the same runner
 ID. The generation argument on `RequeueUnstarted` is the implementation fence.
 
+Replaying a lost response for the same runner registration before expiry
+leaves the modeled state unchanged. After expiry, the same runner can use
+`ReclaimExpired`, which advances the generation just as a different runner
+would. The Go tests check registration identity and the unchanged deadline.
+
 This is a bounded safety check. It does not prove liveness under permanent
 storage failures, Kubernetes scheduling, notification delivery, cryptographic
 token strength, or behavior for an unbounded number of allocations.

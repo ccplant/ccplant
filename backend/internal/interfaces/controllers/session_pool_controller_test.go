@@ -1768,14 +1768,27 @@ func TestSessionPoolRunnerClaimLifecycle(t *testing.T) {
 	if claimResult.Code != http.StatusOK {
 		t.Fatalf("claim status=%d body=%s", claimResult.Code, claimResult.Body.String())
 	}
-	var claim struct {
+	type claimResponse struct {
 		Allocation   core.Allocation `json:"allocation"`
 		LeaseID      string          `json:"lease_id"`
 		RuntimeToken string          `json:"runtime_token"`
 	}
+	var claim claimResponse
 	decodeRecorder(t, claimResult, &claim)
 	if claim.LeaseID == "" || claim.RuntimeToken != "runtime-secret" {
 		t.Fatalf("invalid claim response: %+v", claim)
+	}
+
+	// Simulate losing the successful response before acknowledging the lease.
+	retry := callSessionPoolHandler(t, controller.ClaimRunnerAllocation, http.MethodGet, "/internal/session-runners/allocations/next?wait=0s",
+		nil, nil, map[string]string{"Authorization": "Bearer " + registered.RunnerToken, "X-Session-Runner-ID": "runner-a"})
+	if retry.Code != http.StatusOK {
+		t.Fatalf("retry claim status=%d", retry.Code)
+	}
+	var replay claimResponse
+	decodeRecorder(t, retry, &replay)
+	if replay.LeaseID != claim.LeaseID || replay.RuntimeToken != claim.RuntimeToken || replay.Allocation.Generation != claim.Allocation.Generation || replay.Allocation.SessionID != claim.Allocation.SessionID {
+		t.Fatal("retry did not return the original allocation")
 	}
 
 	ackResult := callSessionPoolHandler(t, controller.AckRunnerAllocation, http.MethodPost, "/internal/session-runners/allocations/session-a/ack",
