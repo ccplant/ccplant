@@ -2,11 +2,13 @@ package controllers
 
 import (
 	"context"
+	"net/http"
+	"time"
+
 	"github.com/labstack/echo/v4"
 	core "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
-	"net/http"
-	"time"
+	"golang.org/x/sync/errgroup"
 )
 
 type runtimeOperationKind uint8
@@ -50,19 +52,22 @@ func currentRuntimeAssignment(ctx context.Context, store core.Store, r *reposito
 	if r.Pool == "" {
 		return "", r.AllocationID == ""
 	}
-	if store == nil {
+	if store == nil || r.ManagerID == "" || r.RemoteSessionID == "" {
 		return "", false
 	}
-	a, err := store.GetAllocation(ctx, r.SessionID)
-	if err != nil || !runtimeAllocationMatches(a, r, now) {
+	// The route already identifies all three records. Read them concurrently
+	// on each check and verify their association before issuing a grant.
+	var a *core.Allocation
+	var m *core.Manager
+	var runner *core.Runner
+	group, readCtx := errgroup.WithContext(ctx)
+	group.Go(func() (err error) { a, err = store.GetAllocation(readCtx, r.SessionID); return err })
+	group.Go(func() (err error) { m, err = store.GetManager(readCtx, r.ManagerID); return err })
+	group.Go(func() (err error) { runner, err = store.GetRunner(readCtx, r.RemoteSessionID); return err })
+	if group.Wait() != nil || ctx.Err() != nil || !runtimeAllocationMatches(a, r, now) {
 		return "", false
 	}
-	m, err := store.GetManager(ctx, a.ManagerID)
-	if err != nil || m == nil || !m.Enabled || m.ID != a.ManagerID {
-		return "", false
-	}
-	runner, err := store.GetRunner(ctx, a.RunnerID)
-	if err != nil || !runtimeRegistrationMatches(a, runner) {
+	if m == nil || !m.Enabled || m.ID != a.ManagerID || !runtimeRegistrationMatches(a, runner) {
 		return "", false
 	}
 	return a.AllocationID, true
