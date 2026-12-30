@@ -102,7 +102,7 @@ func (w *RunnerWorker) reconcileOnce(ctx context.Context) {
 	sessions := w.manager.ListSessions(entities.SessionFilter{})
 	statuses := make(map[string]string, len(sessions))
 	for _, session := range sessions {
-		statuses[session.ID()] = session.Status()
+		statuses[session.ID()] = entities.ManagerHeartbeatStatus(session.Status())
 	}
 	body, _ := json.Marshal(map[string]any{"session_statuses": statuses})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.upstream+"/internal/session-managers/"+url.PathEscape(w.managerID)+"/heartbeat", bytes.NewReader(body))

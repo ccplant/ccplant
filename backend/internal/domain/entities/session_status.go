@@ -45,3 +45,19 @@ func NormalizeSessionStatus(status string) (string, bool) {
 		return "", false
 	}
 }
+
+// ManagerHeartbeatStatus reports workload lifecycle and health only.
+// Keep the session ID in session_statuses even for an empty result: the
+// parent uses the keys for orphan detection and skips empty status updates.
+// Only the runtime knows whether the agent is idle or processing a turn.
+func ManagerHeartbeatStatus(status string) string {
+	switch status {
+	case SessionStatusCreating, SessionStatusStarting,
+		SessionStatusSuspending, SessionStatusSuspended, SessionStatusResuming,
+		SessionStatusTerminating, SessionStatusTerminated, SessionStatusStopped,
+		SessionStatusUnhealthy, SessionStatusError, SessionStatusTimeout:
+		return status
+	default:
+		return ""
+	}
+}

@@ -184,3 +184,35 @@ func TestRunnerWorkerReplacesRevokedRegistration(t *testing.T) {
 	require.NotEqual(t, ids[0], ids[1])
 	require.Equal(t, []string{ids[0], ids[0], ids[1]}, polls)
 }
+
+type heartbeatManager struct{ directCreateRecorder }
+
+func (*heartbeatManager) ListSessions(entities.SessionFilter) []entities.Session {
+	return []entities.Session{
+		runnerWorkerSession{id: "busy", status: "running"},
+		runnerWorkerSession{id: "idle", status: "active"},
+		runnerWorkerSession{id: "failed", status: "error"},
+	}
+}
+
+func TestRunnerWorkerHeartbeatReportsInventoryWithoutTurnState(t *testing.T) {
+	received := make(chan map[string]string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var body struct {
+			Statuses map[string]string `json:"session_statuses"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		received <- body.Statuses
+		_ = json.NewEncoder(w).Encode(struct{}{})
+	}))
+	defer server.Close()
+	NewRunnerWorker(&heartbeatManager{}, server.URL, "manager", "token").reconcile(context.Background())
+	select {
+	case statuses := <-received:
+		require.Equal(t, map[string]string{"busy": "", "idle": "", "failed": "error"}, statuses)
+	default:
+		t.Fatal("missing manager heartbeat")
+	}
+}
