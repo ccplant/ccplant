@@ -106,6 +106,11 @@ type webhookDeliveryResponse struct {
 
 func postGitHubDelivery(t *testing.T, target, secret, deliveryID string, body []byte) webhookDeliveryResponse {
 	t.Helper()
+	return postGitHubEvent(t, target, secret, deliveryID, "push", body)
+}
+
+func postGitHubEvent(t *testing.T, target, secret, deliveryID, event string, body []byte) webhookDeliveryResponse {
+	t.Helper()
 	h := hmac.New(sha256.New, []byte(secret))
 	_, _ = h.Write(body)
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -115,7 +120,7 @@ func postGitHubDelivery(t *testing.T, target, secret, deliveryID string, body []
 		t.Fatal("create delivery request")
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-GitHub-Event", "push")
+	req.Header.Set("X-GitHub-Event", event)
 	req.Header.Set("X-GitHub-Delivery", deliveryID)
 	req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(h.Sum(nil)))
 	res, err := http.DefaultClient.Do(req)

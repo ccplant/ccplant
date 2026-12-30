@@ -259,12 +259,32 @@ func (c *RoleCatalog) SessionPermissions(ctx context.Context, roles []string) ([
 	if !ok {
 		return nil, auth.ErrAPITokenDenied
 	}
+	return c.sessionGrants(ctx, roles, actor.CanDelegateTokenPermission)
+}
+
+// WebhookSessionPermissions resolves roles already validated at profile save
+// and pinned by webhook admission. Limit re-expansion (including changes to
+// custom roles) to ordinary non-admin permissions, even for an admin owner.
+func (c *RoleCatalog) WebhookSessionPermissions(ctx context.Context, roles []string) ([]entities.Permission, error) {
+	actor, ok := auth.AuthenticatedPrincipalFromContext(ctx)
+	if !ok || actor.StorageIdentity().UserID == "" || len(roles) == 0 || len(roles) > 128 {
+		return nil, auth.ErrAPITokenDenied
+	}
+	id := actor.StorageIdentity().UserID
+	baseline := entities.NewUser(entities.UserID(id), entities.UserTypeRegular, id)
+	// Match the session CRUD defaults of personal and team broker keys.
+	baseline.AddPermission(entities.PermissionSessionUpdate)
+	baseline.AddPermission(entities.PermissionSessionDelete)
+	return c.sessionGrants(ctx, roles, baseline.TokenDelegationCheck())
+}
+
+func (c *RoleCatalog) sessionGrants(ctx context.Context, roles []string, allowed func(entities.Permission) bool) ([]entities.Permission, error) {
 	permissions, err := c.expand(ctx, roles)
 	if err != nil {
 		return nil, err
 	}
 	for _, permission := range permissions {
-		if permission == entities.PermissionAdmin || !actor.CanDelegateTokenPermission(permission) {
+		if permission == entities.PermissionAdmin || !allowed(permission) {
 			return nil, auth.ErrAPITokenDenied
 		}
 	}

@@ -799,6 +799,12 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 			return echo.NewHTTPError(http.StatusForbidden, "session profile authorizes a team the current user cannot read")
 		}
 	}
+	if triggered && claims.WebhookID != "" && (claims.WebhookProfileRolesHash != "" || len(startReq.ProfileAPITokenRoles) > 0) {
+		if claims.WebhookProfileRolesHash == "" || claims.WebhookProfileRolesHash != executiontoken.WebhookProfileRolesDigest(startReq.ResolvedSessionProfileID, startReq.ProfileAPITokenRoles, startReq.ProfileAuthorizedTeamIDs) {
+			return echo.NewHTTPError(http.StatusForbidden, "webhook profile roles changed or unavailable")
+		}
+		ctx.SetRequest(ctx.Request().WithContext(context.WithValue(ctx.Request().Context(), webhookRolesKey{}, claims)))
+	}
 	if startReq.Params != nil && len(startReq.Params.Storages) > 0 {
 		actor, ok := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context())
 		if !ok || !actor.HasPermission(entities.PermissionStorageAttach) {

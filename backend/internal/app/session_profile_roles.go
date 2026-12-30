@@ -8,6 +8,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/interfaces/controllers"
 	apitoken "github.com/takutakahashi/agentapi-proxy/internal/usecases/api_token"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
@@ -24,7 +25,11 @@ func (s *Server) prepareProfileAPIRoles(ctx context.Context, id, userID string, 
 		}
 		return nil
 	}
-	permissions, err := s.apiTokenRoleCatalog.SessionPermissions(ctx, req.ProfileAPITokenRoles)
+	resolve := s.apiTokenRoleCatalog.SessionPermissions
+	if controllers.WebhookProfileRolesAuthorized(ctx, id, userID, req) {
+		resolve = s.apiTokenRoleCatalog.WebhookSessionPermissions
+	}
+	permissions, err := resolve(ctx, req.ProfileAPITokenRoles)
 	switch {
 	case errors.Is(err, auth.ErrAPITokenDenied):
 		return echo.NewHTTPError(http.StatusForbidden, "session API role delegation denied")
