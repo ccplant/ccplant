@@ -1423,7 +1423,7 @@ func TestSessionManagerHeartbeatReturnsOnlySessionsAbsentFromParentRoutes(t *tes
 	result := callSessionPoolHandler(t, NewSessionPoolController(store, routes).HeartbeatManager,
 		http.MethodPost, "/internal/session-managers/manager-a/heartbeat",
 		map[string]any{"session_statuses": map[string]string{
-			"public-a": "running", "remote-a": "running", "other": "running", "orphan-b": "running", "orphan-a": "error",
+			"public-a": "", "remote-a": "", "other": "", "orphan-b": "", "orphan-a": "error",
 		}}, map[string]string{"id": manager.ID}, map[string]string{"Authorization": "Bearer " + token})
 	if result.Code != http.StatusOK {
 		t.Fatalf("heartbeat status=%d body=%s", result.Code, result.Body.String())
@@ -2414,9 +2414,9 @@ func TestManagerHeartbeatWaitsForDirectRuntimeReadiness(t *testing.T) {
 	}
 }
 
-func TestManagerHeartbeatDoesNotRegressLiveDirectRuntimeToStartup(t *testing.T) {
+func TestManagerHeartbeatPreservesLiveDirectRuntimeStatus(t *testing.T) {
 	for _, current := range []string{"active", "running"} {
-		for _, reported := range []string{"starting", "creating"} {
+		for _, reported := range []string{"starting", "creating", "running", "active", "stable", ""} {
 			t.Run(current+"/"+reported, func(t *testing.T) {
 				ctx := context.Background()
 				routes := repositories.NewKubernetesSessionRouteRepository(fake.NewSimpleClientset(), "test")

@@ -635,7 +635,7 @@ func managerHeartbeatAttempt(upstream, managerID, token string, cfg *config.Conf
 					log.Printf("[SESSION_MANAGER] Refresh runner %s status: %v", runnerID, err)
 				}
 				if session := manager.GetSessionWithContext(ctx, runnerID); session != nil {
-					sessionStatuses[session.ID()] = session.Status()
+					sessionStatuses[session.ID()] = entities.ManagerHeartbeatStatus(session.Status())
 				}
 			}
 			payload, marshalErr := json.Marshal(map[string]any{

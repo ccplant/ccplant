@@ -1977,8 +1977,10 @@ func (c *SessionPoolController) reconcileManagerSessionStatusesWithRoutes(ctx co
 		// Manager inventory observes the workload, which can be active before
 		// the agent socket is ready or while the agent is processing a turn.
 		// Require a runtime observation to finish startup or preserve the TTL clock.
+		// Once live, only the runtime can distinguish idle from processing.
 		if direct && (status == "active" || status == "running") &&
-			(ttlManaged || route.Status == "creating" || route.Status == "starting" || route.Status == "resuming") {
+			(ttlManaged || route.Status == "creating" || route.Status == "starting" || route.Status == "resuming" ||
+				route.Status == "active" || route.Status == "running") {
 			continue
 		}
 		// Lagging startup snapshots must preserve runtime readiness and the

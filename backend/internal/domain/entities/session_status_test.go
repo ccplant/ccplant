@@ -24,3 +24,16 @@ func TestNormalizeSessionStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestManagerHeartbeatStatus(t *testing.T) {
+	for _, status := range []string{"active", "stable", "running", "unknown", "", "unexpected"} {
+		if got := ManagerHeartbeatStatus(status); got != "" {
+			t.Errorf("manager reported %q for %q, want inventory only", got, status)
+		}
+	}
+	for _, status := range []string{"creating", "starting", "suspending", "suspended", "resuming", "terminating", "terminated", "stopped", "unhealthy", "error", "timeout"} {
+		if got := ManagerHeartbeatStatus(status); got != status {
+			t.Errorf("manager reported %q, want %q", got, status)
+		}
+	}
+}
