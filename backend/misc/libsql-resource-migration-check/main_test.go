@@ -18,8 +18,11 @@ func TestResourceDefinitionsAreUniqueAndSafe(t *testing.T) {
 		tables[resource.table] = true
 		keys[resource.key] = true
 	}
-	if len(resources) != 19 {
-		t.Fatalf("resource count = %d, want 19", len(resources))
+	if tables["agentapi_personal_api_keys"] || !tables["agentapi_api_tokens"] {
+		t.Fatal("only the unified token table should be included in migration checks")
+	}
+	if len(resources) != 18 {
+		t.Fatalf("resource count = %d, want 18", len(resources))
 	}
 }
 
