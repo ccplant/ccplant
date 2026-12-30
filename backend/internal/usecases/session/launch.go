@@ -200,7 +200,7 @@ func (uc *LaunchUseCase) Launch(ctx context.Context, sessionID string, req Launc
 
 func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req LaunchRequest) (LaunchResult, error) {
 	var inheritsWorkloadIdentity bool
-	var webhookRolesHash string
+	var webhookRolesHash, webhookSecretRefsHash string
 	// 0. Resolve session profile: merge profile config as base; explicit request fields override.
 	// When SessionProfileID is empty, fall back to the default profile for the user/team.
 	if uc.sessionProfileRepo != nil {
@@ -214,6 +214,9 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 			)
 			if err != nil {
 				return LaunchResult{}, err
+			}
+			if req.VerifiedWebhook && req.VerifiedGitHubRepository != "" && req.SessionProfileID == profile.ID() {
+				webhookSecretRefsHash = auth.WebhookSecretRefsDigest(profile, cfg)
 			}
 			_, explicitWIF := req.Tags[sessionrunner.WorkloadIdentityTag]
 			_, profileWIF := cfg.Tags()[sessionrunner.WorkloadIdentityTag]
@@ -353,6 +356,7 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 		ProfileAPIRoleCapability: req.ProfileAPIRoleCapability,
 		VerifiedGitHubRepository: req.VerifiedGitHubRepository,
 		WebhookProfileRolesHash:  webhookRolesHash,
+		WebhookSecretRefsHash:    webhookSecretRefsHash,
 		ResolvedSessionProfileID: resolvedSessionProfileID,
 		Storages:                 append([]entities.ResolvedStorageAttachment(nil), req.Storages...),
 	}

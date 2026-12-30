@@ -1984,9 +1984,16 @@ scenarios:
     package: ./scenarios/api
     test: TestWebhookLifecycle
     timeout: 3m
+  - id: api.integration.webhook-team-profile-secrets
+    category: integration
+    description: チームの署名付きPR配信で同一チームのプロファイルにマウントされたシークレットを使ってセッションを割り当てる
+    kind: go-test
+    package: ./scenarios/api
+    test: TestWebhookTeamProfileSecrets
+    timeout: 2m
   - id: api.integration.webhook-github-broker-selector
     category: integration
-    description: 署名付きPR配信のリポジトリがプロファイルに一致するとGitHub broker leaseとセッション割り当てが作成される
+    description: 署名付きPR配信がシークレットを継承したプロファイルに一致するとGitHub broker leaseとセッション割り当てが作成される
     kind: go-test
     package: ./scenarios/api
     test: TestWebhookGitHubBrokerSelector

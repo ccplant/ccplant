@@ -125,6 +125,7 @@ func (m *SessionManager) triggerStartRequest(id string, req *entities.RunServerR
 	if claims.WebhookID != "" {
 		claims.VerifiedGitHubRepository = req.VerifiedGitHubRepository
 		claims.WebhookProfileRolesHash = req.WebhookProfileRolesHash
+		claims.WebhookSecretRefsHash = req.WebhookSecretRefsHash
 		claims.WebhookRevision = req.Tags["webhook_revision"]
 		claims.WebhookRequestHash = executiontoken.WebhookRequestDigest(start)
 	}

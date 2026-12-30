@@ -23,6 +23,12 @@ func (c *SessionController) admitWebhook(ctx context.Context, x executiontoken.E
 		}
 		for _, t := range w.Triggers() {
 			if t.ID() == x.WebhookTriggerID {
+				if x.WebhookSecretRefsHash != "" {
+					cfg := configrender.MergeSessionConfigs(w.SessionConfig(), t.SessionConfig())
+					if w.WebhookType() != entities.WebhookTypeGitHub || cfg == nil || cfg.SessionProfileID() == "" || cfg.SessionProfileID() != r.SessionProfileID {
+						return false
+					}
+				}
 				if x.WebhookProfileRolesHash != "" {
 					cfg := configrender.MergeSessionConfigs(w.SessionConfig(), t.SessionConfig())
 					if cfg != nil && cfg.SessionProfileID() != "" && cfg.SessionProfileID() != r.SessionProfileID {

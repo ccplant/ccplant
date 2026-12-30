@@ -37,6 +37,7 @@ type ExecutionClaims struct {
 
 	// Set only for signature-verified GitHub webhook deliveries.
 	VerifiedGitHubRepository string `json:"verified_github_repository,omitempty"`
+	WebhookSecretRefsHash    string `json:"webhook_secret_refs_hash,omitempty"`
 }
 
 func SignExecutionToken(secret []byte, claims ExecutionClaims) (string, error) {

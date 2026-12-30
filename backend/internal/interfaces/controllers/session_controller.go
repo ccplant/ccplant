@@ -778,7 +778,8 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		if err != nil {
 			return sessionProfileResolutionHTTPError(err)
 		}
-		if profile != nil && !auth.AuthorizeProfileSettingsSecrets(ctx.Request().Context(), profile, profileCfg) {
+		if profile != nil && !auth.AuthorizeProfileSettingsSecrets(ctx.Request().Context(), profile, profileCfg) &&
+			(!triggered || !auth.AuthorizeWebhookProfileSecrets(ctx.Request().Context(), claims, startReq, profile, profileCfg)) {
 			return echo.NewHTTPError(http.StatusForbidden, "settings secret use denied")
 		}
 		applySessionProfile(&startReq, profile, profileCfg, explicitSandbox, explicitDocker)
