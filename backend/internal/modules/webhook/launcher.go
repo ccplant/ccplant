@@ -216,6 +216,10 @@ func (s *WebhookSessionService) CreateSessionFromWebhook(ctx context.Context, pa
 	if sessionConfig != nil {
 		sessionProfileID = sessionConfig.SessionProfileID()
 	}
+	var verifiedRepository string
+	if verified(ctx, current) && current.WebhookType() == entities.WebhookTypeGitHub {
+		verifiedRepository = params.Tags["repository"]
+	}
 	result, err := s.launcher.Launch(ctx, sessionID, sessionuc.LaunchRequest{
 		AutonomousLaunch:         true,
 		VerifiedWebhook:          verified(ctx, current),
@@ -239,6 +243,7 @@ func (s *WebhookSessionService) CreateSessionFromWebhook(ctx context.Context, pa
 		SessionTTL:               sessionTTL,
 		CredentialSource:         credentialSource,
 		RepoInfo:                 repoInfo,
+		VerifiedGitHubRepository: verifiedRepository,
 		WebhookPayload:           webhookPayload,
 		SessionProfileID:         sessionProfileID,
 		ReuseSession:             sessionConfig != nil && sessionConfig.ReuseSession(),

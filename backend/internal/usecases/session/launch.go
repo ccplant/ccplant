@@ -86,6 +86,8 @@ type LaunchRequest struct {
 	ResolvedSessionProfileID  string
 	Storages                  []entities.ResolvedStorageAttachment
 
+	VerifiedGitHubRepository string
+
 	// Webhook payload to mount in the session filesystem (optional)
 	WebhookPayload []byte
 
@@ -349,6 +351,7 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 		AutonomousLaunch:         req.AutonomousLaunch,
 		ProfileAuthorizedTeamIDs: append([]string(nil), req.ProfileAuthorizedTeamIDs...),
 		ProfileAPIRoleCapability: req.ProfileAPIRoleCapability,
+		VerifiedGitHubRepository: req.VerifiedGitHubRepository,
 		WebhookProfileRolesHash:  webhookRolesHash,
 		ResolvedSessionProfileID: resolvedSessionProfileID,
 		Storages:                 append([]entities.ResolvedStorageAttachment(nil), req.Storages...),

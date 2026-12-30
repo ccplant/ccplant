@@ -15,6 +15,15 @@ import (
 )
 
 func TestWebhookProfileRoles(t *testing.T) {
+	runWebhookProfile(t, false)
+}
+
+func TestWebhookGitHubBrokerSelector(t *testing.T) {
+	runWebhookProfile(t, true)
+}
+
+func runWebhookProfile(t *testing.T, broker bool) {
+	t.Helper()
 	api, path := githubFixtureServer(t)
 	c := api.WithBearer("gho_fixture_admin")
 	const pool = "webhook-qa"
@@ -39,9 +48,16 @@ func TestWebhookProfileRoles(t *testing.T) {
 		ID     string `json:"id"`
 		UserID string `json:"user_id"`
 	}
-	request(t, c, http.MethodPost, "/session-profiles", map[string]any{
-		"name": "webhook-qa", "scope": "user", "config": map[string]any{"api_token_roles": []string{"session-viewer"}},
-	}, &profile, http.StatusCreated)
+	profileConfig := map[string]any{"api_token_roles": []string{"session-viewer"}}
+	profileRequest := map[string]any{
+		"name": "webhook-qa", "scope": "user", "config": profileConfig,
+	}
+	if broker {
+		profileRequest["selector_repositories"] = []string{"example/repo"}
+		profileConfig["github_repositories"] = []string{"^example/deploy$", "^example/addons$"}
+		request(t, c, http.MethodPost, "/admin/github-connections", map[string]any{"name": "example", "auth_type": "github_app_user", "base_url": "https://github.com", "api_url": "https://api.github.com", "test_mode": true, "organizations": []string{"example"}}, nil, http.StatusCreated)
+	}
+	request(t, c, http.MethodPost, "/session-profiles", profileRequest, &profile, http.StatusCreated)
 	if profile.ID == "" || profile.UserID == "" {
 		t.Fatal("missing profile")
 	}
@@ -68,6 +84,11 @@ func TestWebhookProfileRoles(t *testing.T) {
 	defer db.Close()
 	var raw []byte
 	var count int
+	if broker {
+		if err = db.QueryRow("SELECT count(*) FROM agentapi_github_broker_leases").Scan(&count); err != nil || count != 1 {
+			t.Fatalf("expected one broker lease, got %d: %v", count, err)
+		}
+	}
 	if err = db.QueryRow("SELECT count(*), value FROM agentapi_session_allocation_settings").Scan(&count, &raw); err != nil || count != 1 {
 		t.Fatalf("expected one allocation, got %d: %v", count, err)
 	}
