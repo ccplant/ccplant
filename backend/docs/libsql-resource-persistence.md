@@ -21,7 +21,7 @@ The resource tables are:
 - `agentapi_system_settings`
 - GitHub connection, identity, principal, OAuth state, and broker lease tables
 - Google connection, identity, and OAuth state tables
-- One-time Secrets, tasks, memories, Antigravity auth attempts, Slack
+- One-time Secrets, tasks, Antigravity auth attempts, Slack
   identities and channel caches, managed Slack workspaces, worker settings,
   system add-ons, profile graph revisions, and notification subscriptions
 

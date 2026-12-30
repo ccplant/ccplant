@@ -79,7 +79,7 @@ func TestIsolatedACPInstructions(t *testing.T) {
 	}
 }
 
-func TestDarwinCycleEnvironment(t *testing.T) {
+func TestDarwinIsolatedEnvironment(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("Darwin sandbox")
 	}
@@ -87,13 +87,9 @@ func TestDarwinCycleEnvironment(t *testing.T) {
 	t.Setenv("AGENTAPI_NATIVE_SESSION_ROOT", root)
 	t.Setenv("CCPLANT_ISOLATED", "1")
 	settings := &sessionsettings.SessionSettings{
-		Env:   map[string]string{"AGENTAPI_NATIVE_SESSION_ROOT": "/wrong", "CCPLANT_ISOLATED": "0"},
-		Files: []sessionsettings.ManagedFile{{Path: "/tmp/check/CYCLE_ENABLED"}},
+		Env: map[string]string{"AGENTAPI_NATIVE_SESSION_ROOT": "/wrong", "CCPLANT_ISOLATED": "0"},
 	}
 	normalizeNativeSettings(settings)
-	if settings.Files[0].Path != filepath.Join(root, "runtime", "CYCLE_ENABLED") {
-		t.Fatal(settings.Files[0].Path)
-	}
 	env := sessionProcessEnvironment([]string{"PROVISIONER_TOKEN=test", "SESSION_CONTROL_TOKEN=test"}, []string{"AGENTAPI_NATIVE_SESSION_ROOT", "CCPLANT_ISOLATED"}, settings.Env)
 	if !slices.Contains(env, "AGENTAPI_NATIVE_SESSION_ROOT="+root) || !slices.Contains(env, "CCPLANT_ISOLATED=1") || slices.Contains(env, "PROVISIONER_TOKEN=test") || slices.Contains(env, "SESSION_CONTROL_TOKEN=test") {
 		t.Fatal("unexpected isolated environment")

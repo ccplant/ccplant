@@ -160,8 +160,7 @@ func (s *WebhookSessionService) CreateSessionFromWebhook(ctx context.Context, pa
 	// Determine session params fields from rendered params
 	var githubToken, agentType, model, pool, managerID string
 	var initialMessageWaitSecond *int
-	var cycleMessage, sessionTTL string
-	var cycleMaxCount int
+	var sessionTTL string
 	if renderedParams != nil {
 		githubToken = renderedParams.GithubToken
 		agentType = renderedParams.AgentType
@@ -169,8 +168,6 @@ func (s *WebhookSessionService) CreateSessionFromWebhook(ctx context.Context, pa
 		pool = renderedParams.Pool
 		managerID = renderedParams.ManagerID
 		initialMessageWaitSecond = renderedParams.InitialMessageWaitSecond
-		cycleMessage = renderedParams.CycleMessage
-		cycleMaxCount = renderedParams.CycleMaxCount
 		sessionTTL = sessionuc.ResolveSessionTTL(renderedParams)
 	}
 
@@ -235,8 +232,6 @@ func (s *WebhookSessionService) CreateSessionFromWebhook(ctx context.Context, pa
 		Pool:                     pool,
 		ManagerID:                managerID,
 		InitialMessageWaitSecond: initialMessageWaitSecond,
-		CycleMessage:             cycleMessage,
-		CycleMaxCount:            cycleMaxCount,
 		Sandbox:                  sandbox,
 		Docker:                   docker,
 		AuthProxy:                authProxy,

@@ -3563,12 +3563,6 @@ func mergeSessionParams(base, override *entities.SessionParams) *entities.Sessio
 	if override.ManagerID != "" {
 		merged.ManagerID = override.ManagerID
 	}
-	if override.CycleMessage != "" {
-		merged.CycleMessage = override.CycleMessage
-	}
-	if override.CycleMaxCount != 0 {
-		merged.CycleMaxCount = override.CycleMaxCount
-	}
 	if override.RepoFullName != "" {
 		merged.RepoFullName = override.RepoFullName
 	}

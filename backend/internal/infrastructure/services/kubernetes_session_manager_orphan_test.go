@@ -12,7 +12,7 @@ import (
 
 func TestDeleteRunnerSessionsNotRegisteredDeletesUnrestorableResources(t *testing.T) {
 	ctx := context.Background()
-	manager := newTestManagerForCycle(t)
+	manager := newTestSessionManagerWithFakeClient(t)
 	id := "orphan-runner"
 	prefix := "agentapi-session-" + id
 	labels := map[string]string{

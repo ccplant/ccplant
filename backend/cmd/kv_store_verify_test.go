@@ -14,8 +14,8 @@ import (
 func TestVerifyKVStoresMatch(t *testing.T) {
 	ctx := context.Background()
 	primary, secondary := newMemoryKVStore(), newMemoryKVStore()
-	value := []byte(`{"metadata":{"name":"memory","namespace":"test","labels":{"agentapi.proxy/type":"memory"}}}`)
-	record := kvstore.Record{Kind: kvstore.KindConfigMap, Namespace: "test", Key: "memory", Value: value}
+	value := []byte(`{"metadata":{"name":"sandbox-domains","namespace":"test","labels":{"agentapi.proxy/type":"sandbox-domains"}}}`)
+	record := kvstore.Record{Kind: kvstore.KindConfigMap, Namespace: "test", Key: "sandbox-domains", Value: value}
 	_, _ = primary.Create(ctx, record)
 	_, _ = secondary.Create(ctx, record)
 	result, err := verifyKVStores(ctx, primary, secondary, "test")
@@ -36,8 +36,8 @@ func TestVerifyKVStoresDecryptsEncryptedSecondary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	value := []byte(`{"metadata":{"name":"memory","namespace":"test","labels":{"agentapi.proxy/type":"memory"}}}`)
-	record := kvstore.Record{Kind: kvstore.KindConfigMap, Namespace: "test", Key: "memory", Value: value}
+	value := []byte(`{"metadata":{"name":"sandbox-domains","namespace":"test","labels":{"agentapi.proxy/type":"sandbox-domains"}}}`)
+	record := kvstore.Record{Kind: kvstore.KindConfigMap, Namespace: "test", Key: "sandbox-domains", Value: value}
 	if _, err := primary.Create(ctx, record); err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestVerifyKVStoresReportsAllMismatchTypes(t *testing.T) {
 	ctx := context.Background()
 	primary, secondary := newMemoryKVStore(), newMemoryKVStore()
 	configMap := func(key, value string) kvstore.Record {
-		return kvstore.Record{Kind: kvstore.KindConfigMap, Namespace: "test", Key: key, Value: []byte(`{"metadata":{"name":"` + key + `","namespace":"test","labels":{"agentapi.proxy/type":"memory"}},"data":{"memory.json":"` + value + `"}}`)}
+		return kvstore.Record{Kind: kvstore.KindConfigMap, Namespace: "test", Key: key, Value: []byte(`{"metadata":{"name":"` + key + `","namespace":"test","labels":{"agentapi.proxy/type":"sandbox-domains"}},"data":{"sandbox-domains.json":"` + value + `"}}`)}
 	}
 	_, _ = primary.Create(ctx, configMap("primary-only", "value"))
 	_, _ = secondary.Create(ctx, configMap("secondary-only", "value"))

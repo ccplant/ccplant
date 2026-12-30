@@ -58,8 +58,6 @@ type LaunchRequest struct {
 	Sandbox                   *entities.SandboxParams
 	Docker                    *entities.DockerParams
 	AuthProxy                 *bool
-	CycleMessage              string
-	CycleMaxCount             int
 	SessionTTL                string
 	UnsyncedFilePaths         []string
 	CodexAuthMode             string
@@ -321,8 +319,6 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 		SlackParams:              req.SlackParams,
 		RepoInfo:                 req.RepoInfo,
 		InitialMessageWaitSecond: req.InitialMessageWaitSecond,
-		CycleMessage:             req.CycleMessage,
-		CycleMaxCount:            req.CycleMaxCount,
 		Sandbox:                  req.Sandbox,
 		Docker:                   req.Docker,
 		AuthProxy:                req.AuthProxy,
@@ -835,12 +831,6 @@ func applyProfileToLaunchRequest(cfg entities.SessionProfileConfig, req *LaunchR
 		}
 		if req.InitialMessageWaitSecond == nil && cfg.Params().InitialMessageWaitSecond != nil {
 			req.InitialMessageWaitSecond = cfg.Params().InitialMessageWaitSecond
-		}
-		if req.CycleMessage == "" {
-			req.CycleMessage = cfg.Params().CycleMessage
-		}
-		if req.CycleMaxCount == 0 {
-			req.CycleMaxCount = cfg.Params().CycleMaxCount
 		}
 		if req.SessionTTL == "" {
 			req.SessionTTL = ResolveSessionTTL(cfg.Params())

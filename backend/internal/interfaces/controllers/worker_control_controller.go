@@ -954,7 +954,7 @@ func (wc *WorkerControlController) SlackCreateSession(c echo.Context) error {
 		Environment: req.Environment, Tags: req.Tags, InitialMessage: req.InitialMessage, GithubToken: req.GithubToken,
 		AgentType: req.AgentType, Model: req.Model, ModelOptions: req.ModelOptions, Pool: req.Pool, ManagerID: req.ManagerID,
 		RepoInfo: req.RepoInfo, InitialMessageWaitSecond: req.InitialMessageWaitSecond, Sandbox: req.Sandbox, Docker: req.Docker, AuthProxy: req.AuthProxy,
-		CycleMessage: req.CycleMessage, CycleMaxCount: req.CycleMaxCount, SessionTTL: req.SessionTTL, UnsyncedFilePaths: req.UnsyncedFilePaths,
+		SessionTTL: req.SessionTTL, UnsyncedFilePaths: req.UnsyncedFilePaths,
 		CredentialSource: req.CredentialSource, CodexAuthMode: req.CodexAuthMode, ClaudeAuthMode: req.ClaudeAuthMode,
 		ReuseSession: req.ReuseSession, ReuseMatchTags: req.ReuseMatchTags, ReuseMessage: req.ReuseMessage, StopBeforeReuse: req.StopBeforeReuse,
 		MaxSessions: req.MaxSessions, LimitMatchTags: req.LimitMatchTags, SessionProfileID: profileID,

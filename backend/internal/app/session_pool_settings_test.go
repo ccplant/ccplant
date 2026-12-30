@@ -201,14 +201,12 @@ func TestPoolSessionPreservesSlackLaunchParameters(t *testing.T) {
 	slack := &entities.SlackParams{Channel: "channel", ThreadTS: "123.45", BotTokenSecretName: "custom-bot"}
 	delay := 5
 	_, err := createTestPoolSession(t, server,
-		"session", entities.StartRequest{TriggeredUserID: "actor", Params: &entities.SessionParams{Slack: slack, ResumeFrom: "previous", InitialMessageWaitSecond: &delay, CycleMessage: "continue", CycleMaxCount: 3}}, "owner", nil)
+		"session", entities.StartRequest{TriggeredUserID: "actor", Params: &entities.SessionParams{Slack: slack, ResumeFrom: "previous", InitialMessageWaitSecond: &delay}}, "owner", nil)
 	require.NoError(t, err)
 	require.Equal(t, slack, manager.request.SlackParams)
 	require.Equal(t, "actor", manager.request.TriggeredUserID)
 	require.Equal(t, "previous", manager.request.ResumeFrom)
 	require.Equal(t, &delay, manager.request.InitialMessageWaitSecond)
-	require.Equal(t, "continue", manager.request.CycleMessage)
-	require.Equal(t, 3, manager.request.CycleMaxCount)
 }
 
 func TestPoolSessionPreservesWebhookPayloadAndResolvesOneshotTTL(t *testing.T) {

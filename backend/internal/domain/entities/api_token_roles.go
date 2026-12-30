@@ -119,15 +119,6 @@ var apiTokenResourceRoleCatalog = []apiTokenResourceRoles{
 		},
 	},
 	{
-		id: "memory", label: "Memory",
-		viewer: []Permission{
-			PermissionMemorySearch, PermissionMemoryRead,
-		},
-		editor: []Permission{
-			PermissionMemorySave, PermissionMemoryUpdate, PermissionMemoryDelete,
-		},
-	},
-	{
 		id: "team", label: "チーム",
 		viewer: []Permission{
 			PermissionTeamList, PermissionTeamRead,

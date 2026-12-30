@@ -59,18 +59,6 @@ func cleanRestartFiles(settings *sessionsettings.SessionSettings, home string) e
 			}
 		}
 	}
-	// A persisted cycle marker would automatically issue a new prompt after restart.
-	cycle, _ := CyclePaths()
-	if err := os.Remove(cycle); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	files := settings.Files[:0]
-	for _, f := range settings.Files {
-		if f.Path != cycle {
-			files = append(files, f)
-		}
-	}
-	settings.Files = files
 	return nil
 }
 

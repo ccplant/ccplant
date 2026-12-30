@@ -39,7 +39,6 @@ func TestPersonalAPIKeyRevocationAcrossReplicas(t *testing.T) {
 		user, err := replica.ValidateAPIKey(ctx, key.APIKey())
 		require.NoError(t, err)
 		require.Equal(t, key.UserID(), user.ID())
-		require.False(t, user.HasPermission(entities.PermissionMemoryRead))
 	}
 	require.NoError(t, repo.Delete(ctx, key.UserID()))
 	for _, replica := range []*services.SimpleAuthService{cached, remote, migrated} {

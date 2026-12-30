@@ -17,7 +17,7 @@ resources:
 ```
 
 Resource keys are the first path component of the ccplant REST API, such as
-`sessions`, `schedules`, `tasks`, `task-groups`, `memories`, `files`,
+`sessions`, `schedules`, `tasks`, `task-groups`, `files`,
 `session-profiles`, and `webhooks`. `start` and `search` are normalized to the
 `sessions` resource. A `*` resource supplies permissions only when an exact
 resource entry is absent.

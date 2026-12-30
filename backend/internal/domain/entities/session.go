@@ -145,14 +145,6 @@ type SessionParams struct {
 	// When set, 親プロキシ will proxy this session creation to the specified External Session Manager instance.
 	// The ID must match an ExternalSessionManagerEntry registered in the user's or team's settings.
 	ManagerID string `json:"manager_id,omitempty"`
-	// CycleMessage is the message to send to the session after each Claude stop event.
-	// When set, a Stop hook is injected into the session's Claude settings that runs
-	// `ccplant client cycle <message>`. The cycle continues until
-	// /tmp/check/CYCLE_OK exists or CycleMaxCount is reached.
-	CycleMessage string `json:"cycle_message,omitempty"`
-	// CycleMaxCount is the maximum number of cycles to run. 0 means unlimited.
-	// Requires CycleMessage to be set. The cycle count is tracked in /tmp/check/CYCLE_COUNT.
-	CycleMaxCount int `json:"cycle_max_count,omitempty"`
 	// RepoFullName is the full name of the GitHub repository to clone (e.g. "org/repo").
 	// When set, AGENTAPI_REPO_FULLNAME and AGENTAPI_CLONE_DIR are injected into the session
 	// environment so the repository is cloned at session startup.
@@ -352,8 +344,6 @@ type RunServerRequest struct {
 	ModelOptions             []string      // Model switching candidates exposed to the ACP chat UI
 	SlackParams              *SlackParams  // Slack integration parameters
 	InitialMessageWaitSecond *int          // Seconds to wait before sending initial message (default: 2)
-	CycleMessage             string        // Message to send to session after each Claude stop event (injects Stop hook)
-	CycleMaxCount            int           // Maximum number of cycles (0 = unlimited); requires CycleMessage
 	// Sandbox configures network isolation for the session.
 	Sandbox *SandboxParams
 	// Docker configures Docker-in-Docker (DinD) for the session.

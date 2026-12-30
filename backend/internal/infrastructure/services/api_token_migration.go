@@ -182,7 +182,6 @@ func migratedPermissions(perms []entities.Permission, personal bool) []entities.
 	perms = entities.InheritLegacyAPITokenPermissions(perms, false)
 	perms = entities.StripLegacyLocalUserPermissions(perms)
 	perms = entities.InheritLegacySystemSettingsPermissions(perms)
-	perms = entities.StripLegacyMemoryPermissions(perms)
 	perms = entities.InheritLegacySharePermissions(perms)
 	perms = entities.InheritLegacyTeamPermissions(perms, false)
 	perms = entities.InheritLegacyMembershipPermissions(perms, false)

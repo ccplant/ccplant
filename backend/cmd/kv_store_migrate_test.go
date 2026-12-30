@@ -58,7 +58,7 @@ func TestCollectApplicationKVRecordsIncludesAllAgentAPIOwnedResources(t *testing
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "google-identity", Namespace: "test", Labels: map[string]string{"agentapi.ccplant.io/google-identity": "true"}}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "google-oauth-state", Namespace: "test", Labels: map[string]string{"agentapi.ccplant.io/google-oauth-state": "true"}}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "helm-release", Namespace: "test", Labels: map[string]string{"owner": "helm"}}},
-		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "memory", Namespace: "test", Labels: map[string]string{"agentapi.proxy/type": "memory"}}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "sandbox-domains", Namespace: "test", Labels: map[string]string{"agentapi.proxy/type": "sandbox-domains"}}},
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "agentapi-session-shares", Namespace: "test"}},
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "future-config", Namespace: "test", Labels: map[string]string{"agentapi.proxy/future-resource": "v1"}}},
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "agentapi-kv-replication-lock-test", Namespace: "test", Labels: map[string]string{"internal.ccplant.io/kv-replication-lock": "true"}}},
@@ -77,7 +77,7 @@ func TestCollectApplicationKVRecordsIncludesAllAgentAPIOwnedResources(t *testing
 		got[string(record.Kind)+"/"+record.Key] = true
 	}
 	for _, identity := range []string{
-		"configmap/agentapi-session-shares", "configmap/future-config", "configmap/memory",
+		"configmap/agentapi-session-shares", "configmap/future-config", "configmap/sandbox-domains",
 		"secret/future-secret", "secret/github-connection", "secret/github-identity", "secret/github-principal",
 		"secret/google-connection", "secret/google-identity",
 		"secret/logical-pool", "secret/settings", "secret/subscriptions",
@@ -121,10 +121,10 @@ func TestMigrateKubernetesKVIsIdempotent(t *testing.T) {
 
 func TestMigrateKubernetesKVConflictAndOverwrite(t *testing.T) {
 	client := fake.NewSimpleClientset(
-		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "memory", Namespace: "test", Labels: map[string]string{"agentapi.proxy/type": "memory"}}, Data: map[string]string{"memory.json": "source"}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "sandbox-domains", Namespace: "test", Labels: map[string]string{"agentapi.proxy/type": "sandbox-domains"}}, Data: map[string]string{"sandbox-domains.json": "source"}},
 	)
 	store := newMemoryKVStore()
-	_, err := store.Create(context.Background(), kvstore.Record{Kind: kvstore.KindConfigMap, Namespace: "test", Key: "memory", Value: []byte("destination")})
+	_, err := store.Create(context.Background(), kvstore.Record{Kind: kvstore.KindConfigMap, Namespace: "test", Key: "sandbox-domains", Value: []byte("destination")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestMigrateKubernetesKVToLocalLibSQLFile(t *testing.T) {
 	ctx := context.Background()
 	client := fake.NewSimpleClientset(
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "settings", Namespace: "test", Labels: map[string]string{"agentapi.proxy/settings": "true"}}, Data: map[string][]byte{"settings.json": []byte(`{"name":"local-e2e"}`)}},
-		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "memory", Namespace: "test", Labels: map[string]string{"agentapi.proxy/type": "memory"}}, Data: map[string]string{"memory.json": `{"title":"migrate me"}`}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "sandbox-domains", Namespace: "test", Labels: map[string]string{"agentapi.proxy/type": "sandbox-domains"}}, Data: map[string]string{"sandbox-domains.json": `{"title":"migrate me"}`}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "notification-subscriptions-user", Namespace: "test", Labels: map[string]string{"app.kubernetes.io/component": "notification-subscription"}}},
 	)
 	databaseURL := "file://" + filepath.Join(t.TempDir(), "migration.db")
@@ -183,7 +183,7 @@ func TestMigrateKubernetesKVToLocalLibSQLFile(t *testing.T) {
 	for _, identity := range []struct {
 		kind kvstore.Kind
 		key  string
-	}{{kvstore.KindSecret, "settings"}, {kvstore.KindConfigMap, "memory"}} {
+	}{{kvstore.KindSecret, "settings"}, {kvstore.KindConfigMap, "sandbox-domains"}} {
 		if _, err := store.Get(ctx, identity.kind, "test", identity.key); err != nil {
 			t.Fatalf("read migrated %s/%s: %v", identity.kind, identity.key, err)
 		}
@@ -402,8 +402,8 @@ func TestBackendRequiresEncryption(t *testing.T) {
 func TestMigrateConfiguredStorePair(t *testing.T) {
 	ctx := context.Background()
 	source, destination := newMemoryKVStore(), newMemoryKVStore()
-	value := []byte(`{"metadata":{"name":"memory","namespace":"test","labels":{"agentapi.proxy/type":"memory"}},"data":{"memory.json":"source"}}`)
-	if _, err := source.Create(ctx, kvstore.Record{Kind: kvstore.KindConfigMap, Namespace: "test", Key: "memory", Value: value}); err != nil {
+	value := []byte(`{"metadata":{"name":"sandbox-domains","namespace":"test","labels":{"agentapi.proxy/type":"sandbox-domains"}},"data":{"sandbox-domains.json":"source"}}`)
+	if _, err := source.Create(ctx, kvstore.Record{Kind: kvstore.KindConfigMap, Namespace: "test", Key: "sandbox-domains", Value: value}); err != nil {
 		t.Fatal(err)
 	}
 	result, err := migrateKVStores(ctx, source, destination, kvStoreMigrateOptions{namespace: "test"})
@@ -413,7 +413,7 @@ func TestMigrateConfiguredStorePair(t *testing.T) {
 	if result.Copied != 1 {
 		t.Fatalf("result = %#v", result)
 	}
-	got, err := destination.Get(ctx, kvstore.KindConfigMap, "test", "memory")
+	got, err := destination.Get(ctx, kvstore.KindConfigMap, "test", "sandbox-domains")
 	if err != nil || string(got.Value) != string(value) {
 		t.Fatalf("destination record = %#v, err=%v", got, err)
 	}
@@ -422,8 +422,8 @@ func TestMigrateConfiguredStorePair(t *testing.T) {
 func TestOnlineMigrationDoesNotRecreateRecordDeletedAfterScan(t *testing.T) {
 	ctx := context.Background()
 	backend := newMemoryKVStore()
-	value := []byte(`{"metadata":{"name":"memory","namespace":"test","labels":{"agentapi.proxy/type":"memory"}},"data":{"memory.json":"source"}}`)
-	created, err := backend.Create(ctx, kvstore.Record{Kind: kvstore.KindConfigMap, Namespace: "test", Key: "memory", Value: value})
+	value := []byte(`{"metadata":{"name":"sandbox-domains","namespace":"test","labels":{"agentapi.proxy/type":"sandbox-domains"}},"data":{"sandbox-domains.json":"source"}}`)
+	created, err := backend.Create(ctx, kvstore.Record{Kind: kvstore.KindConfigMap, Namespace: "test", Key: "sandbox-domains", Value: value})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -481,8 +481,8 @@ func TestMigrateConfiguredStorePairCanonicalizesStaleLabels(t *testing.T) {
 func TestMigrateConfiguredStorePairRewritesDestinationNamespace(t *testing.T) {
 	ctx := context.Background()
 	source, destination := newMemoryKVStore(), newMemoryKVStore()
-	value := []byte(`{"metadata":{"name":"memory","namespace":"logical","labels":{"agentapi.proxy/type":"memory"}},"data":{"memory.json":"source"}}`)
-	if _, err := source.Create(ctx, kvstore.Record{Kind: kvstore.KindConfigMap, Namespace: "logical", Key: "memory", Value: value}); err != nil {
+	value := []byte(`{"metadata":{"name":"sandbox-domains","namespace":"logical","labels":{"agentapi.proxy/type":"sandbox-domains"}},"data":{"sandbox-domains.json":"source"}}`)
+	if _, err := source.Create(ctx, kvstore.Record{Kind: kvstore.KindConfigMap, Namespace: "logical", Key: "sandbox-domains", Value: value}); err != nil {
 		t.Fatal(err)
 	}
 	result, err := migrateKVStores(ctx, source, destination, kvStoreMigrateOptions{namespace: "logical", destinationNamespace: "runtime"})
@@ -492,10 +492,10 @@ func TestMigrateConfiguredStorePairRewritesDestinationNamespace(t *testing.T) {
 	if result.Copied != 1 || result.Entries[0].Namespace != "runtime" {
 		t.Fatalf("result = %#v", result)
 	}
-	if _, err := destination.Get(ctx, kvstore.KindConfigMap, "runtime", "memory"); err != nil {
+	if _, err := destination.Get(ctx, kvstore.KindConfigMap, "runtime", "sandbox-domains"); err != nil {
 		t.Fatalf("destination record: %v", err)
 	}
-	if _, err := destination.Get(ctx, kvstore.KindConfigMap, "logical", "memory"); !errors.Is(err, kvstore.ErrNotFound) {
+	if _, err := destination.Get(ctx, kvstore.KindConfigMap, "logical", "sandbox-domains"); !errors.Is(err, kvstore.ErrNotFound) {
 		t.Fatalf("logical namespace record err=%v, want not found", err)
 	}
 }
@@ -720,14 +720,14 @@ func TestMigrationAndBestEffortWorkerConvergeAfterDelete(t *testing.T) {
 		}
 		defer func() { _ = store.Close() }()
 		initial, err := store.Create(ctx, kvstore.Record{
-			Kind: kvstore.KindConfigMap, Namespace: "test", Key: "memory",
-			Value: []byte(`{"metadata":{"name":"memory","labels":{"agentapi.proxy/type":"memory"}},"data":{"value":"initial"}}`),
+			Kind: kvstore.KindConfigMap, Namespace: "test", Key: "sandbox-domains",
+			Value: []byte(`{"metadata":{"name":"sandbox-domains","labels":{"agentapi.proxy/type":"sandbox-domains"}},"data":{"value":"initial"}}`),
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		initial.Value = []byte(`{"metadata":{"name":"memory","labels":{"agentapi.proxy/type":"memory"}},"data":{"value":"updated"}}`)
+		initial.Value = []byte(`{"metadata":{"name":"sandbox-domains","labels":{"agentapi.proxy/type":"sandbox-domains"}},"data":{"value":"updated"}}`)
 		updated, err := store.Update(ctx, initial)
 		if err != nil {
 			t.Fatal(err)
