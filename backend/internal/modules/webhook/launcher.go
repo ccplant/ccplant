@@ -218,6 +218,7 @@ func (s *WebhookSessionService) CreateSessionFromWebhook(ctx context.Context, pa
 	}
 	result, err := s.launcher.Launch(ctx, sessionID, sessionuc.LaunchRequest{
 		AutonomousLaunch:         true,
+		VerifiedWebhook:          verified(ctx, current),
 		UserID:                   webhook.UserID(),
 		TriggeredUserID:          triggeredUsername,
 		Scope:                    webhook.Scope(),

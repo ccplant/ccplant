@@ -261,8 +261,10 @@ func (c *WebhookGitHubController) handleGitHubWebhook(ctx echo.Context, webhookI
 
 	// Match triggers
 	if !allowedGitHub(matchedWebhook, event, &payload) {
-		_ = c.sessionService.RecordDelivery(ctx.Request().Context(), webhookID, deliveryID, entities.DeliveryStatusSkipped, nil, "", false, nil)
-		return echo.NewHTTPError(http.StatusForbidden, "Event outside webhook scope")
+		if err := c.sessionService.RecordDelivery(ctx.Request().Context(), webhookID, deliveryID, entities.DeliveryStatusSkipped, nil, "", false, nil); err != nil {
+			return ctx.JSON(http.StatusInternalServerError, map[string]string{"error": "Failed to complete delivery"})
+		}
+		return ctx.JSON(http.StatusOK, map[string]string{"message": "Event outside webhook scope"})
 	}
 	matchResult := c.matchTriggers(matchedWebhook.Triggers(), event, &payload)
 	if matchResult == nil {

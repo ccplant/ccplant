@@ -28,6 +28,9 @@ func TestGitHubDeliveryRetryCreatesExactlyOneSession(t *testing.T) {
 	repo := infrrepos.NewKubernetesWebhookRepository(fake.NewSimpleClientset(), "default")
 	webhook := entities.NewWebhook("webhook-1", "delivery", "alice", entities.WebhookTypeGitHub)
 	webhook.SetSecret(secret)
+	github := entities.NewWebhookGitHubConfig()
+	github.SetAllowedRepositories([]string{"owner/repo"})
+	webhook.SetGitHub(github)
 	trigger := entities.NewWebhookTrigger("trigger-1", "push")
 	githubConditions := entities.NewWebhookGitHubConditions()
 	githubConditions.SetEvents([]string{"push"})
@@ -59,6 +62,19 @@ func TestGitHubDeliveryRetryCreatesExactlyOneSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	if restored.DeliveryCount() != 1 || restored.LastDelivery().Status() != entities.DeliveryStatusProcessed {
+		t.Fatalf("delivery count/status = %d/%v", restored.DeliveryCount(), restored.LastDelivery())
+	}
+
+	outside := bytes.Replace(body, []byte("owner/repo"), []byte("owner/other"), 1)
+	skipped := invokeGitHubDelivery(t, controller, secret, "delivery-2", outside)
+	if skipped.Code != http.StatusOK || manager.createCalls != 1 {
+		t.Fatalf("out-of-scope delivery: status=%d createCalls=%d", skipped.Code, manager.createCalls)
+	}
+	restored, err = repo.Get(ctx, webhook.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.DeliveryCount() != 2 || restored.LastDelivery().Status() != entities.DeliveryStatusSkipped {
 		t.Fatalf("delivery count/status = %d/%v", restored.DeliveryCount(), restored.LastDelivery())
 	}
 }

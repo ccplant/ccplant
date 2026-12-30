@@ -12,6 +12,11 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
 )
 
+// SupportsWebhookProfileRoles requires the signed /start route.
+func (m *SessionManager) SupportsWebhookProfileRoles() bool {
+	return m.controlPath == "/internal/worker" && m.executionTokenKey != ""
+}
+
 // WithSessionAPIURL selects the public API used by worker-triggered launches.
 func (m *SessionManager) WithSessionAPIURL(apiURL string) *SessionManager {
 	m.sessionAPIURL = strings.TrimRight(apiURL, "/")
@@ -118,6 +123,7 @@ func (m *SessionManager) triggerStartRequest(id string, req *entities.RunServerR
 		claims.SlackDryRun = dryRun
 	}
 	if claims.WebhookID != "" {
+		claims.WebhookProfileRolesHash = req.WebhookProfileRolesHash
 		claims.WebhookRevision = req.Tags["webhook_revision"]
 		claims.WebhookRequestHash = executiontoken.WebhookRequestDigest(start)
 	}

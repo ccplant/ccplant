@@ -14,7 +14,8 @@ import (
 	"github.com/ccplant/ccplant/e2e/pkg/apitest"
 )
 
-func TestGitHubUserAdmin(t *testing.T) {
+func githubFixtureServer(t *testing.T) (apitest.Client, string) {
+	t.Helper()
 	binary := os.Getenv("E2E_PROXY_SERVER_BINARY")
 	if !filepath.IsAbs(binary) {
 		t.Fatal("set E2E_PROXY_SERVER_BINARY to an absolute ccplant-server executable path")
@@ -81,10 +82,16 @@ func TestGitHubUserAdmin(t *testing.T) {
 		"AGENTAPI_KV_STORE_BACKEND=libsql",
 		"AGENTAPI_KV_STORE_DATABASE_URL=" + filepath.Join(dir, "proxy.sqlite"),
 		"AGENTAPI_SCHEDULE_WORKER_ENABLED=false",
+		"AGENTAPI_EXECUTION_TOKEN_SIGNING_KEY=fixture-execution-key",
+		"AGENTAPI_K8S_SESSION_PROVISIONER_TOKEN=fixture-provisioner-key",
 	}, "--port", port)
 	waitForBrokerFixture(t, baseURL+"/health")
 
-	c := apitest.Client{BaseURL: baseURL, HTTP: http.DefaultClient}
+	return apitest.Client{BaseURL: baseURL, HTTP: http.DefaultClient}, filepath.Join(dir, "proxy.sqlite")
+}
+
+func TestGitHubUserAdmin(t *testing.T) {
+	c, _ := githubFixtureServer(t)
 	for _, tc := range []struct {
 		token, login string
 		admin        bool

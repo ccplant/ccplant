@@ -1980,6 +1980,13 @@ scenarios:
     package: ./scenarios/api
     test: TestWebhookLifecycle
     timeout: 3m
+  - id: api.integration.webhook-profile-roles
+    category: integration
+    description: 署名付き GitHub 配信で対象外の push をスキップし、PR closed の起動設定にプロファイルのロールだけを付与する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestWebhookProfileRoles
+    timeout: 2m
   - id: api.integration.webhook-delivery-state-machine
     category: integration
     description: GitHub senderが無効な認証元を上書きせず、同一deliveryの再送がsessionを重複作成しない

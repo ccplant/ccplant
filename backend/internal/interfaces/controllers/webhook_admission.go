@@ -3,6 +3,7 @@ package controllers
 import (
 	"context"
 
+	"github.com/takutakahashi/agentapi-proxy/internal/core/configrender"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
@@ -22,6 +23,12 @@ func (c *SessionController) admitWebhook(ctx context.Context, x executiontoken.E
 		}
 		for _, t := range w.Triggers() {
 			if t.ID() == x.WebhookTriggerID {
+				if x.WebhookProfileRolesHash != "" {
+					cfg := configrender.MergeSessionConfigs(w.SessionConfig(), t.SessionConfig())
+					if cfg != nil && cfg.SessionProfileID() != "" && cfg.SessionProfileID() != r.SessionProfileID {
+						return false
+					}
+				}
 				return t.Enabled()
 			}
 		}
@@ -37,4 +44,14 @@ func (c *SessionController) admitWebhook(ctx context.Context, x executiontoken.E
 	ctx = repositories.BindWebhookDispatch(ctx, w, "start", "start:"+x.ExecutionID, []byte(x.WebhookRequestHash))
 	_, fresh, err := repo.ClaimDelivery(ctx, x.WebhookID, "start:"+x.ExecutionID)
 	return err == nil && fresh && current() && ctx.Err() == nil
+}
+
+type webhookRolesKey struct{}
+
+// WebhookProfileRolesAuthorized is bound only after one-time webhook admission
+// and profile resolution. Bind the grant to this exact session and owner.
+func WebhookProfileRolesAuthorized(ctx context.Context, id, user string, req *entities.StartRequest) bool {
+	x, ok := ctx.Value(webhookRolesKey{}).(executiontoken.ExecutionClaims)
+	return ok && ctx.Err() == nil && x.SessionID == id && x.UserID == user && x.Scope == req.Scope && x.TeamID == req.TeamID &&
+		x.WebhookProfileRolesHash != "" && x.WebhookProfileRolesHash == executiontoken.WebhookProfileRolesDigest(req.ResolvedSessionProfileID, req.ProfileAPITokenRoles, req.ProfileAuthorizedTeamIDs)
 }

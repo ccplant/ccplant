@@ -14,6 +14,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
+	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 )
@@ -22,6 +23,8 @@ import (
 // trigger source (schedule, webhook, slackbot, etc.).
 // Callers should use ResolveTeams() to populate the Teams field correctly.
 type LaunchRequest struct {
+	// VerifiedWebhook is set only by the signature-verified delivery path.
+	VerifiedWebhook   bool
 	ResumeFrom        string
 	ContextTemplateID string
 	WorkspaceSelector *entities.WorkspaceSelector
@@ -195,6 +198,7 @@ func (uc *LaunchUseCase) Launch(ctx context.Context, sessionID string, req Launc
 
 func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req LaunchRequest) (LaunchResult, error) {
 	var inheritsWorkloadIdentity bool
+	var webhookRolesHash string
 	// 0. Resolve session profile: merge profile config as base; explicit request fields override.
 	// When SessionProfileID is empty, fall back to the default profile for the user/team.
 	if uc.sessionProfileRepo != nil {
@@ -213,7 +217,14 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 			_, profileWIF := cfg.Tags()[sessionrunner.WorkloadIdentityTag]
 			inheritsWorkloadIdentity = profileWIF && !explicitWIF
 			if len(cfg.APITokenRoles()) > 0 && req.ProfileAPIRoleCapability == "" {
-				return LaunchResult{}, fmt.Errorf("session profile API roles require an authenticated parent launch")
+				// Only the signed /start path can re-resolve the profile and issue
+				// the session capability. Never send an unrestricted request locally.
+				manager, ok := uc.sessionManager.(interface{ SupportsWebhookProfileRoles() bool })
+				if !req.VerifiedWebhook || !ok || !manager.SupportsWebhookProfileRoles() || req.Tags["webhook_id"] == "" || profile.ID() == "" {
+					return LaunchResult{}, fmt.Errorf("session profile API roles require an authenticated parent launch")
+				}
+				webhookRolesHash = executiontoken.WebhookProfileRolesDigest(profile.ID(), cfg.APITokenRoles(), cfg.AuthorizedTeamIDs())
+				req.ReuseSession, req.ReuseMatchTags, req.ReuseMessage = false, nil, ""
 			}
 			applyProfileToLaunchRequest(cfg, &req)
 			if profile.Scope() == entities.ScopeTeam && req.Scope != entities.ScopeTeam {
@@ -338,6 +349,7 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 		AutonomousLaunch:         req.AutonomousLaunch,
 		ProfileAuthorizedTeamIDs: append([]string(nil), req.ProfileAuthorizedTeamIDs...),
 		ProfileAPIRoleCapability: req.ProfileAPIRoleCapability,
+		WebhookProfileRolesHash:  webhookRolesHash,
 		ResolvedSessionProfileID: resolvedSessionProfileID,
 		Storages:                 append([]entities.ResolvedStorageAttachment(nil), req.Storages...),
 	}
