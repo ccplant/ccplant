@@ -34,6 +34,9 @@ type ExecutionClaims struct {
 	TeamID                  string                 `json:"team_id,omitempty"`
 	Teams                   []string               `json:"teams,omitempty"`
 	ExpiresAt               int64                  `json:"expires_at"`
+
+	// Set only for signature-verified GitHub webhook deliveries.
+	VerifiedGitHubRepository string `json:"verified_github_repository,omitempty"`
 }
 
 func SignExecutionToken(secret []byte, claims ExecutionClaims) (string, error) {

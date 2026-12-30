@@ -123,6 +123,7 @@ func (m *SessionManager) triggerStartRequest(id string, req *entities.RunServerR
 		claims.SlackDryRun = dryRun
 	}
 	if claims.WebhookID != "" {
+		claims.VerifiedGitHubRepository = req.VerifiedGitHubRepository
 		claims.WebhookProfileRolesHash = req.WebhookProfileRolesHash
 		claims.WebhookRevision = req.Tags["webhook_revision"]
 		claims.WebhookRequestHash = executiontoken.WebhookRequestDigest(start)

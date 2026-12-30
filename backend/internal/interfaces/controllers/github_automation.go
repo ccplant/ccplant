@@ -60,6 +60,15 @@ func (c *SessionController) bindGitHubAutomation(ctx context.Context, claims exe
 		if name, e := corerepo.FullNameFromURL(strings.TrimSpace(repo)); e == nil {
 			repo = name
 		}
+		// Only the signed GitHub receiver supplies this claim. A selector can
+		// constrain its repository, but never override a configured destination.
+		if repo == "" && repository != "" && claims.WebhookID != "" && claims.VerifiedGitHubRepository == repository && saved.SessionProfileID != "" && c.sessionProfileRepo != nil {
+			profile, _, err := c.resolveSessionProfile(ctx, saved.SessionProfileID, 0, claims.UserID, claims.Scope, claims.TeamID, saved.Tags, az)
+			if err != nil || profile == nil || len(profile.SelectorRepositories()) == 0 || req.Tags["repository"] != repository || !profile.MatchesSelectorTags(req.Tags) {
+				return false
+			}
+			repo = repository
+		}
 		if id != connection || !strings.EqualFold(repo, repository) {
 			return false
 		}

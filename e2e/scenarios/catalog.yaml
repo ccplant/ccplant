@@ -1993,6 +1993,13 @@ scenarios:
     package: ./scenarios/api
     test: TestWebhookLifecycle
     timeout: 3m
+  - id: api.integration.webhook-github-broker-selector
+    category: integration
+    description: 署名付きPR配信のリポジトリがプロファイルに一致するとGitHub broker leaseとセッション割り当てが作成される
+    kind: go-test
+    package: ./scenarios/api
+    test: TestWebhookGitHubBrokerSelector
+    timeout: 2m
   - id: api.integration.webhook-profile-roles
     category: integration
     description: 署名付き GitHub 配信で対象外の push をスキップし、PR closed の起動設定にプロファイルのロールだけを付与する

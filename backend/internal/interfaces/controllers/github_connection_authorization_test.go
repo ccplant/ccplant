@@ -100,3 +100,48 @@ func TestGitHubCleanupIsWorkerOnly(t *testing.T) {
 	require.ErrorIs(t, workers.Slack(c.CleanupBrokerLeases)(makeContext("slack")), echo.ErrForbidden)
 	require.NoError(t, workers.Control(c.CleanupBrokerLeases)(makeContext("control")))
 }
+
+func TestWebhookBrokerRepositorySelector(t *testing.T) {
+	const repo = "example/project"
+	ctx := githubTestUse(t, nil)
+	az := &auth.AuthorizationContext{User: entities.NewUser("alice", entities.UserTypeRegular, "alice"), PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanCreate: true, CanRead: true}}
+	p := entities.NewSessionProfile("profile", "test", "alice")
+	w := entities.NewWebhook("hook", "test", "alice", entities.WebhookTypeGitHub)
+	w.SetRevision("r")
+	tr := entities.NewWebhookTrigger("t", "merge")
+	cfg := entities.NewWebhookSessionConfig()
+	cfg.SetSessionProfileID(p.ID())
+	tr.SetSessionConfig(cfg)
+	w.SetTriggers([]entities.WebhookTrigger{tr})
+	c := SessionController{githubWebhookRepo: &webhookStartFixture{w: w}, sessionProfileRepo: githubRoutingProfileRepo{profile: p}}
+	req := entities.StartRequest{Scope: entities.ScopeUser, SessionProfileID: p.ID(), Tags: map[string]string{"repository": repo}}
+	target := githubUseTarget{purpose: "broker", connection: "one", session: "s", repository: repo}
+	for _, tc := range []struct {
+		name, claim, selector, fixed string
+		allowed                      bool
+	}{
+		{"signed match", repo, repo, "", true},
+		{"unsigned", "", repo, "", false},
+		{"different delivery", "example/other", repo, "", false},
+		{"different selector", repo, "example/other", "", false},
+		{"missing selector", repo, "", "", false},
+		{"fixed destination conflict", repo, repo, "example/other", false},
+		{"existing fixed destination", "", "", repo, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p.SetSelectorRepositories(nil)
+			if tc.selector != "" {
+				p.SetSelectorRepositories([]string{tc.selector})
+			}
+			cfg.SetTags(map[string]string{"repository": tc.fixed})
+			x := executiontoken.ExecutionClaims{SessionID: "s", ExecutionID: "e", UserID: "alice", Scope: entities.ScopeUser, WebhookID: w.ID(), WebhookTriggerID: tr.ID(), WebhookRevision: w.Revision(), ExpiresAt: time.Now().Add(time.Minute).Unix(), VerifiedGitHubRepository: tc.claim}
+			bound := c.bindGitHubAutomation(ctx, x, req, repo, "", az)
+			_, err := authorizeGitHubUse(bound, nil, target)
+			if tc.allowed {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, echo.ErrForbidden)
+			}
+		})
+	}
+}
