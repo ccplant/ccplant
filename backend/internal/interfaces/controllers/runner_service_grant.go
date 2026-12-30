@@ -34,7 +34,8 @@ func (g runnerServiceGrant[O]) matches(req *http.Request, r *core.Runner) bool {
 		}
 		return verifySessionRunnerToken(g.managerCredential, bearerToken(req))
 	case pollRunnerOp:
-		if req.Method != http.MethodGet || r.Status != core.RunnerIdle {
+		// Claiming runners may retry delivery of their own lease only.
+		if req.Method != http.MethodGet || (r.Status != core.RunnerIdle && r.Status != core.RunnerClaiming) {
 			return false
 		}
 	case heartbeatRunnerOp:

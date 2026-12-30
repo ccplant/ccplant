@@ -265,6 +265,10 @@ func TestKVStoreExpiredLeaseCanBeReclaimed(t *testing.T) {
 	require.NotEqual(t, first.RuntimeToken, second.RuntimeToken)
 	require.ErrorIs(t, store.MarkStarted(ctx, first.SessionID, first.Generation), core.ErrConflict)
 	require.Equal(t, "runner-b", second.RunnerID)
+	replayed, found, err := store.ClaimNext(testRunnerClaim(ctx, store, "runner-a"), "linux", "runner-a", time.Minute)
+	require.NoError(t, err)
+	require.False(t, found)
+	require.Nil(t, replayed)
 	_, err = store.Acknowledge(testRunnerResult(ctx, store, first.RunnerID, first, core.AllocationClaimed), first.SessionID, first.RunnerID, first.LeaseID)
 	require.True(t, errors.Is(err, core.ErrConflict))
 }
@@ -452,6 +456,13 @@ func TestWorkloadIdentityRunnerClaimFences(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.True(t, found)
+	// A lost response must not allow replay after identity authorization is revoked.
+	replayed, found, err := store.ClaimNextAuthorized(testRunnerClaim(ctx, store, "matching"), "linux", "matching", time.Minute, func(context.Context, core.WorkloadIdentityGrant) (bool, error) {
+		return false, nil
+	})
+	require.NoError(t, err)
+	require.False(t, found)
+	require.Nil(t, replayed)
 	_, err = store.Fail(testRunnerResult(ctx, store, "matching", allocation, core.AllocationPending), allocation.SessionID, "matching", allocation.LeaseID)
 	require.NoError(t, err)
 	runner, err := store.GetRunner(ctx, "matching")
@@ -573,4 +584,48 @@ func TestNativeIsolationLegacyClaimDenied(t *testing.T) {
 	_, found, err := store.ClaimNext(testRunnerClaim(ctx, store, "runner"), "pool", "runner", time.Minute)
 	require.ErrorIs(t, err, core.ErrUnauthorized)
 	require.False(t, found)
+}
+
+func TestClaimRetryOnlyReissuesOwnLease(t *testing.T) {
+	ctx := context.Background()
+	store := newVersionedTestStore(t)
+	now := time.Now().UTC()
+	store.now = func() time.Time { return now }
+	require.NoError(t, store.CreateRunner(ctx, &core.Runner{ID: "runner", ManagerID: "manager", Pool: "linux"}))
+	claim := func() *core.Allocation {
+		a, found, err := store.ClaimNext(testRunnerClaim(ctx, store, "runner"), "linux", "runner", time.Minute)
+		require.NoError(t, err)
+		require.True(t, found)
+		return a
+	}
+	require.NoError(t, store.Enqueue(ctx, &core.Allocation{SessionID: "first", Pool: "linux", RuntimeToken: "original"}))
+	first := claim()
+	require.NoError(t, store.Enqueue(ctx, &core.Allocation{SessionID: "second", Pool: "linux"}))
+	now = now.Add(time.Second)
+	retry := claim()
+	require.Equal(t, first.LeaseID, retry.LeaseID)
+	require.True(t, first.LeaseExpiresAt.Equal(retry.LeaseExpiresAt))
+	require.Equal(t, first.Attempts, retry.Attempts)
+
+	now = first.LeaseExpiresAt
+	next := claim()
+	require.Equal(t, first.SessionID, next.SessionID)
+	require.Equal(t, first.Generation+1, next.Generation)
+	require.NotEqual(t, first.LeaseID, next.LeaseID)
+	require.NotEqual(t, first.RuntimeToken, next.RuntimeToken)
+	_, err := store.Acknowledge(testRunnerResult(ctx, store, "runner", first, core.AllocationClaimed), first.SessionID, "runner", first.LeaseID)
+	require.ErrorIs(t, err, core.ErrConflict)
+	second, err := store.GetAllocation(ctx, "second")
+	require.NoError(t, err)
+	require.Equal(t, core.AllocationPending, second.Status)
+
+	// A replacement registration must not inherit the lease even with the same ID.
+	replacement, err := store.GetRunner(ctx, "runner")
+	require.NoError(t, err)
+	replacement.CreatedAt = now
+	require.NoError(t, store.update(ctx, runnerName("runner"), replacement))
+	replayed, found, err := store.ClaimNext(testRunnerClaim(ctx, store, "runner"), "linux", "runner", time.Minute)
+	require.NoError(t, err)
+	require.False(t, found)
+	require.Nil(t, replayed)
 }

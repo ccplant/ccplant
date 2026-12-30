@@ -15,6 +15,7 @@ import (
 )
 
 type runnerInventoryItem struct {
+	ManagerID string `json:"manager_id"`
 	ID        string `json:"id"`
 	SessionID string `json:"session_id"`
 	Status    string `json:"status"`
@@ -217,5 +218,87 @@ func checkAllocationBoundary(t *testing.T, c *apitest.Client, session, owner str
 	}
 	for _, action := range []string{"ack", "fail"} {
 		managerRunnerRequest(t, c, registered.RunnerToken, "", name, http.MethodPost, base+url.PathEscape(session)+"/"+action, result, nil, http.StatusConflict, http.StatusForbidden)
+	}
+}
+
+// TestNativeThreeSessions holds all three sessions until all runtimes respond.
+func TestNativeThreeSessions(t *testing.T) {
+	pool, manager := os.Getenv("E2E_PARAM_POOL"), os.Getenv("E2E_PARAM_MANAGER_ID")
+	profile := os.Getenv("E2E_PARAM_SESSION_PROFILE_ID")
+	if os.Getenv("E2E_PARAM_LIVE_SESSION") != "true" || pool == "" || manager == "" || profile == "" {
+		t.Fatal("set live_session=true, pool, manager_id and session_profile_id")
+	}
+	c := client(t)
+	var inventory struct {
+		Managers []struct {
+			Online  bool `json:"online"`
+			Manager struct {
+				ID     string            `json:"id"`
+				Labels map[string]string `json:"labels"`
+			} `json:"manager"`
+		} `json:"session_managers"`
+	}
+	request(t, c, http.MethodGet, "/session-pools/status", nil, &inventory, http.StatusOK)
+	native := false
+	for _, m := range inventory.Managers {
+		if m.Manager.ID == manager && m.Online && m.Manager.Labels["type"] == "native" {
+			native = true
+		}
+	}
+	if !native {
+		t.Fatal("expected an online native manager")
+	}
+	tag := apitest.UniqueName()
+	var ids []string
+	for range 3 {
+		var created struct {
+			SessionID string `json:"session_id"`
+		}
+		request(t, c, http.MethodPost, "/start", map[string]any{
+			"scope": "user", "session_profile_id": profile, "tags": map[string]string{"e2e_run": tag},
+			"params": map[string]any{"pool": pool, "session_ttl": "15m", "oneshot": false},
+		}, &created, http.StatusOK, http.StatusCreated, http.StatusAccepted)
+		id := created.SessionID
+		if id == "" {
+			t.Fatal("missing session ID")
+		}
+		ids = append(ids, id)
+		t.Logf("created %s", id)
+		t.Cleanup(func() { deleteAndWaitForNoRunnerOwner(t, c, "/sessions/"+url.PathEscape(id), id, time.Minute) })
+	}
+	deadline := time.Now().Add(4 * time.Minute)
+	for _, id := range ids {
+		waitForSessionStatus(t, c, tag, id, time.Until(deadline), "active", "running", "stable")
+	}
+	for {
+		seen := map[string]bool{}
+		for _, id := range ids {
+			owners := runnerOwners(t, c, id)
+			if len(owners) > 1 {
+				t.Fatalf("multiple owners for %s", id)
+			}
+			if len(owners) == 0 || owners[0].Status != "running" {
+				continue
+			}
+			r := owners[0]
+			if r.ManagerID != manager || r.Pool != pool || r.ID == "" || seen[r.ID] {
+				t.Fatalf("unexpected owner for %s: %+v", id, r)
+			}
+			var runtime struct {
+				Status string `json:"status"`
+			}
+			err := c.Do(t.Context(), http.MethodGet, "/"+url.PathEscape(id)+"/status", nil, &runtime, http.StatusOK)
+			if err == nil && (runtime.Status == "stable" || runtime.Status == "running") {
+				seen[r.ID] = true
+			}
+		}
+		if len(seen) == 3 {
+			t.Logf("three responsive sessions on manager %s, runners %v", manager, seen)
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d of 3 runtimes responded", len(seen))
+		}
+		time.Sleep(2 * time.Second)
 	}
 }

@@ -1444,9 +1444,18 @@ func (c *SessionPoolController) claimRunnerAllocation(ctx echo.Context, stage *s
 		var allocation *core.Allocation
 		var found bool
 		claimErr := c.withRunnerPool(ctx.Request().Context(), runner.Pool, func(check context.Context) error {
+			*stage = "validate_poll_runner"
 			current, err := c.store.GetRunner(check, runner.ID)
-			if err != nil || !poll.matches(ctx.Request(), current) || !c.runnerSupply(check, current, poll.managerCredential, true) {
+			if err != nil || !poll.matches(ctx.Request(), current) {
 				return core.ErrUnauthorized
+			}
+			*stage = "validate_poll_supply"
+			if !c.runnerSupply(check, current, poll.managerCredential, true) {
+				return core.ErrUnauthorized
+			}
+			*stage = "poll_allocation"
+			if current.Status == core.RunnerClaiming {
+				*stage = "retry_allocation"
 			}
 			allocation, found, err = claim(core.WithRunnerClaim(core.WithRunnerFence(check, current), current), runner.Pool, runner.ID, 45*time.Second)
 			return err
@@ -1455,9 +1464,11 @@ func (c *SessionPoolController) claimRunnerAllocation(ctx echo.Context, stage *s
 			return sessionRunnerStoreError(claimErr)
 		}
 		if found {
+			*stage = "prepare_claim_route"
 			if err := c.prepareClaimRoute(ctx.Request().Context(), allocation, runner); err != nil {
 				return sessionRunnerStoreError(err)
 			}
+			*stage = "deliver_runner_settings"
 			grant := runnerSecretGrant{managerCredential: poll.managerCredential, request: ctx.Request(), id: allocation.AllocationID, session: allocation.SessionID, generation: allocation.Generation, lease: allocation.LeaseID, runner: runner.ID, manager: runner.ManagerID, pool: runner.Pool}
 			return c.deliverRunnerSettings(ctx, grant)
 		}

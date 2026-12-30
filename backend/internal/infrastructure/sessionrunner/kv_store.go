@@ -820,15 +820,22 @@ func (s *Store) ClaimNextAuthorized(ctx context.Context, pool, runnerID string, 
 	sort.Slice(candidates, func(i, j int) bool {
 		return candidates[i].allocation.CreatedAt.Before(candidates[j].allocation.CreatedAt)
 	})
+	retry := runner.Status == core.RunnerClaiming
 	for i := range candidates {
 		item := &candidates[i]
 		allocation := item.allocation
+		// A poll response can be lost after both records have committed.
+		// Never let a retry reserve another session or inherit an older registration.
+		if retry && (allocation.Status != core.AllocationLeased || allocation.RunnerID != runnerID ||
+			allocation.ManagerID != runner.ManagerID || allocation.RunnerRegistration != core.RegistrationDigest(runner)) {
+			continue
+		}
 		if allocation.SessionID == "" || item.record.Key != allocationName(allocation.SessionID) || !core.AllocationAllowed(ctx, runner, core.AllocationLeased, &allocation) || !runnerMatchesAllocation(runner, &allocation) {
 			continue
 		}
 		now := s.now()
 		claimable := allocation.Status == core.AllocationPending || (allocation.Status == core.AllocationLeased && !now.Before(allocation.LeaseExpiresAt))
-		if !claimable {
+		if !claimable && !retry {
 			continue
 		}
 		if grant := allocation.WorkloadIdentity; grant != nil {
@@ -843,15 +850,30 @@ func (s *Store) ClaimNextAuthorized(ctx context.Context, pool, runnerID string, 
 				continue
 			}
 		}
-		if err := s.changeRunnerStatus(ctx, runnerID, core.RunnerIdle, core.RunnerClaiming); err != nil {
-			if errors.Is(err, core.ErrConflict) {
-				return nil, false, nil
+		if retry && !claimable {
+			if err := s.checkClaimIsolation(ctx, &allocation, runner.ManagerID); err != nil {
+				return nil, false, err
 			}
-			return nil, false, err
+			// Replay without extending the deadline. Delivery rechecks the lease
+			// and runner before returning settings to the caller.
+			if err := s.attachAllocationSettings(ctx, &allocation); err != nil {
+				return nil, false, err
+			}
+			return &allocation, true, nil
 		}
+		if !retry {
+			if err := s.changeRunnerStatus(ctx, runnerID, core.RunnerIdle, core.RunnerClaiming); err != nil {
+				if errors.Is(err, core.ErrConflict) {
+					return nil, false, nil
+				}
+				return nil, false, err
+			}
+		}
+		// An expired retry uses the normal generation/token rotation below.
+		// Only roll back a reservation made by this call.
 		committed := false
 		defer func() {
-			if !committed {
+			if !retry && !committed {
 				_ = s.changeRunnerStatus(context.WithoutCancel(ctx), runnerID, core.RunnerClaiming, core.RunnerIdle)
 			}
 		}()
@@ -896,18 +918,8 @@ func (s *Store) ClaimNextAuthorized(ctx context.Context, pool, runnerID string, 
 		if err != nil || fresh.Status != core.RunnerClaiming || allocation.RunnerRegistration != core.RegistrationDigest(fresh) || !core.AllocationAllowed(ctx, fresh, core.AllocationLeased, &allocation) || !runnerMatchesAllocation(fresh, &allocation) {
 			return nil, false, core.ErrConflict
 		}
-		if _, pinned := allocation.Requirements[core.NativeIsolationLabel]; pinned {
-			// Legacy allocations without an authorized manager must never claim isolation.
-			if len(allocation.AuthorizedManagerIDs) == 0 || !core.ValidNativeIsolationLabels(allocation.Requirements) {
-				return nil, false, core.ErrUnauthorized
-			}
-			manager, err := s.GetManager(ctx, fresh.ManagerID)
-			if err != nil {
-				return nil, false, err
-			}
-			if manager.ID != fresh.ManagerID || !manager.Enabled || manager.Draining || !core.NativeIsolationMatches(allocation.Requirements, manager) {
-				return nil, false, core.ErrUnauthorized
-			}
+		if err := s.checkClaimIsolation(ctx, &allocation, fresh.ManagerID); err != nil {
+			return nil, false, err
 		}
 		if _, err := s.kv.Update(ctx, item.record); errors.Is(err, kvstore.ErrConflict) {
 			return nil, false, nil
@@ -924,6 +936,23 @@ func (s *Store) ClaimNextAuthorized(ctx context.Context, pool, runnerID string, 
 		return &allocation, true, nil
 	}
 	return nil, false, nil
+}
+
+func (s *Store) checkClaimIsolation(ctx context.Context, allocation *core.Allocation, managerID string) error {
+	if _, pinned := allocation.Requirements[core.NativeIsolationLabel]; pinned {
+		// Legacy allocations without an authorized manager must never claim isolation.
+		if len(allocation.AuthorizedManagerIDs) == 0 || !core.ValidNativeIsolationLabels(allocation.Requirements) {
+			return core.ErrUnauthorized
+		}
+		manager, err := s.GetManager(ctx, managerID)
+		if err != nil {
+			return err
+		}
+		if manager.ID != managerID || !manager.Enabled || manager.Draining || !core.NativeIsolationMatches(allocation.Requirements, manager) {
+			return core.ErrUnauthorized
+		}
+	}
+	return nil
 }
 
 func runnerMatchesAllocation(runner *core.Runner, allocation *core.Allocation) bool {
