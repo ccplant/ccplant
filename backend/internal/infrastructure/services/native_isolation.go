@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
@@ -35,6 +36,7 @@ type isolatedSession struct {
 	lease    *nativeisolation.Lease
 	token    string
 	parent   *sessionsettings.ParentRuntimeConfig
+	storage  *nativeStorageRelay
 }
 
 var isolatedID = regexp.MustCompile("^[a-zA-Z0-9_-]{1,96}$")
@@ -80,8 +82,8 @@ func (m *NativeSessionManager) createIsolated(ctx context.Context, id string, re
 		return nil, errors.New("invalid isolated allocation")
 	}
 	settings := *req.ProvisionSettings
-	if settings.Docker != nil && settings.Docker.Enabled || settings.Session.PersistenceEnabled || len(settings.Storages) > 0 {
-		return nil, errors.New("isolated sessions require ephemeral storage and no Docker")
+	if settings.Docker != nil && settings.Docker.Enabled || settings.Session.PersistenceEnabled {
+		return nil, errors.New("isolated sessions do not support session persistence or Docker")
 	}
 	iso := &isolatedSession{token: "L_" + rand.Text()}
 	if m.isolation.Egress != nil {
@@ -101,6 +103,11 @@ func (m *NativeSessionManager) createIsolated(ctx context.Context, id string, re
 		local.Token = iso.token
 		local.CheckpointToken = ""
 		settings.ParentRuntime = &local
+	}
+	if len(settings.Storages) > 0 {
+		if err := iso.configureStorage(&settings); err != nil {
+			return nil, err
+		}
 	}
 	copyReq := *req
 	copyReq.ProvisionSettings = &settings
@@ -219,6 +226,10 @@ func (m *NativeSessionManager) isolatedHandler(s *NativeSession, revision string
 		m.mu.RLock()
 		active := m.sessions[id] == s && m.provisionRequests[id] != nil
 		m.mu.RUnlock()
+		if active && s.isolation.storage != nil && strings.HasPrefix(r.URL.Path, "/storages/") {
+			s.isolation.storage.ServeHTTP(w, r)
+			return
+		}
 		if !active || r.URL.RawPath != "" || r.URL.EscapedPath() != r.URL.Path {
 			deny()
 			return

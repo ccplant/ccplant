@@ -1477,7 +1477,7 @@ scenarios:
       agent_type: codex-acp
   - id: api.session.native-isolation
     category: session
-    description: Linux の Native Manager で同時セッションの UID、名前空間、データ、通信の分離と削除後の子プロセス回収、UID 再利用を検証する
+    description: Linux の Native Manager で同時セッションの UID、名前空間、データ、通信の分離と削除後の子プロセス回収、UID 再利用、ストレージ同期と再作成時の復元を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestNativeIsolation

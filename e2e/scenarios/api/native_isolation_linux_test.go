@@ -5,9 +5,11 @@ package api_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -70,6 +72,23 @@ func serveIsolationProbe(t *testing.T, marker, address string) {
 		isolationCheck(t, err)
 		isolationCheck(t, f.Close())
 		isolationCheck(t, os.WriteFile(dir+"/marker-"+marker, []byte(marker), 0600))
+	}
+	if marker == "initial" || marker == "recreated" {
+		for _, name := range []string{".agents/skills", ".memory"} {
+			file := "/session/home/" + name + "/sample.txt"
+			data, err := os.ReadFile(file)
+			isolationCheck(t, err)
+			want := "original"
+			if marker == "recreated" {
+				want = "updated"
+			}
+			if string(data) != want || os.Getenv("AGENTAPI_KEY") != "" {
+				t.Fatal("unexpected storage or credentials")
+			}
+			if marker == "initial" {
+				isolationCheck(t, os.WriteFile(file, []byte("updated"), 0600))
+			}
+		}
 	}
 	child := exec.Command(probePath, probeTest, "--", "detached", marker)
 	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -135,7 +154,7 @@ func serveIsolationProbe(t *testing.T, marker, address string) {
 	isolationCheck(t, http.Serve(listener, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		result := report
 		result.Error = check()
-		if marker == "remote" && result.Error == "" {
+		if (marker == "initial" || marker == "recreated") && result.Error == "" {
 			_ = json.NewEncoder(w).Encode(map[string]string{"status": "stable"})
 			return
 		}
@@ -245,30 +264,41 @@ func TestNativeIsolation(t *testing.T) {
 	if err != nil || !strings.HasSuffix(strings.TrimSpace(string(out)), " "+version) {
 		t.Fatal("ccplant --version failed or mismatched")
 	}
-	parent := &isolationParent{t: t}
+	parent := &isolationParent{t: t, files: map[string]string{"skills": "original", "notes": "original"}}
 	server := httptest.NewServer(parent)
 	t.Cleanup(server.Close)
 	api, address := startIsolationManagerWithParent(t, ctx, root, home, helper, binary, tools, manager, first, nil, server.URL, "native-test", "--cgroup", pool)
 	runIsolationSessions(t, ctx, api, pool, first, address)
-	t.Run("remote-allocation", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-		defer cancel()
-		parent.mu.Lock()
-		parent.wrapper = fmt.Sprintf("exec %s %s -- remote %s {{ .Command }}", probePath, probeTest, address)
-		parent.mu.Unlock()
-		var runner string
-		awaitNative(t, ctx, "runner ack, stable public runtime status and response frame", func() bool {
+	var previous string
+	for _, marker := range []string{"initial", "recreated"} {
+		t.Run("remote-allocation-"+marker, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+			defer cancel()
 			parent.mu.Lock()
-			defer parent.mu.Unlock()
-			if parent.failed {
-				t.Fatal("remote allocation failed")
+			parent.wrapper = fmt.Sprintf("exec %s %s -- %s %s {{ .Command }}", probePath, probeTest, marker, address)
+			parent.mu.Unlock()
+			var runner string
+			awaitNative(t, ctx, "runner acknowledgement, stable runtime, response frame and storage sync", func() bool {
+				parent.mu.Lock()
+				defer parent.mu.Unlock()
+				if parent.failed {
+					t.Fatal("remote allocation failed")
+				}
+				runner = parent.runner
+				return parent.acked && parent.stable && parent.framed && parent.files["skills"] == "updated" && parent.files["notes"] == "updated"
+			})
+			if runner == previous {
+				t.Fatal("reused deleted runner")
 			}
-			runner = parent.runner
-			return parent.acked && parent.stable && parent.framed
+			previous = runner
+			_, err := api.call(ctx, "DELETE", sessions+"/"+runner, nil, 204)
+			isolationCheck(t, err)
+			parent.mu.Lock()
+			parent.wrapper, parent.runner = "", ""
+			parent.acked, parent.stable, parent.sent, parent.framed = false, false, false, false
+			parent.mu.Unlock()
 		})
-		_, err := api.call(ctx, "DELETE", sessions+"/"+runner, nil, 204)
-		isolationCheck(t, err)
-	})
+	}
 }
 
 func runIsolationSessions(t *testing.T, ctx context.Context, api isolationAPI, pool string, first int, address string) {
@@ -389,6 +419,7 @@ func detachedChild(t *testing.T, group, marker string) int {
 // Offer one slot only after the local isolation checks have released both UIDs.
 // The real runner worker constructs parent_runtime from the allocation.
 type isolationParent struct {
+	files                               map[string]string
 	t                                   *testing.T
 	mu                                  sync.Mutex
 	wrapper, runner                     string
@@ -415,6 +446,36 @@ func (p *isolationParent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if strings.HasPrefix(r.URL.Path, "/storages/") {
+		if r.Header.Get("Authorization") != "Bearer synthetic-storage" {
+			reject()
+			return
+		}
+		const base = "/storages/data/files"
+		if r.Method == "GET" && r.URL.Path == base && r.URL.RawQuery == "include_deleted=true" {
+			fmt.Fprint(w, `{"revision":1,"files":[]}`)
+			return
+		}
+		for name, value := range p.files {
+			if r.URL.Path != base+"/"+name+"/sample.txt" {
+				continue
+			}
+			if r.Method == "GET" {
+				fmt.Fprint(w, value)
+				return
+			}
+			if r.Method == "PUT" {
+				data, err := io.ReadAll(io.LimitReader(r.Body, 16))
+				if err == nil && string(data) == "updated" {
+					p.files[name] = "updated"
+					w.WriteHeader(204)
+					return
+				}
+			}
+		}
+		reject()
+		return
+	}
 	switch r.Method + " " + r.URL.Path {
 	case "POST /internal/session-managers/native-test/heartbeat":
 		if p.wrapper != "" && p.runner == "" {
@@ -437,6 +498,20 @@ func (p *isolationParent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reject()
 			return
 		}
+		attachments := []map[string]any{}
+		for name, data := range p.files {
+			mount := "/home/agentapi/.memory"
+			if name == "skills" {
+				mount = "/home/agentapi/.agents/skills"
+			}
+			attachments = append(attachments, map[string]any{
+				"kind": "object_snapshot", "storage_id": "data", "storage_path": name,
+				"mount_path": mount, "revision": 1,
+				"files": []map[string]any{{
+					"path": "sample.txt", "mode": 0600, "digest": fmt.Sprintf("%x", sha256.Sum256([]byte(data))),
+				}},
+			})
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"allocation": map[string]any{
 				"session_id": public, "runner_id": p.runner, "manager_id": "native-test", "generation": 7,
@@ -444,8 +519,10 @@ func (p *isolationParent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			},
 			"lease_id": "lease", "runtime_token": "synthetic-runtime",
 			"settings": map[string]any{
-				"session": map[string]string{"id": public, "user_id": "native-remote", "agent_type": "pi"},
-				"startup": map[string]string{"command_wrapper_template": p.wrapper},
+				"env":      map[string]string{"AGENTAPI_KEY": "synthetic-storage"},
+				"storages": attachments,
+				"session":  map[string]string{"id": public, "user_id": "native-remote", "agent_type": "pi"},
+				"startup":  map[string]string{"command_wrapper_template": p.wrapper},
 			},
 		})
 	case "POST " + allocations + public + "/ack":
