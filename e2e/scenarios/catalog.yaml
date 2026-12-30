@@ -1495,6 +1495,16 @@ scenarios:
     capabilities: [native-session-manager, disposable-darwin-root]
     parameters:
       live_session: true
+  - id: api.session.native-runner-cycle
+    category: session
+    description: Linux Native Manager で 401 後の再登録とセッション作成・削除・再作成を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestNativeRunnerCycle
+    timeout: 3m
+    capabilities: [native-session-manager]
+    parameters:
+      live_session: true
   - id: api.session.native-state-machine
     category: session
     description: Native manager の session log 経路を確認し、終了中に再起動してプロセス、保存状態、proxy route が消失することを確認する

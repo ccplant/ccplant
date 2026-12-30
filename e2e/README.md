@@ -585,3 +585,5 @@ umask 022
 試験は実際の helper、非特権 Native Manager、provisioner を起動し、専用の `isoprobe` を `tools/bin/isoprobe` にコピーし、コマンドラッパー経由で Unix ソケット上の模擬エージェントとして実行します。接続トークンは毎回生成します。同一所有者の A/B 間で HOME、TMPDIR、作業ディレクトリのマーカーを照合し、相手の絶対パスの読み書き、相手プロセスへのシグナル権限確認、ホストのループバックへの接続が拒否されることを検証します。A の削除後、setsid した子を含むプロセスと作業領域の消滅、B の応答、A の UID を再利用した C に古いマーカーがないことを確認します。
 
 前提条件や sandbox の検証に失敗すると試験も失敗します。trusted モードへの切り替えはありません。終了時にセッション、起動したプロセス、一時領域を回収します。helper の恒久ロックは保持します。回収失敗やタイムアウト時は対象の UID/GID を再利用せず、隔離された作業領域と helper の管理記録を保全してください。
+
+`api.session.native-runner-cycle` は Linux 上で `E2E_NATIVE_CCPLANT_BINARY` と `E2E_PARAM_LIVE_SESSION=true` を使用します。ローカルの親 API 役が最初の登録を失効させ、実際の Native Manager と provisioner でテスト用エージェントを2回起動・削除します。外部モデルや既存のプールは使用しません。

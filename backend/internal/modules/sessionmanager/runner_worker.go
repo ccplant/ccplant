@@ -195,12 +195,17 @@ func (w *RunnerWorker) runSlotOnce(ctx context.Context, pool string) {
 	}
 	var observer heartbeat.Observer
 	for ctx.Err() == nil {
-		claim, ok, err := w.claim(ctx, runnerID, runnerToken, pool, &observer)
+		claim, status, err := w.claim(ctx, runnerID, runnerToken, pool, &observer)
+		// Session deletion can revoke a registration while this slot is polling.
+		// Release the slot so reconciliation can register a fresh runner.
+		if status == http.StatusUnauthorized {
+			return
+		}
 		if err != nil {
 			sleepOrDone(ctx, 3*time.Second)
 			continue
 		}
-		if !ok {
+		if status != http.StatusOK {
 			continue
 		}
 		if claim.Settings == nil || claim.RuntimeToken == "" || claim.Allocation.SessionID == "" {
@@ -236,7 +241,7 @@ func (w *RunnerWorker) register(ctx context.Context, id, pool string) (string, e
 	err := w.managerRequest(ctx, http.MethodPost, "/internal/session-runners/register", map[string]string{"runner_id": id, "pool": pool}, &out)
 	return out.RunnerToken, err
 }
-func (w *RunnerWorker) claim(ctx context.Context, id, token, pool string, observer *heartbeat.Observer) (*nativeClaim, bool, error) {
+func (w *RunnerWorker) claim(ctx context.Context, id, token, pool string, observer *heartbeat.Observer) (*nativeClaim, int, error) {
 	started := time.Now()
 	u := w.upstream + "/internal/session-runners/allocations/next?wait=30s&pool=" + url.QueryEscape(pool)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -246,7 +251,7 @@ func (w *RunnerWorker) claim(ctx context.Context, id, token, pool string, observ
 	}
 	var out nativeClaim
 	status, err := observer.Send(ctx, w.client, req, err, heartbeat.RunnerPoll, id, started, &out)
-	return &out, status == http.StatusOK && err == nil, err
+	return &out, status, err
 }
 func (w *RunnerWorker) complete(ctx context.Context, id, token, sessionID, leaseID, allocationID string, generation int64, action string) error {
 	raw, _ := json.Marshal(map[string]any{"allocation_id": allocationID, "generation": generation, "lease_id": leaseID})

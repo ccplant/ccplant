@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/stretchr/testify/require"
 	sessionrunnercore "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	infrasessionrunner "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/sessionrunner"
@@ -92,5 +94,43 @@ func TestAllocationCountsTowardQuota(t *testing.T) {
 		if allocationCountsTowardQuota(status) {
 			t.Errorf("status %q should not count toward quota", status)
 		}
+	}
+}
+
+type runnerDeleteConflict struct {
+	sessionrunnercore.Store
+	conflict bool
+}
+
+func (s *runnerDeleteConflict) DeleteRunner(ctx context.Context, id string) error {
+	if s.conflict {
+		s.conflict = false
+		return sessionrunnercore.ErrConflict
+	}
+	return s.Store.DeleteRunner(ctx, id)
+}
+
+func TestDeleteSessionPoolAllocationRemovesOnlyAssignedRunner(t *testing.T) {
+	ctx := context.Background()
+	store := infrasessionrunner.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
+	server := &Server{sessionRunnerStore: &runnerDeleteConflict{Store: store, conflict: true}}
+	var previous *portrepos.SessionRoute
+	for _, id := range []string{"first", "second"} {
+		r := &sessionrunnercore.Runner{ID: id, ManagerID: "manager", Pool: "linux"}
+		require.NoError(t, store.CreateRunner(ctx, r))
+		require.NoError(t, store.Enqueue(ctx, &sessionrunnercore.Allocation{SessionID: "session", Pool: r.Pool}))
+		claim := sessionrunnercore.WithRunnerClaim(sessionrunnercore.WithRunnerFence(ctx, r), r)
+		a, found, err := store.ClaimNext(claim, r.Pool, id, time.Minute)
+		require.NoError(t, err)
+		require.True(t, found)
+		if previous != nil {
+			require.Error(t, server.deleteSessionPoolAllocation(ctx, "session", previous))
+			_, err = store.GetRunner(ctx, id)
+			require.NoError(t, err)
+		}
+		previous = &portrepos.SessionRoute{SessionID: a.SessionID, Pool: a.Pool, ManagerID: a.ManagerID, RemoteSessionID: id, AllocationID: a.AllocationID, Generation: a.Generation, RuntimeTokenHash: a.RuntimeTokenHash}
+		require.NoError(t, server.DeleteSessionPoolAllocation(ctx, a.SessionID))
+		_, err = store.GetRunner(ctx, id)
+		require.ErrorIs(t, err, sessionrunnercore.ErrNotFound)
 	}
 }

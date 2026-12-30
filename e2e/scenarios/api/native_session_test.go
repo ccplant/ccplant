@@ -14,12 +14,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -28,28 +30,40 @@ import (
 )
 
 func TestNativeSessionStateMachine(t *testing.T) {
+	runNativeSession(t, false)
+}
+
+func TestNativeRunnerCycle(t *testing.T) {
+	runNativeSession(t, true)
+}
+
+func runNativeSession(t *testing.T, runnerCycle bool) {
 	binary := os.Getenv("E2E_NATIVE_CCPLANT_BINARY")
 	version := os.Getenv("E2E_NATIVE_EXPECTED_VERSION")
-	if binary == "" || version == "" || os.Getenv("E2E_PARAM_LIVE_SESSION") != "true" {
-		t.Fatal("set E2E_NATIVE_CCPLANT_BINARY, E2E_NATIVE_EXPECTED_VERSION and E2E_PARAM_LIVE_SESSION=true")
+	if binary == "" || os.Getenv("E2E_PARAM_LIVE_SESSION") != "true" {
+		t.Fatal("set E2E_NATIVE_CCPLANT_BINARY and E2E_PARAM_LIVE_SESSION=true")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	var health struct {
-		Status  string `json:"status"`
-		Version string `json:"version"`
+	if !runnerCycle {
+		if version == "" {
+			t.Fatal("set E2E_NATIVE_EXPECTED_VERSION")
+		}
+		var health struct {
+			Status  string `json:"status"`
+			Version string `json:"version"`
+		}
+		if err := client(t).Do(ctx, "GET", "/health", nil, &health, http.StatusOK); err != nil {
+			t.Fatal(err)
+		}
+		if health.Status != "ok" || health.Version != version {
+			t.Fatalf("preview health = %+v, want version %s", health, version)
+		}
+		out, err := exec.CommandContext(ctx, binary, "--version").CombinedOutput()
+		if err != nil || !strings.HasSuffix(strings.TrimSpace(string(out)), " "+version) {
+			t.Fatalf("native binary version = %q, err = %v, want %s", out, err, version)
+		}
 	}
-	if err := client(t).Do(ctx, "GET", "/health", nil, &health, http.StatusOK); err != nil {
-		t.Fatal(err)
-	}
-	if health.Status != "ok" || health.Version != version {
-		t.Fatalf("preview health = %+v, want version %s", health, version)
-	}
-	out, err := exec.CommandContext(ctx, binary, "--version").CombinedOutput()
-	if err != nil || !strings.HasSuffix(strings.TrimSpace(string(out)), " "+version) {
-		t.Fatalf("native binary version = %q, err = %v, want %s", out, err, version)
-	}
-
 	// Adopt the fixture and provisioner when deliberately crashing the daemon.
 	// This also permits test execution in containers without a reaping PID 1.
 	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
@@ -76,15 +90,6 @@ func TestNativeSessionStateMachine(t *testing.T) {
 	_ = listener.Close()
 	base := "http://" + address
 	config := filepath.Join(root, "manager.json")
-	cfg, err := json.Marshal(map[string]string{
-		"listen": address, "upstream_url": base, "connection_token": token, "state_dir": stateDir, "binary_path": binary,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(config, cfg, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	testExe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -93,6 +98,30 @@ func TestNativeSessionStateMachine(t *testing.T) {
 	// The real provisioner invokes this HTTP-only agent through its normal
 	// command wrapper, so no model provider or credentials are needed.
 	if err := os.WriteFile(fixture, []byte("#!/bin/sh\nexport E2E_NATIVE_AGENT_FIXTURE=1\nexec "+shellQuote(testExe)+" -test.run '^$'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	payload, err := json.Marshal(map[string]any{
+		"session": map[string]string{"user_id": "e2e-native", "agent_type": "pi"},
+		"startup": map[string]string{"command_wrapper_template": "exec " + shellQuote(fixture) + " {{ .Command }}"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	upstream, managerID := base, ""
+	var ready <-chan string
+	if runnerCycle {
+		parent, acks := nativeRunnerParent(t, payload)
+		upstream, managerID, ready = parent.URL, "manager", acks
+	}
+	cfg, err := json.Marshal(map[string]string{
+		"listen": address, "upstream_url": upstream, "manager_id": managerID, "connection_token": token, "state_dir": stateDir, "binary_path": binary,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, cfg, 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -176,12 +205,49 @@ func TestNativeSessionStateMachine(t *testing.T) {
 	startDaemon()
 
 	const sessions = "/api/v1/sessions"
-	payload, err := json.Marshal(map[string]any{
-		"session": map[string]string{"user_id": "e2e-native", "agent_type": "pi"},
-		"startup": map[string]string{"command_wrapper_template": "exec " + shellQuote(fixture) + " {{ .Command }}"},
-	})
-	if err != nil {
-		t.Fatal(err)
+	if runnerCycle {
+		var previous string
+		for range 2 {
+			var id string
+			select {
+			case id = <-ready:
+			case <-ctx.Done():
+				t.Fatal("waiting for runner acknowledgement", ctx.Err())
+			}
+			if id == "" || id == previous {
+				t.Fatalf("invalid replacement runner %q", id)
+			}
+			previous = id
+			sessionRoot = filepath.Join(stateDir, "sessions", id)
+			var state struct{ PID int }
+			data, err := os.ReadFile(filepath.Join(sessionRoot, "runtime", "state.json"))
+			if err != nil || json.Unmarshal(data, &state) != nil || state.PID <= 0 {
+				t.Fatal("missing runner PID")
+			}
+			pgid = state.PID
+			route := "/" + id + "/status"
+			awaitNative(t, ctx, "runner route ready", func() bool {
+				status, data, _ := call("GET", route, nil)
+				return status == 200 && string(data) == "native-agent-fixture"
+			})
+			if err := os.WriteFile(filepath.Join(sessionRoot, "runtime", "release-fixture"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			func() {
+				stopReaper := startNativeReaper(pgid)
+				defer stopReaper()
+				requireStatus("DELETE", sessions+"/"+id, nil, 204)
+			}()
+			awaitNative(t, ctx, "runner removal", func() bool {
+				reapNativeFixtureGroup(pgid)
+				_, err := os.Stat(sessionRoot)
+				return errors.Is(err, os.ErrNotExist) && errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH)
+			})
+			pgid = 0
+			requireStatus("GET", sessions+"/"+id, nil, 404)
+			requireStatus("GET", route, nil, 404)
+		}
+		return
 	}
 	var created struct {
 		ID string `json:"session_id"`
@@ -243,27 +309,13 @@ func TestNativeSessionStateMachine(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	done := make(chan struct{})
-	reaperDone := make(chan struct{})
 	releaseErr := make(chan error, 1)
 	release := time.AfterFunc(750*time.Millisecond, func() {
 		releaseErr <- os.WriteFile(filepath.Join(sessionRoot, "runtime", "release-fixture"), nil, 0o600)
 	})
 	defer release.Stop()
-	go func() {
-		defer close(reaperDone)
-		tick := time.NewTicker(25 * time.Millisecond)
-		defer tick.Stop()
-		for {
-			reapNativeFixtureGroup(pgid)
-			select {
-			case <-done:
-				return
-			case <-tick.C:
-			}
-		}
-	}()
-	defer func() { close(done); <-reaperDone }()
+	stopReaper := startNativeReaper(pgid)
+	defer stopReaper()
 	startDaemon()
 	select {
 	case err := <-releaseErr:
@@ -289,6 +341,25 @@ func TestNativeSessionStateMachine(t *testing.T) {
 
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
+}
+
+func startNativeReaper(pgid int) func() {
+	done := make(chan struct{})
+	reaperDone := make(chan struct{})
+	go func() {
+		defer close(reaperDone)
+		tick := time.NewTicker(25 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			reapNativeFixtureGroup(pgid)
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+	return func() { close(done); <-reaperDone }
 }
 
 func reapNativeFixtureGroup(pgid int) {
@@ -335,4 +406,65 @@ func runNativeSessionAgentFixture() error {
 		time.Sleep(25 * time.Millisecond)
 	}
 	return nil
+}
+
+// Exercise the real daemon and provisioner against a single-slot parent.
+// Revoke the initial idle runner before offering either allocation.
+func nativeRunnerParent(t *testing.T, settings json.RawMessage) (*httptest.Server, <-chan string) {
+	ready := make(chan string, 2)
+	var mu sync.Mutex
+	var current string
+	registrations := 0
+	parent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/internal/session-managers/manager/heartbeat":
+			fmt.Fprint(w, `{"pools":[{"pool":"native","enabled":true,"min_idle":1,"max_runners":1}]}`)
+		case "/internal/session-runners/register":
+			var body struct {
+				ID string `json:"runner_id"`
+			}
+			if json.NewDecoder(r.Body).Decode(&body) != nil || body.ID == "" || body.ID == current {
+				t.Error("expected fresh runner registration")
+				w.WriteHeader(400)
+				return
+			}
+			registrations++
+			current = body.ID
+			_ = json.NewEncoder(w).Encode(map[string]string{"runner_token": "token-" + current})
+		case "/internal/session-runners/allocations/next":
+			if r.Header.Get("X-Session-Runner-ID") != current || r.Header.Get("Authorization") != "Bearer token-"+current {
+				t.Error("stale runner credentials")
+				w.WriteHeader(401)
+				return
+			}
+			if registrations == 1 {
+				w.WriteHeader(401)
+				return
+			}
+			if registrations > 3 {
+				w.WriteHeader(204)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"allocation": map[string]any{"session_id": "public-" + current, "runner_id": current, "manager_id": "manager", "allocation_id": "allocation-" + current, "generation": 1},
+				"settings":   settings, "lease_id": "lease", "runtime_token": "runtime",
+			})
+		case "/internal/session-runners/allocations/public-" + current + "/ack":
+			select {
+			case ready <- current:
+			default:
+				t.Error("duplicate ack")
+			}
+			w.WriteHeader(204)
+		default:
+			if strings.HasSuffix(r.URL.Path, "/fail") {
+				t.Error("runner failed to create session")
+			}
+			w.WriteHeader(204)
+		}
+	}))
+	t.Cleanup(parent.Close)
+	return parent, ready
 }

@@ -141,3 +141,46 @@ func TestNativeRunnerAdmission(t *testing.T) {
 	a.Generation = 0
 	require.False(t, isolated.admitNativeClaim(c, "runner"))
 }
+
+func TestRunnerWorkerReplacesRevokedRegistration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var ids, polls []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/internal/session-runners/register":
+			var body map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+				return
+			}
+			id := body["runner_id"]
+			ids = append(ids, id)
+			_ = json.NewEncoder(w).Encode(map[string]string{"runner_token": "token-" + id})
+		case "/internal/session-runners/allocations/next":
+			id := r.Header.Get("X-Session-Runner-ID")
+			if r.Header.Get("Authorization") != "Bearer token-"+id {
+				t.Error("wrong runner credential")
+			}
+			polls = append(polls, id)
+			if len(polls) == 1 {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	worker := NewRunnerWorker(&directCreateRecorder{}, server.URL, "manager", "manager-token")
+	for range 2 {
+		worker.idle["native"]++
+		worker.runSlotOnce(ctx, "native")
+		require.Zero(t, worker.idle["native"])
+	}
+	server.Close()
+	require.NoError(t, ctx.Err())
+	require.Len(t, ids, 2)
+	require.NotEqual(t, ids[0], ids[1])
+	require.Equal(t, []string{ids[0], ids[0], ids[1]}, polls)
+}

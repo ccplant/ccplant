@@ -2115,7 +2115,18 @@ func (s *Server) deleteSessionPoolAllocation(ctx context.Context, sessionID stri
 		return err
 	}
 	if registered != nil {
-		_ = s.sessionRunnerStore.DeleteRunner(sessionrunnercore.WithRunnerFence(ctx, registered), registered.ID)
+		// A final poll may update LastSeen between the store read and delete.
+		// Keep the original registration fence on every retry.
+		fenced := sessionrunnercore.WithRunnerFence(ctx, registered)
+		for range 3 {
+			err = s.sessionRunnerStore.DeleteRunner(fenced, registered.ID)
+			if !errors.Is(err, sessionrunnercore.ErrConflict) {
+				break
+			}
+		}
+		if err != nil && !errors.Is(err, sessionrunnercore.ErrNotFound) {
+			return fmt.Errorf("delete allocated runner %s: %w", registered.ID, err)
+		}
 	}
 	return nil
 }
