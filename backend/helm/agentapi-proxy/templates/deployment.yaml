@@ -207,6 +207,10 @@ spec:
             - name: OTEL_TRACES_SAMPLER_ARG
               value: {{ dig "tracesSamplerArg" "1.0" $openTelemetry | quote }}
             {{- end }}
+            {{- if $worker.enabled }}
+            # Match worker-deployment even when the API has no service account mount.
+            - {name: AGENTAPI_SCHEDULE_WORKER_NAMESPACE, value: {{ .Release.Namespace | quote }}}
+            {{- end }}
             - name: AGENTAPI_KV_STORE_NAMESPACE
               value: {{ dig "namespace" "default" $apiKV | quote }}
             {{- $kvPrimaryBackend := dig "primary" "backend" "" $apiKV }}

@@ -2,6 +2,19 @@ package config
 
 import "testing"
 
+func TestProductionWorkerLeaseNamespace(t *testing.T) {
+	var c Config
+	c.KVStore.Namespace = "agentapi-ui"
+	t.Setenv("FLY_APP_NAME", "ccplant-api-production")
+	if got := c.WorkerLeaseNamespace(); got != "agentapi-ui" {
+		t.Fatalf("production lease namespace = %q", got)
+	}
+	c.ScheduleWorker.Namespace = "explicit"
+	if got := c.WorkerLeaseNamespace(); got != "explicit" {
+		t.Fatalf("explicit lease namespace = %q", got)
+	}
+}
+
 func TestWorkerLeaseNamespace(t *testing.T) {
 	var c Config
 	c.KubernetesSession.Namespace = "cluster"

@@ -397,6 +397,14 @@ assert_contains 'name: AGENTAPI_SESSION_COUNT_DATABASE_URL' "$TMP_DIR/session-co
 # pure-Go ccplant image for all non-API roles.
 assert_contains 'image: "ghcr.io/ccplant/ccplant-api:1.173.0"' "$TMP_DIR/ccplant-default.yaml"
 
+# The API validates both schedule and TTL lease keys against this namespace.
+for deployment in deployment worker-deployment; do
+  "$HELM_BIN" template ccplant "$REPO_ROOT/backend/helm/agentapi-proxy" \
+    -f "$REPO_ROOT/dev/k3s/values.yaml" --namespace ccplant-dev \
+    --show-only "templates/$deployment.yaml" >"$TMP_DIR/$deployment.yaml"
+  assert_contains 'name: AGENTAPI_SCHEDULE_WORKER_NAMESPACE, value: "ccplant-dev"' "$TMP_DIR/$deployment.yaml"
+done
+
 "$HELM_BIN" template backend-worker-default "$REPO_ROOT/backend/helm/agentapi-proxy" \
   --show-only templates/worker-deployment.yaml \
   --set worker.enabled=true \
