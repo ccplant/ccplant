@@ -1495,6 +1495,19 @@ scenarios:
     capabilities: [native-session-manager, disposable-darwin-root]
     parameters:
       live_session: true
+  - id: api.session.native-three-sessions
+    category: session
+    description: 同一 Native Manager の異なる Runner で3件を同時に維持し各 runtime の応答を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestNativeThreeSessions
+    timeout: 10m
+    capabilities: [native-session-manager, session-runner-admin-inventory]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_id: ""
+      session_profile_id: ""
   - id: api.session.native-runner-cycle
     category: session
     description: Linux Native Manager で 401 後の再登録とセッション作成・削除・再作成を検証する

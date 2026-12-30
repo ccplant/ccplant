@@ -589,3 +589,5 @@ umask 022
 前提条件や sandbox の検証に失敗すると試験も失敗します。trusted モードへの切り替えはありません。終了時にセッション、起動したプロセス、一時領域を回収します。helper の恒久ロックは保持します。回収失敗やタイムアウト時は対象の UID/GID を再利用せず、隔離された作業領域と helper の管理記録を保全してください。
 
 `api.session.native-runner-cycle` は Linux 上で `E2E_NATIVE_CCPLANT_BINARY` と `E2E_PARAM_LIVE_SESSION=true` を使用します。ローカルの親 API 役が最初の登録を失効させ、実際の Native Manager と provisioner でテスト用エージェントを2回起動・削除します。外部モデルや既存のプールは使用しません。
+
+`api.session.native-three-sessions` は E2E_PARAM_LIVE_SESSION=true、E2E_PARAM_POOL、E2E_PARAM_MANAGER_ID、E2E_PARAM_SESSION_PROFILE_ID を指定します。管理者権限で対象の Native Manager と Runner を確認し、個人プロファイルで実セッションを3件起動します。全件の稼働中にそれぞれの /status 応答を確認し、作成した3件を削除して Runner の紐付けが消えることを確認します。
