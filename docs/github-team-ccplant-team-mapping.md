@@ -333,7 +333,7 @@ connection-aware にするため、`GitHubTeamMembership` に少なくとも `Co
 
 パターン照合は既存の `matchTeamPattern` と同じ意味になる共通 `teampattern` package に切り出す。config validation、Team reconciler、認証時 resolver が同じコンパイル済み matcher を利用し、実装差による権限漏れを防ぐ。binding 数に比例した毎回の全走査を避けるため、connection ID と完全一致 organization を第一キーに index 化し、wildcard organization の matcher だけを別リストで評価する。
 
-認可側では `TeamScope.Teams` と各 resource の `team_id` を principal ID に統一する。UI の選択肢には key/display name を表示し、送信値には principal ID を使う。セッション、schedule、webhook、SlackBot、memory、settings、profile、sandbox policy、API token、service account の Team ID はすべて同じ resolver を通す。
+認可側では `TeamScope.Teams` と各 resource の `team_id` を principal ID に統一する。UI の選択肢には key/display name を表示し、送信値には principal ID を使う。セッション、schedule、webhook、SlackBot、settings、profile、sandbox policy、API token、service account の Team ID はすべて同じ resolver を通す。
 
 ## 移行計画
 
@@ -355,7 +355,7 @@ connection-aware にするため、`GitHubTeamMembership` に少なくとも `Co
 5. Kubernetes `resourceVersion` または KV transaction を使って compare-and-swap で保存する。競合時は自分の候補 ULID を破棄して再取得し、先に保存された principal ID を正とする。
 6. 既存 resource の `team_id: test/cc-users` はそのまま残し、compatibility resolver が canonical principal ID に変換して認可する。
 
-この adoption は in-place schema upgrade であり、旧 TeamConfig Secret や Team-scoped resource を削除・再作成しない。したがって、過去の session、settings、memory、schedule、webhook、SlackBot、profile、sandbox policy、API token、service account は消えず、同じ Team から参照できる。
+この adoption は in-place schema upgrade であり、旧 TeamConfig Secret や Team-scoped resource を削除・再作成しない。したがって、過去の session、settings、schedule、webhook、SlackBot、profile、sandbox policy、API token、service account は消えず、同じ Team から参照できる。
 
 途中で処理が失敗した場合は TeamConfig を再取得する。principal ID が保存済みならその ULID を再利用し、未保存なら新しい候補 ULID で compare-and-swap を再試行する。binding の追加まで完了していない Team は `migration_status: pending` として扱い、既存の旧認可経路は維持する。migration 完了前に旧 Team ID の読み取りを無効化してはならない。
 

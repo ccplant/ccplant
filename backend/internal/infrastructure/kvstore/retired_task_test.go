@@ -138,10 +138,10 @@ func TestRetiredTaskNativeConfigMap(t *testing.T) {
 	_, err = cms.Apply(ctx, nil, metav1.ApplyOptions{})
 	require.ErrorIs(t, err, ErrAccessDenied)
 	require.ErrorIs(t, cms.DeleteCollection(ctx, metav1.DeleteOptions{}, metav1.ListOptions{}), ErrAccessDenied)
-	other := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "ordinary", Namespace: "test", Labels: map[string]string{"agentapi.proxy/type": "memory"}}}
+	other := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "ordinary", Namespace: "test", Labels: map[string]string{"agentapi.proxy/type": "sandbox-domains"}}}
 	_, err = cms.Create(ctx, other, metav1.CreateOptions{})
 	require.NoError(t, err)
-	list, err := cms.List(ctx, metav1.ListOptions{LabelSelector: "agentapi.proxy/type in (memory,task)"})
+	list, err := cms.List(ctx, metav1.ListOptions{LabelSelector: "agentapi.proxy/type in (sandbox-domains,task)"})
 	require.NoError(t, err)
 	require.Len(t, list.Items, 1)
 	require.Equal(t, "ordinary", list.Items[0].Name)

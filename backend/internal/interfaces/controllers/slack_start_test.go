@@ -65,7 +65,7 @@ func TestSlackWorkerUsesNormalStartAPI(t *testing.T) {
 		InitialMessage: "Investigate", AgentType: "codex", Model: "test-model",
 		SlackParams:      &entities.SlackParams{Channel: "channel", ThreadTS: "123.45", BotTokenSecretName: "custom-bot"},
 		RepoInfo:         &entities.RepositoryInfo{FullName: "org/repo"},
-		CredentialSource: "triggered_user", CycleMessage: "continue", CycleMaxCount: 3,
+		CredentialSource: "triggered_user",
 	}
 	_, err := client.CreateSession(context.Background(), "invalid", request, nil)
 	require.Error(t, err, "worker cannot supply a Slack token reference")
@@ -83,5 +83,4 @@ func TestSlackWorkerUsesNormalStartAPI(t *testing.T) {
 	require.Empty(t, creator.request.SessionProfileID)
 	require.Equal(t, "org/repo", creator.request.Tags["repository"])
 	require.Equal(t, "triggered_user", creator.request.Params.CredentialSource)
-	require.Equal(t, 3, creator.request.Params.CycleMaxCount)
 }

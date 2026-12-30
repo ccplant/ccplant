@@ -11,15 +11,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/pkg/client"
-	"github.com/takutakahashi/agentapi-proxy/pkg/provisioner"
-	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"github.com/takutakahashi/agentapi-proxy/pkg/usagecollector"
 )
 
@@ -45,11 +42,7 @@ var (
 	clientNotifyUserID    string
 )
 
-// cycle subcommand flags
-var (
-	cycleMaxCount  int
-	usageAgentType string
-)
+var usageAgentType string
 
 // resolveClient creates a client using flags if provided, otherwise falling back
 // to environment variables and the user CLI config. Session ID can be provided
@@ -77,37 +70,6 @@ var ClientCmd = &cobra.Command{
 	Use:   "client",
 	Short: "AgentAPI Client CLI",
 	Long:  "Command line client for interacting with AgentAPI endpoints",
-}
-
-var cycleCmd = &cobra.Command{
-	Use:   "cycle",
-	Short: "Send a cycle message read from CYCLE_ENABLED; no-op if the file is absent",
-	Long: `Read /tmp/check/CYCLE_ENABLED. If the file does not exist, exit without doing
-anything (cycle is disabled).
-
-The file content is used as the message sent to the session.  This allows the
-Stop hook to be registered permanently in Claude's settings and the cycle to be
-activated simply by writing the desired message into /tmp/check/CYCLE_ENABLED.
-
-To stop the cycle, the agent (or a user) deletes /tmp/check/CYCLE_ENABLED.  The
-auto-appended suffix included in every sent message instructs the agent to do this
-when the goal is achieved.
-
-Each invocation increments a counter stored in /tmp/check/CYCLE_COUNT.
-If --max-count is set and the counter reaches the limit, the command exits without
-sending a message and also removes CYCLE_ENABLED to prevent further cycles.
-
-Examples:
-  # Enable cycling by writing a message into the marker file
-  mkdir -p /tmp/check
-  echo "Please continue the task" > /tmp/check/CYCLE_ENABLED
-
-  # Stop after 10 cycles at most
-  ccplant client cycle --max-count 10
-
-  ccplant client cycle --session-id my-session`,
-	Args: cobra.NoArgs,
-	RunE: runCycle,
 }
 
 var reportUsageCmd = &cobra.Command{
@@ -250,13 +212,8 @@ func init() {
 	sendNotificationClientCmd.Flags().StringVar(&clientNotifySessionID, "notify-session-id", "", "Session ID whose subscribers will receive the notification")
 	sendNotificationClientCmd.Flags().StringVar(&clientNotifyUserID, "notify-user-id", "", "User ID to send the notification to")
 
-	// cycle flags
-	marker, count := provisioner.CyclePaths()
-	cycleCmd.Long = strings.ReplaceAll(cycleCmd.Long, "/tmp/check", filepath.Dir(marker))
-	cycleCmd.Flags().IntVar(&cycleMaxCount, "max-count", 10, "Maximum number of cycles (0 means unlimited, default: 10). Exits when the count in "+count+" reaches this limit.")
 	reportUsageCmd.Flags().StringVar(&usageAgentType, "agent-type", "", "Agent type recorded with usage events")
 
-	ClientCmd.AddCommand(cycleCmd)
 	ClientCmd.AddCommand(reportUsageCmd)
 	ClientCmd.AddCommand(consumeSecretCmd)
 	ClientCmd.AddCommand(getSecretCmd)
@@ -413,154 +370,6 @@ func runReportUsage(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Printf("Usage reported: accepted=%d duplicates=%d\n", result.Accepted, result.Duplicates)
 	return nil
-}
-
-const (
-	cycleEnabledPath = "/tmp/check/CYCLE_ENABLED"
-	cycleCountPath   = "/tmp/check/CYCLE_COUNT"
-)
-
-// cycleConditionCheckSuffix is appended to every message sent by the cycle command.
-// It instructs the agent to check whether the conditions described in the message
-// are met, and to delete CYCLE_ENABLED if so (which stops further cycles).
-const cycleConditionCheckSuffix = `
-
----
-⚠️ [cycle セッション] このメッセージを受け取ったら、まず上記の達成条件を確認してください。
-条件をすべて満たしている場合は、追加の作業は行わずに直ちに以下のコマンドを実行してサイクルを終了させてください:
-
-` + "```" + `bash
-rm -f /tmp/check/CYCLE_ENABLED
-` + "```" + `
-
-条件を満たしていない場合は、引き続き作業を行ってください。`
-
-func cycleSuffix(marker string) string {
-	if marker == cycleEnabledPath {
-		return cycleConditionCheckSuffix
-	}
-	quoted := sessionsettings.ShellJoin([]string{marker})
-	return strings.Replace(cycleConditionCheckSuffix, cycleEnabledPath, quoted, 1)
-}
-
-// readCycleCount reads the current cycle count from cycleCountPath.
-// Returns 0 if the file does not exist.
-func readCycleCount() (int, error) {
-	_, countPath := provisioner.CyclePaths()
-	data, err := os.ReadFile(countPath)
-	if os.IsNotExist(err) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, fmt.Errorf("failed to read cycle count: %w", err)
-	}
-	var count int
-	if _, err := fmt.Sscanf(strings.TrimSpace(string(data)), "%d", &count); err != nil {
-		return 0, fmt.Errorf("invalid cycle count in %s: %w", countPath, err)
-	}
-	return count, nil
-}
-
-// writeCycleCount writes the given count to cycleCountPath.
-func writeCycleCount(count int) error {
-	_, countPath := provisioner.CyclePaths()
-	dir := filepath.Dir(countPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("failed to create %s: %w", dir, err)
-	}
-	if err := os.WriteFile(countPath, []byte(fmt.Sprintf("%d\n", count)), 0o644); err != nil {
-		return fmt.Errorf("failed to write cycle count: %w", err)
-	}
-	return nil
-}
-
-func runCycle(cmd *cobra.Command, args []string) error {
-	markerPath, _ := provisioner.CyclePaths()
-	// If the file does not exist the cycle is disabled — exit without doing anything.
-	messageBytes, err := os.ReadFile(markerPath)
-	if os.IsNotExist(err) {
-		fmt.Println("CYCLE_ENABLED not found, skipping cycle")
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("failed to read %s: %w", markerPath, err)
-	}
-
-	message := strings.TrimSpace(string(messageBytes))
-	if message == "" {
-		return fmt.Errorf("%s exists but is empty; write the cycle message into it", markerPath)
-	}
-
-	// Read and check the cycle count when --max-count is set
-	if cycleMaxCount > 0 {
-		count, err := readCycleCount()
-		if err != nil {
-			return err
-		}
-		if count >= cycleMaxCount {
-			fmt.Printf("Cycle count limit reached (%d/%d), removing CYCLE_ENABLED\n", count, cycleMaxCount)
-			// Remove CYCLE_ENABLED so the hook becomes a no-op from now on.
-			_ = os.Remove(markerPath)
-			return nil
-		}
-		// Increment and persist the counter before sending
-		if err := writeCycleCount(count + 1); err != nil {
-			return err
-		}
-		fmt.Printf("Cycle count: %d/%d\n", count+1, cycleMaxCount)
-	}
-
-	c, resolvedSessionID, err := resolveClient()
-	if err != nil {
-		return fmt.Errorf("failed to resolve client: %w", err)
-	}
-
-	// Wait for the session to become stable before sending.
-	// The Stop hook fires while Claude is still wrapping up ("running"),
-	// and agentapi rejects user messages with 422 until the status is "stable".
-	ctx := context.Background()
-	if err := waitForStable(ctx, c, resolvedSessionID); err != nil {
-		return fmt.Errorf("timed out waiting for stable status: %w", err)
-	}
-
-	msg := &client.Message{
-		Content: message + cycleSuffix(markerPath),
-		Type:    "user",
-	}
-
-	msgResp, err := c.SendMessage(ctx, resolvedSessionID, msg)
-	if err != nil {
-		return fmt.Errorf("error sending message: %w", err)
-	}
-
-	if msgResp.OK {
-		fmt.Println("Message sent successfully")
-	} else {
-		return fmt.Errorf("message was not sent successfully")
-	}
-
-	return nil
-}
-
-// waitForStable polls the session status until it is "stable" or the timeout is reached.
-func waitForStable(ctx context.Context, c *client.Client, sessionID string) error {
-	const (
-		pollInterval = 2 * time.Second
-		timeout      = 120 * time.Second
-	)
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		statusResp, err := c.GetStatus(ctx, sessionID)
-		if err == nil && statusResp.Status == "stable" {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(pollInterval):
-		}
-	}
-	return fmt.Errorf("session did not become stable within %s", timeout)
 }
 
 func runSend(cmd *cobra.Command, args []string) {

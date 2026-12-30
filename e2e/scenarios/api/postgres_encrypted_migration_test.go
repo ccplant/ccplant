@@ -149,7 +149,7 @@ INSERT INTO agentapi_kv (kind, namespace, key, version, value, updated_at, owner
   ('configmap', 'legacy', 'esm-command', 5, decode('cc', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{"agentapi.proxy/type":"esm-command"}}'),
   ('secret', 'legacy', 'github-broker-record', 8, decode('ee', 'hex'), '2026-01-01T00:00:00Z', '',
    '{"format":"agentapi-kv-metadata/v1","labels":{"agentapi.ccplant.io/github-broker-lease":"true","agentapi.ccplant.io/session-id-hash":"abcd"}}'),
-  ('configmap', 'legacy', 'memory-record', 9, decode('ff', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{"agentapi.proxy/type":"memory"}}'),
+  ('configmap', 'legacy', 'sandbox-domains-record', 9, decode('ff', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{"agentapi.proxy/type":"sandbox-domains"}}'),
   ('configmap', 'legacy', 'ttl-v2', 6, decode('dd', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{"agentapi.proxy/session-ttl-deletion":"v2"}}'),
   ('configmap', 'legacy', 'unclassified', 2, decode('beef', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{}}');
 
@@ -295,7 +295,7 @@ FROM (
   UNION ALL SELECT tableoid::regclass, key, version, owner_scope, value, updated_at, namespace FROM agentapi_webhook_deliveries
   UNION ALL SELECT tableoid::regclass, key, version, owner_scope, value, updated_at, namespace FROM agentapi_esm_commands
   UNION ALL SELECT tableoid::regclass, key, version, owner_scope, value, updated_at, namespace FROM agentapi_github_broker_leases
-  UNION ALL SELECT tableoid::regclass, key, version, owner_scope, value, updated_at, namespace FROM agentapi_memories
+  UNION ALL SELECT tableoid::regclass, key, version, owner_scope, value, updated_at, namespace FROM agentapi_sandbox_domains
   UNION ALL SELECT tableoid::regclass, key, version, owner_scope, value, updated_at, namespace FROM agentapi_session_context_templates
   UNION ALL SELECT tableoid::regclass, key, version, owner_scope, value, updated_at, namespace FROM agentapi_secrets
   UNION ALL SELECT tableoid::regclass, key, version, owner_scope, value, updated_at, namespace FROM agentapi_settings
@@ -312,7 +312,7 @@ WHERE namespace = 'legacy' AND updated_at = '2026-01-01T00:00:00Z' ORDER BY key`
 		"agentapi_webhook_deliveries:4::bb",
 		"agentapi_esm_commands:5::cc",
 		"agentapi_github_broker_leases:8::ee",
-		"agentapi_memories:9::ff",
+		"agentapi_sandbox_domains:9::ff",
 		"agentapi_settings:7:legacy-owner:deadbeef",
 		"agentapi_session_ttl_deletions:6::dd",
 		"agentapi_config_maps:2::beef",

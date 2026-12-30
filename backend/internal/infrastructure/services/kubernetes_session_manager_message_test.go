@@ -12,6 +12,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
+	"github.com/takutakahashi/agentapi-proxy/pkg/logger"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -20,7 +21,7 @@ import (
 )
 
 func TestSendMessageMarksQueuedSessionRunning(t *testing.T) {
-	m := newTestManagerForCycle(t)
+	m := newTestSessionManagerWithFakeClient(t)
 	m.SetSessionControlStore(&compatibilityControlStore{connected: true})
 	session := NewKubernetesSession(
 		"test-session",
@@ -49,7 +50,7 @@ func TestSendMessageMarksQueuedSessionRunning(t *testing.T) {
 // TestBroadcastMessageUpdate_UpdatesLastMessageAt verifies that broadcastMessageUpdate
 // updates the session's lastMessageAt field so late-arriving pollers can detect missed events.
 func TestBroadcastMessageUpdate_UpdatesLastMessageAt(t *testing.T) {
-	m := newTestManagerForCycle(t)
+	m := newTestSessionManagerWithFakeClient(t)
 
 	session := NewKubernetesSession(
 		"test-session",
@@ -107,7 +108,7 @@ func TestSessionServiceDoesNotExposeAgentRuntimePort(t *testing.T) {
 // TestSubscribeMessageEvents_ReceivesBroadcast verifies that a subscriber
 // registered before broadcastMessageUpdate is called receives the event.
 func TestSubscribeMessageEvents_ReceivesBroadcast(t *testing.T) {
-	m := newTestManagerForCycle(t)
+	m := newTestSessionManagerWithFakeClient(t)
 
 	session := NewKubernetesSession(
 		"test-session",
@@ -135,7 +136,7 @@ func TestSubscribeMessageEvents_ReceivesBroadcast(t *testing.T) {
 }
 
 func TestStopAgentRejectsMissingOutboundControlConnection(t *testing.T) {
-	m := newTestManagerForCycle(t)
+	m := newTestSessionManagerWithFakeClient(t)
 	session := NewKubernetesSession(
 		"test-session",
 		&entities.RunServerRequest{UserID: "user1", AgentType: "codex-acp"},
@@ -163,7 +164,7 @@ func TestStopAgentRejectsMissingOutboundControlConnection(t *testing.T) {
 }
 
 func TestRestoreSessionFromServiceRestoresAgentType(t *testing.T) {
-	m := newTestManagerForCycle(t)
+	m := newTestSessionManagerWithFakeClient(t)
 	svc := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "agentapi-session-test-session-svc",
@@ -274,7 +275,7 @@ func jsonResponse(statusCode int) *http.Response {
 }
 
 func TestCrossPodCompletionPreservesTTLStart(t *testing.T) {
-	m := newTestManagerForCycle(t)
+	m := newTestSessionManagerWithFakeClient(t)
 	session := NewKubernetesSession("ttl-session", &entities.RunServerRequest{}, "deploy", "svc", "pvc", "ns", 9000, nil, nil)
 	session.SetStatusSilentAt("running", time.Now().Add(-100*time.Hour))
 	m.sessions[session.ID()] = session
@@ -291,7 +292,7 @@ func TestCrossPodCompletionPreservesTTLStart(t *testing.T) {
 }
 
 func TestCrossPodStatusRejectsStaleAndInvalidEvents(t *testing.T) {
-	m := newTestManagerForCycle(t)
+	m := newTestSessionManagerWithFakeClient(t)
 	session := NewKubernetesSession("ordered-session", &entities.RunServerRequest{}, "deploy", "svc", "pvc", "ns", 9000, nil, nil)
 	newest := time.Now()
 	session.SetStatusSilentAt("running", newest)
@@ -306,4 +307,31 @@ func TestCrossPodStatusRejectsStaleAndInvalidEvents(t *testing.T) {
 	if got := session.Status(); got != "running" {
 		t.Fatalf("status=%q, want running", got)
 	}
+}
+
+func newTestSessionManagerWithFakeClient(t *testing.T) *KubernetesSessionManager {
+	t.Helper()
+	ns := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-ns"},
+	}
+	k8sClient := fake.NewSimpleClientset(ns)
+	cfg := &config.Config{
+		KubernetesSession: config.KubernetesSessionConfig{
+			Namespace:     "test-ns",
+			Image:         "test-image:latest",
+			BasePort:      9000,
+			PVCEnabled:    boolPtrForTest(false),
+			CPURequest:    "100m",
+			CPULimit:      "1",
+			MemoryRequest: "128Mi",
+			MemoryLimit:   "512Mi",
+		},
+	}
+	lgr := logger.NewLogger()
+	manager, err := NewKubernetesSessionManagerWithClient(cfg, false, lgr, k8sClient)
+	if err != nil {
+		t.Fatalf("Failed to create manager: %v", err)
+	}
+	manager.namespace = "test-ns"
+	return manager
 }

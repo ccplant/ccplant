@@ -1614,8 +1614,6 @@ func (s *Server) createLocalSession(ctx context.Context, route sessionrunnercore
 	var initialMessage, agentType, sessionTTL string
 	var slackParams *entities.SlackParams
 	var initialMessageWaitSecond *int
-	var cycleMessage string
-	var cycleMaxCount int
 	var sandbox *entities.SandboxParams
 	var docker *entities.DockerParams
 	var authProxy *bool
@@ -1627,8 +1625,6 @@ func (s *Server) createLocalSession(ctx context.Context, route sessionrunnercore
 		agentType = startReq.Params.AgentType
 		slackParams = startReq.Params.Slack
 		initialMessageWaitSecond = startReq.Params.InitialMessageWaitSecond
-		cycleMessage = startReq.Params.CycleMessage
-		cycleMaxCount = startReq.Params.CycleMaxCount
 		sandbox = startReq.Params.Sandbox
 		docker = startReq.Params.Docker
 		authProxy = startReq.Params.AuthProxy
@@ -1653,8 +1649,8 @@ func (s *Server) createLocalSession(ctx context.Context, route sessionrunnercore
 		Tags: startReq.Tags, RepoInfo: repoInfo, InitialMessage: initialMessage, Teams: teams,
 		GithubToken: githubTokenForStartRequest(startReq), Scope: startReq.Scope, TeamID: startReq.TeamID,
 		AgentType: agentType, Model: model, ModelOptions: modelOptions, SlackParams: slackParams,
-		InitialMessageWaitSecond: initialMessageWaitSecond, CycleMessage: cycleMessage, CycleMaxCount: cycleMaxCount,
-		Sandbox: sandbox, Docker: docker, AuthProxy: authProxy, SessionTTL: sessionTTL,
+		InitialMessageWaitSecond: initialMessageWaitSecond,
+		Sandbox:                  sandbox, Docker: docker, AuthProxy: authProxy, SessionTTL: sessionTTL,
 		UnsyncedFilePaths: unsyncedFilePaths, CredentialSource: credentialSource,
 		CodexAuthMode: codexAuthMode, ClaudeAuthMode: claudeAuthMode,
 		ProfileCodexAuthMode: profileCodexAuthMode, ProfileClaudeAuthMode: profileClaudeAuthMode,
@@ -2462,8 +2458,6 @@ func (s *Server) runRequestForStart(sessionID string, startReq entities.StartReq
 		runReq.SlackParams = startReq.Params.Slack
 		runReq.ResumeFrom = startReq.Params.ResumeFrom
 		runReq.InitialMessageWaitSecond = startReq.Params.InitialMessageWaitSecond
-		runReq.CycleMessage = startReq.Params.CycleMessage
-		runReq.CycleMaxCount = startReq.Params.CycleMaxCount
 	}
 	return runReq
 }

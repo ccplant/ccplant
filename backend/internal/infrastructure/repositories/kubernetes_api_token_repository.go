@@ -67,7 +67,6 @@ const (
 	codexPermissionVersion               = 20
 	antigravityPermissionVersion         = 21
 	addonPermissionVersion               = 22
-	memoryPermissionVersion              = 23
 	systemSettingsPermissionVersion      = 25
 	membershipPermissionVersion          = 26
 	runnerPermissionVersion              = 32
@@ -367,9 +366,6 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	}
 	if meta.PermissionVersion < systemSettingsPermissionVersion {
 		perms = entities.InheritLegacySystemSettingsPermissions(perms)
-	}
-	if meta.PermissionVersion < memoryPermissionVersion {
-		perms = entities.StripLegacyMemoryPermissions(perms)
 	}
 	if meta.PermissionVersion < sharePermissionVersion {
 		perms = entities.InheritLegacySharePermissions(perms)

@@ -233,8 +233,7 @@ func (w *Worker) buildLaunchRequest(schedule *Schedule, sessionID string, execut
 	var docker *entities.DockerParams
 	var authProxy *bool
 	var initialMessageWaitSecond *int
-	var cycleMessage, sessionTTL string
-	var cycleMaxCount int
+	var sessionTTL string
 	if schedule.SessionConfig.Params != nil {
 		initialMessage = schedule.SessionConfig.Params.Message
 		// For team-scoped schedules, do not use the creator's github_token.
@@ -250,8 +249,6 @@ func (w *Worker) buildLaunchRequest(schedule *Schedule, sessionID string, execut
 		docker = schedule.SessionConfig.Params.Docker
 		authProxy = schedule.SessionConfig.Params.AuthProxy
 		initialMessageWaitSecond = schedule.SessionConfig.Params.InitialMessageWaitSecond
-		cycleMessage = schedule.SessionConfig.Params.CycleMessage
-		cycleMaxCount = schedule.SessionConfig.Params.CycleMaxCount
 		sessionTTL = sessionuc.ResolveSessionTTL(schedule.SessionConfig.Params)
 	}
 
@@ -276,8 +273,6 @@ func (w *Worker) buildLaunchRequest(schedule *Schedule, sessionID string, execut
 		Docker:                   docker,
 		AuthProxy:                authProxy,
 		InitialMessageWaitSecond: initialMessageWaitSecond,
-		CycleMessage:             cycleMessage,
-		CycleMaxCount:            cycleMaxCount,
 		SessionTTL:               sessionTTL,
 		RepoInfo:                 extractRepositoryInfo(tags, sessionID),
 		SessionProfileID:         schedule.SessionConfig.SessionProfileID,

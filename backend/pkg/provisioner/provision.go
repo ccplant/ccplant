@@ -183,28 +183,12 @@ func isolatedRuntimePath(name, fallback string) string {
 	return fallback
 }
 
-// CyclePaths returns the message and counter files shared by setup, restart and the CLI.
-func CyclePaths() (string, string) {
-	if runtime.GOOS == "darwin" && os.Getenv("CCPLANT_ISOLATED") == "1" {
-		root := os.Getenv("AGENTAPI_NATIVE_SESSION_ROOT")
-		if filepath.IsAbs(root) {
-			dir := filepath.Join(root, "runtime")
-			return filepath.Join(dir, "CYCLE_ENABLED"), filepath.Join(dir, "CYCLE_COUNT")
-		}
-	}
-	return "/tmp/check/CYCLE_ENABLED", "/tmp/check/CYCLE_COUNT"
-}
-
 func normalizeNativeSettings(settings *sessionsettings.SessionSettings) {
 	root := strings.TrimSpace(os.Getenv("AGENTAPI_NATIVE_SESSION_ROOT"))
 	if root == "" || settings == nil {
 		return
 	}
 	rewrite := func(path string) string {
-		if path == "/tmp/check/CYCLE_ENABLED" {
-			marker, _ := CyclePaths()
-			return marker
-		}
 		if path == acp.ProfileInstructionsPath {
 			return isolatedRuntimePath("acp-profile-instructions", path)
 		}
@@ -280,8 +264,9 @@ func normalizeNativeSettings(settings *sessionsettings.SessionSettings) {
 //
 // Sequence:
 //  1. Run sessionsettings.SetupSettings() from the received in-memory settings
-//  2. Keep the session environment in memory
-//  4. Fetch memory from the proxy and inject into CLAUDE.md
+//  2. Restore managed files
+//  3. Prepare the process-only session environment
+//  4. Expose managed instructions and MCP servers to agents
 //  5. cd into the cloned repo if present
 //  6. Start agentapi (or an ACP bridge) as a subprocess
 //  7. Wait for agentapi to become ready
@@ -513,7 +498,7 @@ func (s *Server) runProvisionWithConversation(parent context.Context, settings *
 		}
 		// Re-apply compiled hooks into settings.json in case a managed settings.json
 		// overwrote the hooks that were generated during the compile step above.
-		// This preserves user customisations while ensuring oneshot/cycle/managed
+		// This preserves user customisations while ensuring oneshot/managed
 		// hooks injected by the proxy are always present.
 		if settings.Claude.SettingsJSON != nil {
 			claudeSettingsPath := filepath.Join(compileOpts.OutputDir, ".claude", "settings.json")
@@ -574,10 +559,7 @@ func (s *Server) runProvisionWithConversation(parent context.Context, settings *
 	}
 	defer stopEndpoint()
 
-	// ── Step 4: fetch memory from proxy → inject into CLAUDE.md ──────────────
-	s.setPhase("provision:fetch-memory")
-
-	// ── Step 4.5: expose managed instructions and MCP servers to agents ──────
+	// ── Step 4: expose managed instructions and MCP servers to agents ──────
 	s.setPhase("provision:write-agent-files")
 	if err := writePiAgentInstructions(claudeMDPath, piAgentInstructionsPath); err != nil {
 		log.Printf("[PROVISIONER] Warning: failed to write Pi AGENTS.md: %v", err)
@@ -1515,7 +1497,7 @@ func tomlQuote(s string) string {
 // mergeHooksIntoSettingsFile reads the Claude Code settings.json at path, merges
 // any hooks from compiledSettings into it (compiled hooks win per event name),
 // and writes the result back.  This ensures that proxy-injected hooks (oneshot
-// delete-session, cycle, etc.) survive even when a managed settings.json file
+// delete-session, etc.) survive even when a managed settings.json file
 // was restored on top of the compiled one.
 func mergeHooksIntoSettingsFile(path string, compiledSettings map[string]interface{}) error {
 	compiledHooksRaw, ok := compiledSettings["hooks"]

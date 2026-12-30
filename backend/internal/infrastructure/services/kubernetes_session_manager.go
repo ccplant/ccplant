@@ -8072,51 +8072,6 @@ func (m *KubernetesSessionManager) buildSessionSettings(
 	// Claude config
 	settingsJSON := materialized.SettingsJSON
 
-	// Always inject a cycle Stop hook so that writing /tmp/check/CYCLE_ENABLED at
-	// any point activates cycling without requiring a session restart.
-	// The hook is a no-op when CYCLE_ENABLED does not exist (the cycle command exits
-	// immediately with "CYCLE_ENABLED not found"), so it is safe to register
-	// unconditionally.
-	// The hook runs the cycle command in background (nohup ... &) so that it exits
-	// immediately without blocking Claude Code's hook runner.
-	{
-		// The cycle message is stored in /tmp/check/CYCLE_ENABLED (written by the
-		// provisioner via settings.Files below when CycleMessage is set).
-		// The cycle command reads the message directly from that file.
-		innerCmd := proxybinary.ShellReference() + " client cycle"
-		if req.CycleMaxCount > 0 {
-			innerCmd += fmt.Sprintf(" --max-count %d", req.CycleMaxCount)
-		}
-		// Wrap with nohup + background so the hook exits immediately (exit 0)
-		// and the actual wait+send happens asynchronously after all hooks complete.
-		command := fmt.Sprintf("nohup %s >> /tmp/cycle.log 2>&1 &", innerCmd)
-
-		cycleHookEntry := map[string]interface{}{
-			"hooks": []map[string]interface{}{
-				{"type": "command", "command": command},
-			},
-		}
-
-		if settingsJSON == nil {
-			settingsJSON = make(map[string]interface{})
-		}
-
-		hooksMap, ok := settingsJSON["hooks"].(map[string]interface{})
-		if !ok {
-			hooksMap = make(map[string]interface{})
-		}
-
-		// Merge with existing Stop hooks (e.g., from oneshot settings)
-		if existing, ok := hooksMap["Stop"].([]interface{}); ok {
-			hooksMap["Stop"] = append(existing, cycleHookEntry)
-		} else {
-			hooksMap["Stop"] = []interface{}{cycleHookEntry}
-		}
-
-		settingsJSON["hooks"] = hooksMap
-		log.Printf("[K8S_SESSION] Injected cycle Stop hook for session %s (max-count=%d)", session.id, req.CycleMaxCount)
-	}
-
 	settings.Claude = sessionsettings.ClaudeConfig{
 		ClaudeJSON: map[string]interface{}{
 			"hasCompletedOnboarding":        true,
@@ -8451,19 +8406,6 @@ fi`,
 	// immutable selection used by the session-local settings-secret API.
 	grant := authorizeProfileProjection(session.id, req, settings)
 	m.applyProfileSecretProjections(ctx, session.id, req, settings, grant)
-
-	// When CycleMessage is set, write the message into /tmp/check/CYCLE_ENABLED so
-	// the provisioner creates it on startup.  The cycle command reads the message
-	// directly from this file, so no message argument is needed in the Stop hook.
-	// Deleting CYCLE_ENABLED (done by the agent when the goal is met, or when
-	// --max-count is reached) disables further cycles without any extra marker file.
-	if req.CycleMessage != "" {
-		settings.Files = append(settings.Files, sessionsettings.ManagedFile{
-			Path:    "/tmp/check/CYCLE_ENABLED",
-			Content: req.CycleMessage,
-		})
-		log.Printf("[K8S_SESSION] Injected CYCLE_ENABLED file (with message) for session %s", session.id)
-	}
 
 	// Embed sandbox configuration - always enabled. Apply the same defaults here
 	// as direct allocation does because external allocations build and forward

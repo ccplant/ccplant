@@ -582,7 +582,7 @@ func TestBuildCodexRequirementsTOML(t *testing.T) {
 					"hooks": []interface{}{
 						map[string]interface{}{
 							"type":    "command",
-							"command": "ccplant client memory save-session >> /tmp/memory-save-session.log 2>&1",
+							"command": "ccplant client report-usage >> /tmp/report-usage.log 2>&1",
 						},
 					},
 				},
@@ -611,7 +611,7 @@ func TestBuildCodexRequirementsTOML(t *testing.T) {
 		"[[hooks.Stop]]",
 		"[[hooks.Stop.hooks]]",
 		"type = \"command\"",
-		"command = \"ccplant client memory save-session >> /tmp/memory-save-session.log 2>&1\"",
+		"command = \"ccplant client report-usage >> /tmp/report-usage.log 2>&1\"",
 	}
 	for _, want := range mustContain {
 		if !strings.Contains(got, want) {

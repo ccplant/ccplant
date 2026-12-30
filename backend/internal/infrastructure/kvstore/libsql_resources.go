@@ -83,7 +83,6 @@ var libSQLResourceTables = []libSQLResourceTable{
 	{name: "agentapi_google_oauth_states", kind: KindSecret, labelKey: "agentapi.ccplant.io/google-oauth-state", labelValue: "true", keyPrefix: "agentapi-google-oauth-state-"},
 	{name: "agentapi_one_time_secrets", kind: KindSecret, labelKey: "agentapi.proxy/one-time-secret", labelValue: "true", keyPrefix: "agentapi-ots-"},
 	{name: "agentapi_tasks", kind: KindConfigMap, labelKey: "agentapi.proxy/type", labelValue: "task", keyPrefix: "agentapi-task-"},
-	{name: "agentapi_memories", kind: KindConfigMap, labelKey: "agentapi.proxy/type", labelValue: "memory", keyPrefix: "agentapi-memory-"},
 	{name: "agentapi_antigravity_auth_attempts", kind: KindSecret, labelKey: "agentapi.proxy/antigravity-auth-attempt", labelValue: "true", keyPrefix: "agentapi-antigravity-auth-"},
 	{name: "agentapi_slack_channel_caches", kind: KindConfigMap, labelKey: "agentapi.proxy/type", labelValue: "slack-channel-cache", keyPrefix: "agentapi-slack-channel-cache"},
 	{name: "agentapi_slack_identities", kind: KindSecret, keyPrefix: "agentapi-slack-identity-"},

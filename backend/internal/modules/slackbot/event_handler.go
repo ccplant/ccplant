@@ -971,16 +971,13 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 		var slackDocker *entities.DockerParams
 		var slackAuthProxy *bool
 		var slackInitialMessageWaitSecond *int
-		var slackCycleMessage, slackSessionTTL string
-		var slackCycleMaxCount int
+		var slackSessionTTL string
 		if bot != nil && bot.SessionConfig() != nil && bot.SessionConfig().Params() != nil {
 			params := bot.SessionConfig().Params()
 			slackSandbox = params.Sandbox
 			slackDocker = params.Docker
 			slackAuthProxy = params.AuthProxy
 			slackInitialMessageWaitSecond = params.InitialMessageWaitSecond
-			slackCycleMessage = params.CycleMessage
-			slackCycleMaxCount = params.CycleMaxCount
 			slackSessionTTL = sessionuc.ResolveSessionTTL(params)
 		}
 
@@ -1021,8 +1018,6 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 				Docker:                   slackDocker,
 				AuthProxy:                slackAuthProxy,
 				InitialMessageWaitSecond: slackInitialMessageWaitSecond,
-				CycleMessage:             slackCycleMessage,
-				CycleMaxCount:            slackCycleMaxCount,
 				SessionTTL:               slackSessionTTL,
 				SessionProfileID:         slackSessionProfileID,
 				WorkspaceSelector: func() *entities.WorkspaceSelector {

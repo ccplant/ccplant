@@ -87,7 +87,6 @@ func (m *SessionManager) triggerStartRequest(id string, req *entities.RunServerR
 		Pool: req.Pool, ManagerID: req.ManagerID, ResumeFrom: req.ResumeFrom, Message: req.InitialMessage,
 		GithubToken: req.GithubToken, AgentType: req.AgentType, Model: req.Model,
 		Slack: req.SlackParams, InitialMessageWaitSecond: req.InitialMessageWaitSecond,
-		CycleMessage: req.CycleMessage, CycleMaxCount: req.CycleMaxCount,
 		Sandbox: req.Sandbox, Docker: req.Docker, AuthProxy: req.AuthProxy,
 		SessionTTL: req.SessionTTL, UnsyncedFilePaths: req.UnsyncedFilePaths,
 		CredentialSource: req.CredentialSource, CodexAuthMode: req.CodexAuthMode, ClaudeAuthMode: req.ClaudeAuthMode,

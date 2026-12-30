@@ -542,9 +542,6 @@ func (u *User) HasPermission(permission Permission) bool {
 		admin := u.IsAdmin() || slices.Contains(u.permissions, PermissionAdmin)
 		return admin && (!u.namedAPIToken || slices.Contains(u.permissions, permission))
 	}
-	if slices.Contains(MemoryPermissions(), permission) {
-		return slices.Contains(u.permissions, permission)
-	}
 	if IsSessionOperation(permission) {
 		return slices.Contains(u.permissions, permission) || (!u.namedAPIToken && (u.IsAdmin() || slices.Contains(u.sessionDefaults, permission)))
 	}

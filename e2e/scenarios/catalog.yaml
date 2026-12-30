@@ -1785,13 +1785,6 @@ scenarios:
     package: ./scenarios/api
     test: TestSystemSettingsGrant
     timeout: 2m
-  - id: api.settings.memory-grant
-    category: settings
-    description: 個人とチームのテスト用 Memory で操作別権限、越境拒否、版競合、失効を確認する
-    kind: go-test
-    package: ./scenarios/api
-    test: TestMemoryGrant
-    timeout: 2m
   - id: api.settings.user-file-permissions
     category: settings
     description: 個人ファイルの操作別権限、チームトークン拒否、非開示、競合、失効を検証する
