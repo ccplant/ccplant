@@ -69,7 +69,7 @@ func (c *UserController) GetUserInfo(ctx echo.Context) error {
 			}
 		}
 	} else {
-		// Fallback for non-GitHub users (e.g., personal API key users)
+		// Fallback for non-GitHub users (e.g., API token users)
 		response.Username = user.Username()
 	}
 	if c.teamConfigRepo != nil {

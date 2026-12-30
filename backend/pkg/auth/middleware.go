@@ -60,6 +60,7 @@ type CredentialKind string
 
 const (
 	CredentialKindAPIKey CredentialKind = "api_key"
+	CredentialKindBroker CredentialKind = "broker"
 	CredentialKindGitHub CredentialKind = "github"
 )
 
@@ -140,29 +141,37 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 			var user *entities.User
 			var err error
 
-			// Try API key authentication first
-			// Always attempt API key auth if an API key is provided.
-			// This allows personal API keys (loaded via bootstrap) to work
-			if user, err = tryInternalAPIKeyAuth(c, cfg, authService); err == nil {
-				telemetry.SetAttributes(c.Request().Context(), telemetry.String("auth.method", "api_key"))
+			key := c.Request().Header.Get("X-API-Key")
+			if key == "" {
+				key = extractAPIKeyFromAuthHeader(c.Request().Header.Get("Authorization"))
+			}
+			kind := CredentialKindAPIKey
+			if strings.HasPrefix(key, brokerIdentityPrefix) {
+				kind = CredentialKindBroker
+				user, err = verifyBrokerIdentity(c, cfg.KubernetesSession.ProvisionerToken, key, authService)
+				// Never forward a broker credential to an external login provider.
+				if err != nil {
+					return err
+				}
+			} else if key != "" {
+				user, err = authService.ValidateAPIKey(c.Request().Context(), key)
+			}
+			if user != nil && err == nil {
+				telemetry.SetAttributes(c.Request().Context(), telemetry.String("auth.method", string(kind)))
 				user = user.Clone()
 				user, narrowed, err := sessionRoleUser(c, cfg.KubernetesSession.ProvisionerToken, user)
 				if err != nil {
 					return err
 				}
 				c.Set("internal_user", user)
-				credential := &CredentialContext{Kind: CredentialKindAPIKey}
+				credential := &CredentialContext{Kind: kind}
 				if resolver, ok := authService.(interface {
 					ResolveAPIKeyConnection(string) (string, string, bool)
-				}); ok {
-					apiKey := c.Request().Header.Get("X-API-Key")
-					if apiKey == "" {
-						apiKey = extractAPIKeyFromAuthHeader(c.Request().Header.Get("Authorization"))
-					}
-					credential.Provider, credential.ConnectionID, _ = resolver.ResolveAPIKeyConnection(apiKey)
+				}); ok && kind == CredentialKindAPIKey {
+					credential.Provider, credential.ConnectionID, _ = resolver.ResolveAPIKeyConnection(key)
 				}
 				SetCredentialContext(c, credential)
-				log.Printf("API key authentication successful: user %s (type: %s)", user.ID(), user.UserType())
+				log.Printf("%s authentication successful: user %s (type: %s)", kind, user.ID(), user.UserType())
 				// Build and store authorization context
 				authzCtx := buildAuthorizationContext(user)
 				if narrowed {
@@ -188,7 +197,6 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 			if cfg.Auth.GitHub != nil && cfg.Auth.GitHub.Enabled {
 				if user, err = tryInternalGitHubAuth(c, cfg, authService); err == nil {
 					user = user.Clone()
-					user.AddPermission(entities.PermissionPersonalAPIKeyRevoke)
 					c.Set("internal_user", user)
 					telemetry.SetAttributes(c.Request().Context(), telemetry.String("auth.method", "github"))
 					token := ExtractTokenFromHeader(c.Request().Header.Get(cfg.Auth.GitHub.TokenHeader))
@@ -365,7 +373,7 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 			permissions = append(permissions, permission)
 		}
 	}
-	for _, permission := range append(append(entities.ProfilePermissions(), entities.WorkspacePermissions()...), entities.PermissionPersonalAPIKeyRead, entities.PermissionPersonalAPIKeyIssue, entities.PermissionPersonalAPIKeyRevoke, entities.PermissionSlackPostingConfigure) {
+	for _, permission := range append(append(entities.ProfilePermissions(), entities.WorkspacePermissions()...), entities.PermissionSlackPostingConfigure) {
 		if authzCtx.User.HasPermission(permission) {
 			permissions = append(permissions, permission)
 		}
@@ -655,34 +663,6 @@ func UserOwnsSession(c echo.Context, sessionUserID string) bool {
 	}
 
 	return canAccess
-}
-
-// tryInternalAPIKeyAuth attempts API key authentication using internal auth service
-func tryInternalAPIKeyAuth(c echo.Context, cfg *config.Config, authService services.AuthService) (*entities.User, error) {
-	var apiKey string
-
-	// Try the X-API-Key header (used by the AGENTAPI_AUTH_ADMIN_KEY and named API tokens)
-	apiKey = c.Request().Header.Get("X-API-Key")
-
-	// If not found in the API key header, try to extract from Authorization header (Bearer token)
-	if apiKey == "" {
-		authHeader := c.Request().Header.Get("Authorization")
-		if authHeader != "" {
-			apiKey = extractAPIKeyFromAuthHeader(authHeader)
-		}
-	}
-
-	if apiKey == "" {
-		return nil, echo.NewHTTPError(http.StatusUnauthorized, "API key required")
-	}
-
-	// Use internal auth service to validate API key
-	user, err := authService.ValidateAPIKey(c.Request().Context(), apiKey)
-	if err != nil {
-		return nil, echo.NewHTTPError(http.StatusUnauthorized, "Invalid API key")
-	}
-
-	return user, nil
 }
 
 // tryInternalGitHubAuth attempts GitHub authentication using internal auth service

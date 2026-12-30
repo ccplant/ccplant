@@ -86,3 +86,18 @@ func TestResolveCLIConnectionWithoutConfig(t *testing.T) {
 	_, _, err := resolveCLIConnection(context.Background(), "", "")
 	require.ErrorContains(t, err, "AGENTAPI_PROXY_ENDPOINT")
 }
+
+func TestLocalSessionSkipsCLITokenResolution(t *testing.T) {
+	clearCLIEnvironment(t)
+	writeCLIConfig(t, "api_token_helper:\n  command: /missing-helper\n")
+	for _, endpoint := range []string{"unix:///tmp/broker.sock", "http+unix://%2Ftmp%2Fbroker.sock"} {
+		t.Setenv("AGENTAPI_PROXY_ENDPOINT", endpoint)
+		for _, key := range []string{"", "ambient"} {
+			t.Setenv("AGENTAPI_KEY", key)
+			resolved, token, err := resolveCLIConnection(context.Background(), "", "")
+			require.NoError(t, err)
+			require.Equal(t, endpoint, resolved)
+			require.Empty(t, token)
+		}
+	}
+}

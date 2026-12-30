@@ -210,7 +210,6 @@ func TestMigrateKubernetesKVEncryptsEveryDedicatedResourceTable(t *testing.T) {
 		{"agentapi_credentials", "credentials", "agentapi.proxy/credentials", "true", kvstore.KindSecret},
 		{"agentapi_shares", "shares", "agentapi.proxy/shares", "true", kvstore.KindConfigMap},
 		{"agentapi_team_configs", "team-config", "agentapi.proxy/team-config", "true", kvstore.KindSecret},
-		{"agentapi_personal_api_keys", "personal-api-key", "agentapi.proxy/personal-api-key", "true", kvstore.KindSecret},
 		{"agentapi_api_tokens", "api-token", "agentapi.proxy/api-token", "true", kvstore.KindSecret},
 		{"agentapi_local_users", "local-user", "agentapi.proxy/local-user", "true", kvstore.KindSecret},
 		{"agentapi_sandbox_policies", "sandbox-policy", "agentapi.proxy/type", "sandbox-policy", kvstore.KindConfigMap},

@@ -63,20 +63,19 @@ func TestSimpleAuthService_ReconcileCannotReviveConcurrentRevocation(t *testing.
 
 // ReconcileAPITokens must drop a named token that was deleted on another
 // replica (no longer present in the repository) so that replica cannot keep
-// accepting it indefinitely. Legacy static/personal API keys (the apiKeys map)
+// accepting it indefinitely. Legacy static API keys (the apiKeys map)
 // must remain untouched.
 func TestSimpleAuthService_Reconcile_DropsDeletedTokenPreservesLegacy(t *testing.T) {
 	auth := NewSimpleAuthService()
 	repo := newMemTokenRepo()
 
-	// A named personal token + a legacy personal API key coexist.
+	// A named personal token + a static API key coexist.
 	named := makeToken("apt_named_secret", entities.APITokenScopeUser,
 		entities.UserID("u1"), "",
 		[]entities.Permission{entities.PermissionSessionRead}, nil)
 	require.NoError(t, repo.Create(context.Background(), named))
 
-	pk := entities.NewPersonalAPIKey(entities.UserID("legacy-user"), "ap_legacy_value")
-	require.NoError(t, auth.LoadPersonalAPIKey(context.Background(), pk))
+	require.NoError(t, auth.LoadBootstrapAdmin("legacy-user", "fixture", "ap_legacy_value"))
 	require.NoError(t, auth.LoadAPIToken(context.Background(), named))
 
 	auth.SetAPITokenRepository(repo)
@@ -107,7 +106,7 @@ func TestSimpleAuthService_Reconcile_DropsDeletedTokenPreservesLegacy(t *testing
 
 	// Legacy key is unaffected by reconciliation.
 	user, err := auth.ValidateAPIKey(context.Background(), "ap_legacy_value")
-	require.NoError(t, err, "legacy personal API key must remain authenticatable")
+	require.NoError(t, err, "static API key must remain authenticatable")
 	assert.Equal(t, entities.UserID("legacy-user"), user.ID())
 }
 

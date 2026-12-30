@@ -32,7 +32,6 @@ var resources = []resource{
 	{table: "agentapi_credentials", kind: "secret", labelKey: "agentapi.proxy/credentials", labelValue: "true", key: "credentials"},
 	{table: "agentapi_shares", kind: "secret", labelKey: "agentapi.proxy/shares", labelValue: "true", key: "share"},
 	{table: "agentapi_team_configs", kind: "secret", labelKey: "agentapi.proxy/team-config", labelValue: "true", key: "team-config"},
-	{table: "agentapi_personal_api_keys", kind: "secret", labelKey: "agentapi.proxy/personal-api-key", labelValue: "true", key: "personal-api-key"},
 	{table: "agentapi_api_tokens", kind: "secret", labelKey: "agentapi.proxy/api-token", labelValue: "true", key: "api-token"},
 	{table: "agentapi_local_users", kind: "secret", labelKey: "agentapi.proxy/local-user", labelValue: "true", key: "local-user"},
 	{table: "agentapi_sandbox_policies", kind: "configmap", labelKey: "agentapi.proxy/type", labelValue: "sandbox-policy", key: "sandbox-policy"},

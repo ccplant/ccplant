@@ -14,8 +14,6 @@ import (
 	"time"
 
 	"github.com/labstack/echo/v4"
-	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
-	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -24,11 +22,11 @@ import (
 
 // GoogleOAuthController exposes non-secret scia Google OAuth integration status.
 type GoogleOAuthController struct {
-	scia       config.SciaConfig
-	client     kubernetes.Interface
-	namespace  string
-	httpClient *http.Client
-	apiKeyRepo portrepos.PersonalAPIKeyRepository
+	scia           config.SciaConfig
+	client         kubernetes.Interface
+	namespace      string
+	httpClient     *http.Client
+	identitySecret string
 }
 
 // NewGoogleOAuthController creates a GoogleOAuthController.
@@ -43,10 +41,8 @@ func NewGoogleOAuthController(scia config.SciaConfig, client kubernetes.Interfac
 	}
 }
 
-// WithPersonalAPIKeyRepository wires the user's personal API key into scia
-// dynamic user authorization.
-func (c *GoogleOAuthController) WithPersonalAPIKeyRepository(repo portrepos.PersonalAPIKeyRepository) *GoogleOAuthController {
-	c.apiKeyRepo = repo
+func (c *GoogleOAuthController) WithIdentitySecret(secret string) *GoogleOAuthController {
+	c.identitySecret = secret
 	return c
 }
 
@@ -233,7 +229,7 @@ func (c *GoogleOAuthController) CreateAuthorizationURL(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusNotFound, "integration not found")
 	}
 
-	resp, err := c.createSciaAuthorizationURL(ctx.Request().Context(), integration, input, c.userToken(ctx.Request().Context(), string(user.ID())))
+	resp, err := c.createSciaAuthorizationURL(ctx.Request().Context(), integration, input, auth.SciaIdentity(c.identitySecret, string(user.ID())))
 	if err != nil {
 		var upstream sciaHTTPError
 		if errors.As(err, &upstream) {
@@ -264,7 +260,7 @@ func (c *GoogleOAuthController) RevokeIntegration(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusNotFound, "integration not found")
 	}
 
-	resp, err := c.revokeSciaIntegration(ctx.Request().Context(), integration, c.userToken(ctx.Request().Context(), string(user.ID())))
+	resp, err := c.revokeSciaIntegration(ctx.Request().Context(), integration, auth.SciaIdentity(c.identitySecret, string(user.ID())))
 	if err != nil {
 		var upstream sciaHTTPError
 		if errors.As(err, &upstream) {
@@ -673,15 +669,4 @@ func sanitizeSciaDynamicUserID(value string) string {
 		return "default"
 	}
 	return value
-}
-
-func (c *GoogleOAuthController) userToken(ctx context.Context, userID string) string {
-	if c.apiKeyRepo == nil || userID == "" {
-		return ""
-	}
-	apiKey, err := c.apiKeyRepo.FindByUserID(ctx, entities.UserID(userID))
-	if err != nil || apiKey == nil {
-		return ""
-	}
-	return apiKey.APIKey()
 }

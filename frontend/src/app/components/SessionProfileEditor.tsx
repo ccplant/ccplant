@@ -872,7 +872,6 @@ export default function SessionProfileEditor({
   const apiRoleQuery = apiRoleSearch.trim().toLowerCase()
   const filteredAPIRoles = availableAPIRoles.filter(role => {
     if (role.permissions.includes('admin')) return false
-    if (scope === 'team' && role.resource === 'personal-api-key') return false
     return role.id.includes(apiRoleQuery) || role.label.toLowerCase().includes(apiRoleQuery)
   })
   const apiRoleLabels = new Map(availableAPIRoles.map(role => [role.id, role.label]))

@@ -219,7 +219,7 @@ func TestKubernetesAPITokenRepository_ForceMigrationAnnotationsPreserved(t *test
 				Annotations: map[string]string{
 					AnnotationAPITokenOwnerID:           "user-1",
 					AnnotationAPITokenCreatedBy:         "user-1",
-					AnnotationAPITokenMigratedFrom:      "personal-api-key",
+					AnnotationAPITokenMigratedFrom:      "legacy",
 					AnnotationAPITokenMigrationSourceID: "user-1",
 				},
 			},
@@ -232,7 +232,7 @@ func TestKubernetesAPITokenRepository_ForceMigrationAnnotationsPreserved(t *test
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	if s.Annotations[AnnotationAPITokenMigratedFrom] != "personal-api-key" {
+	if s.Annotations[AnnotationAPITokenMigratedFrom] != "legacy" {
 		t.Errorf("migration annotation lost: %v", s.Annotations)
 	}
 }
@@ -367,11 +367,11 @@ func TestKubernetesAPITokenRepository_UnderscoreAndMigrationIDCRUD(t *testing.T)
 		}
 
 		// Annotation must target the same resource.
-		if err := repo.ApplyMigrationAnnotations(ctx, tok.ID(), "personal-api-key", "src-"+tok.ID()); err != nil {
+		if err := repo.ApplyMigrationAnnotations(ctx, tok.ID(), "legacy", "src-"+tok.ID()); err != nil {
 			t.Fatalf("case %d: ApplyMigrationAnnotations(%q): %v", i, tok.ID(), err)
 		}
 		s, _ := client.CoreV1().Secrets("default").Get(ctx, repo.secretName(tok.ID()), metav1.GetOptions{})
-		if s == nil || s.Annotations[AnnotationAPITokenMigratedFrom] != "personal-api-key" {
+		if s == nil || s.Annotations[AnnotationAPITokenMigratedFrom] != "legacy" {
 			t.Fatalf("case %d: annotation not applied to %q", i, repo.secretName(tok.ID()))
 		}
 
@@ -438,13 +438,11 @@ func TestAPITokenProfilePermissionVersion(t *testing.T) {
 			require.NotContains(t, current.Permissions(), entities.PermissionWorkspaceRead)
 			require.NotContains(t, current.Permissions(), entities.PermissionWorkspaceUse)
 			require.NotContains(t, current.Permissions(), entities.PermissionProfileRead)
-			require.NotContains(t, current.Permissions(), entities.PermissionPersonalAPIKeyRead)
-			require.NotContains(t, current.Permissions(), entities.PermissionPersonalAPIKeyIssue)
 
 			var metadata apiTokenMetadataJSON
 			require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &metadata))
 			require.Equal(t, explicitAPITokenPermissionVersion, metadata.PermissionVersion)
-			metadata.PermissionVersion = personalAPIKeyPermissionVersion
+			metadata.PermissionVersion = 2
 			secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(metadata)
 			require.NoError(t, err)
 			workspaceLegacy, err := repo.fromSecret(secret)
@@ -458,10 +456,6 @@ func TestAPITokenProfilePermissionVersion(t *testing.T) {
 			legacy, err := repo.fromSecret(secret)
 			require.NoError(t, err)
 			require.Contains(t, legacy.Permissions(), entities.PermissionProfileRead)
-			require.Equal(t, tc.token.Scope() == entities.APITokenScopeUser,
-				slices.Contains(legacy.Permissions(), entities.PermissionPersonalAPIKeyRead))
-			require.Equal(t, tc.token.Scope() == entities.APITokenScopeUser,
-				slices.Contains(legacy.Permissions(), entities.PermissionPersonalAPIKeyIssue))
 
 			metadata.PermissionVersion = 1
 			secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(metadata)
@@ -471,10 +465,6 @@ func TestAPITokenProfilePermissionVersion(t *testing.T) {
 			require.NotContains(t, previous.Permissions(), entities.PermissionProfileRead)
 			require.Equal(t, tc.write, previous.HasPermission(entities.PermissionProfileSecretDetach))
 			require.Equal(t, tc.write, legacy.HasPermission(entities.PermissionProfileSecretDetach))
-			require.Equal(t, tc.token.Scope() == entities.APITokenScopeUser,
-				slices.Contains(previous.Permissions(), entities.PermissionPersonalAPIKeyRead))
-			require.Equal(t, tc.token.Scope() == entities.APITokenScopeUser,
-				slices.Contains(previous.Permissions(), entities.PermissionPersonalAPIKeyIssue))
 			require.Equal(t, tc.write, legacy.HasPermission(entities.PermissionProfileUpdate))
 			require.Equal(t, tc.write, legacy.HasPermission(entities.PermissionProfileDelete))
 			require.Equal(t, tc.write, legacy.HasPermission(entities.PermissionProfileCopy))

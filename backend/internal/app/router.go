@@ -19,7 +19,6 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/sessionttl"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/slackbot"
 	apitokenuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/api_token"
-	"github.com/takutakahashi/agentapi-proxy/internal/usecases/personal_api_key"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/resource_transfer"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
@@ -56,7 +55,6 @@ type HandlerRegistry struct {
 	antigravityAuthController      *controllers.AntigravityAuthController
 	userController                 *controllers.UserController
 	shareController                *controllers.ShareController
-	personalAPIKeyController       *controllers.PersonalAPIKeyController
 	apiTokenController             *controllers.APITokenController
 	adminLocalUserController       *controllers.AdminLocalUserController
 	sandboxPolicyController        *controllers.SandboxPolicyController
@@ -123,17 +121,12 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 		sessionPoolController.WithManagedFileStore(managedFiles)
 	}
 
-	var apiKeyRepo *repositories.KubernetesPersonalAPIKeyRepository
 	var adminSettingsController *controllers.AdminSettingsController
 	var githubConnectionsController *controllers.GitHubConnectionsController
 	var teamMembershipController *controllers.TeamMembershipController
 	var membershipRepo *repositories.KVStoreTeamMembershipRepository
 	var googleConnectionsController *controllers.GoogleConnectionsController
 	if server.persistenceClient != nil {
-		apiKeyRepo = repositories.NewKubernetesPersonalAPIKeyRepository(
-			server.GetPersistenceClient(),
-			server.namespace,
-		)
 		if server.kvStore != nil {
 			adminSettingsController = controllers.NewAdminSettingsController(server.kvStore, server.namespace, server.GetConfig()).WithRuntimeConfigProvider(server.GetConfigProvider())
 		}
@@ -163,9 +156,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 	var googleOAuthController *controllers.GoogleOAuthController
 	if cfg := server.GetConfig(); cfg != nil {
 		googleOAuthController = controllers.NewGoogleOAuthController(cfg.Scia, server.GetPersistenceClient(), server.namespace)
-		if apiKeyRepo != nil {
-			googleOAuthController.WithPersonalAPIKeyRepository(apiKeyRepo)
-		}
+		googleOAuthController.WithIdentitySecret(cfg.KubernetesSession.ProvisionerToken)
 	}
 
 	// Create credentials controller
@@ -269,15 +260,6 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 		shareController.SetSessionRuntimeRouting(server.sessionRouteRepo, server.esmControlTunnel)
 		sessionController.SetShareController(shareController)
 		log.Printf("[ROUTER] Share controller initialized")
-	}
-
-	// Create personal API key controller if session manager is Kubernetes-based
-	var personalAPIKeyController *controllers.PersonalAPIKeyController
-	if apiKeyRepo != nil {
-		getOrCreatePersonalAPIKeyUC := personal_api_key.NewGetOrCreatePersonalAPIKeyUseCase(apiKeyRepo)
-
-		personalAPIKeyController = controllers.NewPersonalAPIKeyController(getOrCreatePersonalAPIKeyUC)
-		log.Printf("[ROUTER] Personal API key controller initialized")
 	}
 
 	// Create the unified multi API token controller (list/create/get/delete)
@@ -460,7 +442,6 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 			antigravityAuthController:      antigravityAuthController,
 			userController:                 controllers.NewUserController(server.teamConfigRepo),
 			shareController:                shareController,
-			personalAPIKeyController:       personalAPIKeyController,
 			apiTokenController:             apiTokenController,
 			adminLocalUserController:       adminLocalUserController,
 			sandboxPolicyController:        sandboxPolicyController,
@@ -984,17 +965,6 @@ func (r *Router) registerConditionalRoutes() error {
 		r.echo.POST("/internal/antigravity-auth/:attemptId/challenge", r.handlers.antigravityAuthController.ReportChallenge)
 		r.echo.GET("/internal/antigravity-auth/:attemptId/input", r.handlers.antigravityAuthController.WorkerInput)
 		r.echo.POST("/internal/antigravity-auth/:attemptId/result", r.handlers.antigravityAuthController.ReportResult)
-	}
-
-	// Add personal API key routes if controller is available (Kubernetes mode only)
-	if r.handlers.personalAPIKeyController != nil {
-		log.Printf("[ROUTES] Registering personal API key endpoints...")
-		r.echo.GET("/users/me/api-key", r.handlers.personalAPIKeyController.GetPersonalAPIKeyMetadata)
-		r.echo.POST("/users/me/api-key", r.handlers.personalAPIKeyController.GetOrCreatePersonalAPIKey)
-		r.echo.DELETE("/users/me/api-key", r.handlers.personalAPIKeyController.RevokePersonalAPIKey)
-		log.Printf("[ROUTES] Personal API key endpoints registered")
-	} else {
-		log.Printf("[ROUTES] Personal API key controller not available, skipping personal API key routes")
 	}
 
 	// Unified multi API token endpoints (list/create/get/delete). Available

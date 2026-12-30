@@ -45,7 +45,6 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/runtimeconfig"
 	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	apitokenuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/api_token"
-	personalapikeyuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/personal_api_key"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	serviceaccountuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/service_account"
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
@@ -121,7 +120,6 @@ type Server struct {
 	directSessionRuntimeEnabled bool
 	localSessionFallbackEnabled bool
 	namespace                   string
-	personalAPIKeyRepo          portrepos.PersonalAPIKeyRepository
 	router                      *Router // Router for custom handler registration
 }
 
@@ -460,17 +458,6 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 	}
 	log.Printf("[SERVER] Team config repository initialized")
 
-	// Initialize personal API key repository
-	personalAPIKeyRepo := repositories.NewKubernetesPersonalAPIKeyRepository(
-		persistenceClient,
-		namespace,
-	)
-	// Set personal API key repository in session manager
-	if k8sSessionManager != nil {
-		k8sSessionManager.SetPersonalAPIKeyRepository(personalAPIKeyRepo)
-	}
-	log.Printf("[SERVER] Personal API key repository initialized")
-
 	// Initialize the named API token repository (multi-token CRUD). It is
 	// backed by one Kubernetes Secret per token.
 	apiTokenRepo := repositories.NewKubernetesAPITokenRepository(
@@ -556,10 +543,6 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 		settingsBuilder.SetSlackTokenClient(persistenceClient, namespace)
 		settingsBuilder.SetCredentialsRepository(credentialsRepo)
 		settingsBuilder.SetTeamConfigRepository(teamConfigRepo)
-		settingsBuilder.SetPersonalAPIKeyRepository(personalAPIKeyRepo)
-		if simpleAuth, ok := container.AuthService.(*services.SimpleAuthService); ok {
-			settingsBuilder.SetPersonalAPIKeyLoader(simpleAuth)
-		}
 		settingsBuilder.SetSandboxPolicyRepository(sandboxPolicyRepo)
 		settingsBuilder.SetUserFileRepository(userFileRepo)
 		settingsBuilder.SetSessionProfileRepository(sessionProfileRepo)
@@ -647,7 +630,6 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 		apiTokenRoleCatalog:         apiTokenRoleCatalog,
 		localUserRepo:               localUserRepo,
 		namespace:                   namespace,
-		personalAPIKeyRepo:          personalAPIKeyRepo,
 		sessionStateStore:           sessionStateStore,
 		sessionControlStore:         sessionControlStore,
 		esmControlStore:             esmControlStore,
@@ -824,26 +806,7 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 		}
 	}
 
-	// Load pre-existing keys in every API deployment. The store remains
-	// authoritative when a cached personal key is used.
-	if simpleAuth, ok := container.AuthService.(*services.SimpleAuthService); ok {
-		simpleAuth.SetPersonalAPIKeyLookup(personalAPIKeyRepo)
-		if err := services.BootstrapPersonalAPIKeys(context.Background(), simpleAuth, personalAPIKeyRepo); err != nil {
-			log.Printf("[SERVER] Warning: failed to bootstrap personal API keys: %v", err)
-		}
-		if manager, ok := s.sessionManager.(*services.KubernetesSessionManager); ok {
-			manager.SetPersonalAPIKeyLoader(simpleAuth)
-		}
-	}
-
-	// Migrate legacy API key material into the new multi-token repository and
-	// load all named API tokens (migrated and pre-existing) into the auth
-	// service. This is performed by Server.InitAPITokens, which is invoked by
-	// the command layer (cmd/server.go) so that any migration or bootstrap
-	// failure prevents the process from serving traffic. A background
-	// reconciler keeps the in-memory token map consistent across replicas. We
-	// only stash the wiring here; nothing fail-prone runs inside NewServer so
-	// that tests constructing a Server are not blocked on Kubernetes.
+	// InitAPITokens loads both scopes before serving traffic.
 	s.initAPITokenWiring()
 
 	// Set up ServiceAccountEnsurer in KubernetesSessionManager so that all session creation
@@ -1261,10 +1224,11 @@ func (s *Server) initAPITokenWiring() {
 		authService: simpleAuth,
 	}
 	// Wire the repository into the auth service so the background reconciler
-	// can keep named tokens consistent across replicas. Legacy static and
-	// personal API keys live in a separate map and are unaffected.
+	// can keep named tokens consistent across replicas. Static
+	// API keys live in a separate map and are unaffected.
 	simpleAuth.SetAPITokenRepository(s.apiTokenRepo)
 	simpleAuth.SetLocalUserRepository(s.localUserRepo)
+	simpleAuth.SetBrokerSessions(s.sessionManager, s.sessionRouteRepo)
 }
 
 // InitAPITokens loads named API tokens into the in-memory auth service.
@@ -1575,9 +1539,6 @@ func (s *Server) createSession(ctx context.Context, sessionID string, startReq e
 				}
 			}
 			return nil
-		}
-		if err := s.EnsurePersonalAPIKey(preflightCtx, userID); err != nil {
-			return fmt.Errorf("ensure personal API key: %w", err)
 		}
 		return nil
 	})
@@ -1925,20 +1886,6 @@ func (s *Server) EnsureTeamServiceAccount(ctx context.Context, teamID string) er
 		return errors.New("team service-account auth service is unavailable")
 	}
 	return serviceaccountuc.NewGetOrCreateServiceAccountUseCase(s.teamConfigRepo, simpleAuth).EnsureServiceAccount(ctx, teamID)
-}
-
-func (s *Server) EnsurePersonalAPIKey(ctx context.Context, userID string) error {
-	if userID == "" || s.personalAPIKeyRepo == nil {
-		return nil
-	}
-	key, err := personalapikeyuc.NewGetOrCreatePersonalAPIKeyUseCase(s.personalAPIKeyRepo).Execute(ctx, entities.UserID(userID))
-	if err != nil {
-		return err
-	}
-	if simpleAuth, ok := s.container.AuthService.(*services.SimpleAuthService); ok {
-		return simpleAuth.LoadPersonalAPIKey(ctx, key)
-	}
-	return errors.New("personal API-key auth service is unavailable")
 }
 
 func newDirectRuntimeToken() (string, string, error) {

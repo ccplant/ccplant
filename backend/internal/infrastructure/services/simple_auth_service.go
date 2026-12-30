@@ -63,6 +63,8 @@ type GitHubConnectionCredentialResolver interface {
 
 // SimpleAuthService implements AuthService with simple in-memory authentication
 type SimpleAuthService struct {
+	brokerSessions            repositories.SessionManager
+	brokerRoutes              repositories.SessionRouteRepository
 	mu                        sync.RWMutex
 	apiTokenLifecycleMu       sync.RWMutex
 	apiKeys                   map[string]*services.APIKey
@@ -71,8 +73,6 @@ type SimpleAuthService struct {
 	apiKeyConnections         map[string]apiKeyConnection
 	apiTokens                 map[string]*apiTokenRecord // keyed by plaintext secret
 	apiTokenRepo              repositories.APITokenRepository
-	personalKeyLookup         personalAPIKeyLookup
-	personalKeyOwners         map[string]entities.UserID
 	localUserRepo             repositories.LocalUserAuthenticator
 	githubProvider            *auth.GitHubAuthProvider
 	githubAuthConfig          *config.GitHubAuthConfig
@@ -89,7 +89,7 @@ type SimpleAuthService struct {
 	// For such a secret the named-token store (apiTokens) is authoritative and
 	// the legacy apiKeys map must NEVER be consulted for it. This is what
 	// makes revocation of a migrated legacy credential stick: a legacy
-	// personal/team secret that has been migrated into a named token lives in
+	// team secret that has been migrated into a named token lives in
 	// BOTH apiKeys (loaded by the legacy bootstrap) and apiTokens (loaded by
 	// migration). Deleting the named token only removes it from apiTokens, so
 	// without shadowing ValidateAPIKey would fall back to apiKeys and keep
@@ -135,7 +135,6 @@ func (s *SimpleAuthService) SetGitHubMembershipResolver(resolver interface {
 func NewSimpleAuthService() *SimpleAuthService {
 	return &SimpleAuthService{
 		apiKeys:                   make(map[string]*services.APIKey),
-		personalKeyOwners:         make(map[string]entities.UserID),
 		users:                     make(map[entities.UserID]*entities.User),
 		keyToUserID:               make(map[string]entities.UserID),
 		apiKeyConnections:         make(map[string]apiKeyConnection),
@@ -197,8 +196,8 @@ func (s *SimpleAuthService) IsShadowedLegacySecret(secret string) bool {
 // named token eventually consistent across replicas: when a token is deleted
 // on one replica, every other replica drops it from its in-memory map on the
 // next reconciliation pass. Without this, a replica would keep accepting a
-// deleted named token for the lifetime of its process. Legacy static and
-// personal API keys live in the separate apiKeys map and are unaffected.
+// deleted named token for the lifetime of its process. Static
+// API keys live in the separate apiKeys map and are unaffected.
 func (s *SimpleAuthService) SetAPITokenRepository(repo repositories.APITokenRepository) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -216,7 +215,7 @@ func (s *SimpleAuthService) SetLocalUserRepository(repo repositories.LocalUserAu
 // replica) are dropped from memory; tokens created on another replica are
 // loaded. It is safe to call concurrently with authentication since it holds
 // the write lock only while swapping in the freshly built map. The legacy
-// apiKeys map is untouched so static/personal API keys remain compatible.
+// apiKeys map is untouched so static API keys remain compatible.
 //
 // Revocation of a named token is therefore immediate on the replica that
 // performs the delete (RevokeAPIToken) and eventually consistent across other
@@ -471,7 +470,7 @@ func (s *SimpleAuthService) validateAPIKey(ctx context.Context, apiKey string) (
 		if err != nil {
 			return nil, err
 		}
-		return s.authenticateNamedAPIKey(ctx, apiKey, rec, repo)
+		return validateAPITokenRecord(ctx, rec, repo, time.Now())
 	}
 
 	// Check if API key exists
@@ -480,17 +479,13 @@ func (s *SimpleAuthService) validateAPIKey(ctx context.Context, apiKey string) (
 		rec, repo, err := s.copyAPITokenLocked(apiKey)
 		s.mu.RUnlock()
 		if err == nil {
-			return s.authenticateNamedAPIKey(ctx, apiKey, rec, repo)
+			return validateAPITokenRecord(ctx, rec, repo, time.Now())
 		}
 		// A token created on another replica is already authoritative in the
 		// repository even though this replica's periodic cache reconciliation
 		// has not run yet. Resolve a cache miss synchronously so create's 201
 		// response is an immediate global authentication boundary.
-		user, err := s.authenticateAPITokenRepositoryMiss(ctx, apiKey)
-		if errors.Is(err, errNamedAPITokenNotFound) {
-			return s.authenticateStoredPersonalKey(ctx, apiKey)
-		}
-		return user, err
+		return s.authenticateAPITokenRepositoryMiss(ctx, apiKey)
 	}
 
 	// Check if API key is expired
@@ -509,13 +504,7 @@ func (s *SimpleAuthService) validateAPIKey(ctx context.Context, apiKey string) (
 		s.mu.RUnlock()
 		return nil, errors.New("user not found")
 	}
-	owner, personal := s.personalKeyOwners[apiKey]
 	s.mu.RUnlock()
-	if personal {
-		if err := s.validateStoredPersonalKey(ctx, owner, apiKey); err != nil {
-			return nil, err
-		}
-	}
 	return user, nil
 }
 
@@ -578,7 +567,7 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 		legacySettingsPermissions:         token.HasLegacySettingsPermissions(),
 		legacyUserFilePermissions:         token.HasLegacyUserFilePermissions(),
 	}
-	user, err := s.authenticateNamedAPIKey(ctx, secret, rec, localUsers)
+	user, err := validateAPITokenRecord(ctx, rec, localUsers, time.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -604,6 +593,12 @@ func (s *SimpleAuthService) copyAPITokenLocked(secret string) (*apiTokenRecord, 
 }
 
 func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers repositories.LocalUserAuthenticator, now time.Time) (*entities.User, error) {
+	// Copies from the retired key store could have been revoked there. Never
+	// authenticate them independently after removing that source of authority.
+	if rec.scope == entities.APITokenScopeUser && strings.HasPrefix(rec.tokenID, "tok_migrate-personal-") {
+		return nil, errNamedAPITokenNotFound
+	}
+
 	if rec.expiresAt != nil && !now.Before(*rec.expiresAt) {
 		return nil, errors.New("API key expired")
 	}
@@ -1251,43 +1246,55 @@ func (s *SimpleAuthService) LoadServiceAccountFromTeamConfig(ctx context.Context
 	return nil
 }
 
-// LoadPersonalAPIKey loads a personal API key into memory
-func (s *SimpleAuthService) LoadPersonalAPIKey(ctx context.Context, personalAPIKey *entities.PersonalAPIKey) error {
+// SetBrokerSessions wires the runtime sources used to reject deleted sessions.
+func (s *SimpleAuthService) SetBrokerSessions(manager repositories.SessionManager, routes repositories.SessionRouteRepository) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.brokerSessions, s.brokerRoutes = manager, routes
+}
 
-	userID := personalAPIKey.UserID()
-	apiKey := personalAPIKey.APIKey()
-	s.personalKeyOwners[apiKey] = userID
-
-	// Check if user already exists
-	user, exists := s.users[userID]
-	if !exists {
-		// Create a new user entity for this personal API key
-		// Default to regular user type with basic permissions
-		user = entities.NewUser(
-			userID,
-			entities.UserTypeRegular,
-			string(userID),
-		)
-		// Add default permissions
-		user.AddPermission(entities.PermissionSessionCreate)
-		user.AddPermission(entities.PermissionSessionRead)
-		user.AddPermission(entities.PermissionSessionUpdate)
-		user.AddPermission(entities.PermissionSessionDelete)
-
-		s.users[userID] = user
+// ValidateBrokerOwner checks the session and account without granting account roles.
+func (s *SimpleAuthService) ValidateBrokerOwner(ctx context.Context, owner entities.UserID, id string) error {
+	s.mu.RLock()
+	manager, routes, repo := s.brokerSessions, s.brokerRoutes, s.localUserRepo
+	s.mu.RUnlock()
+	if id != "" {
+		valid := false
+		if routes != nil {
+			get := routes.Get
+			if fresh, ok := routes.(interface {
+				GetFresh(context.Context, string) (*repositories.SessionRoute, error)
+			}); ok {
+				get = fresh.GetFresh
+			}
+			route, err := get(ctx, id)
+			if err != nil {
+				return err
+			}
+			if route != nil {
+				if route.SessionID != id || route.UserID != string(owner) || route.TeamID != "" || route.Scope == string(entities.ScopeTeam) || route.DeletionRequestID != "" {
+					return errors.New("broker route unavailable")
+				}
+				valid = true
+			}
+		}
+		if !valid && manager != nil {
+			session := manager.GetSession(id)
+			valid = session != nil && session.ID() == id && session.UserID() == string(owner) && session.Scope() != entities.ScopeTeam && session.TeamID() == ""
+		}
+		if !valid {
+			return errors.New("broker session unavailable")
+		}
 	}
-
-	// Store API key in memory maps
-	s.apiKeys[apiKey] = &services.APIKey{
-		Key:         apiKey,
-		UserID:      userID,
-		Permissions: user.Permissions(),
-		CreatedAt:   personalAPIKey.CreatedAt().Format(time.RFC3339),
-		ExpiresAt:   nil, // Personal API keys don't expire
+	if repo == nil {
+		return nil
 	}
-	s.keyToUserID[apiKey] = userID
-
+	user, err := repo.LookupForAuthentication(ctx, owner)
+	if errors.Is(err, entities.ErrLocalUserNotFound) {
+		return nil
+	}
+	if err != nil || user == nil || user.Status != entities.UserStatusActive {
+		return errors.New("broker owner unavailable")
+	}
 	return nil
 }

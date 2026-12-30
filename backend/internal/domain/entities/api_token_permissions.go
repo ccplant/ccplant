@@ -1,6 +1,9 @@
 package entities
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 const (
 	PermissionAPITokenIssue  Permission = "api_token:issue"
@@ -46,9 +49,55 @@ func (u *User) TokenDelegationCheck() func(Permission) bool {
 	frozen.poolDefaults = slices.Clone(u.poolDefaults)
 	frozen.membershipDefaults = slices.Clone(u.membershipDefaults)
 	return func(p Permission) bool {
-		if p == "" || p == "*" || p == PermissionAdmin && !frozen.IsAdmin() {
+		if p == "" || p == "*" || IsRetiredTokenPermission(p) || p == PermissionAdmin && !frozen.IsAdmin() {
 			return false
 		}
 		return (!frozen.namedAPIToken || slices.Contains(frozen.permissions, p)) && frozen.HasPermission(p)
 	}
+}
+
+// SessionBrokerPermissions describes the default operations available through the broker.
+func SessionBrokerPermissions() []Permission {
+	return MigratedTokenPermissions([]Permission{PermissionSessionCreate, PermissionSessionRead, PermissionSessionUpdate, PermissionSessionDelete})
+}
+
+// MigratedTokenPermissions expands the permissions implicit in legacy credentials.
+func MigratedTokenPermissions(perms []Permission) []Permission {
+	perms = InheritLegacySessionPoolPermissions(perms, false)
+	perms = InheritLegacyAPITokenPermissions(perms, false)
+	perms = StripLegacyLocalUserPermissions(perms)
+	perms = InheritLegacySystemSettingsPermissions(perms)
+	perms = InheritLegacySharePermissions(perms)
+	perms = InheritLegacyTeamPermissions(perms, false)
+	perms = InheritLegacyMembershipPermissions(perms, false)
+	perms = InheritLegacyRunnerPermissions(perms, false)
+	perms = InheritLegacyStoragePermissions(perms)
+	perms = InheritLegacyProfilePermissions(perms)
+	perms = InheritLegacyWorkspacePermissions(perms)
+	perms = InheritLegacyGoogleConnectionPermissions(perms, false)
+	perms = InheritLegacyGitHubConnectionPermissions(perms, false)
+	perms = InheritLegacySandboxDomainPermissions(perms, false)
+	perms = InheritLegacySessionSecretPermissions(perms, false)
+	perms = InheritLegacyCredentialPermissions(perms, false)
+	perms = InheritLegacySettingsSecretPermissions(perms, false)
+	perms = InheritLegacySettingsPermissions(perms, false)
+	perms = InheritLegacyUserFilePermissions(perms, false)
+	perms = InheritLegacySandboxPolicyPermissions(perms, false)
+	perms = InheritLegacySlackIdentityPermissions(perms, false)
+	perms = InheritLegacyAuditPermissions(perms)
+	perms = InheritLegacySessionPermissions(perms, false)
+	perms = InheritLegacyWebhookPermissions(perms)
+	perms = InheritLegacySlackBotPermissions(perms)
+	perms = InheritPostingConfiguration(perms)
+	perms = InheritLegacySchedulePermissions(perms)
+	perms = InheritLegacyNotificationPermissions(perms, false)
+	perms = InheritLegacySessionManagerPermissions(perms, false)
+	perms = InheritLegacyAddonPermissions(perms, false)
+	return InheritLegacyAntigravityPermissions(InheritLegacyCodexPermissions(InheritLegacyOneTimeSecretPermissions(perms)))
+}
+
+// IsRetiredTokenPermission keeps obsolete grants out of both new tokens and
+// metadata restored from older versions.
+func IsRetiredTokenPermission(p Permission) bool {
+	return strings.HasPrefix(string(p), "personal_api_key:")
 }

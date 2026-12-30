@@ -99,7 +99,6 @@ export default function ApiTokenCreateModal({
   const resourceRoles = new Map<string, ApiTokenRole[]>()
   const search = roleSearch.trim().toLowerCase()
   for (const role of roles ?? []) {
-    if (scope === 'team' && role.resource === 'personal-api-key') continue
     if (!role.resource_label.toLowerCase().includes(search) && !role.resource.includes(search)) continue
     const group = resourceRoles.get(role.resource) ?? []
     group.push(role)
@@ -277,7 +276,7 @@ export default function ApiTokenCreateModal({
               個別権限{selectedPermissions.length > 0 ? `（${selectedPermissions.length} 件選択）` : ''}
             </summary>
             <div className="space-y-2 mt-2">
-              {API_TOKEN_PERMISSIONS.filter((perm) => scope !== 'team' || !perm.startsWith('personal_api_key:')).map((perm) => (
+              {API_TOKEN_PERMISSIONS.map((perm) => (
                 <label
                   key={perm}
                   className="flex items-center gap-2 cursor-pointer text-sm text-gray-700 dark:text-gray-300"

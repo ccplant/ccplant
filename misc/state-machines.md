@@ -32,7 +32,6 @@
 | SM-09 | Schedule | `active`, `paused`, `completed` と pending execution | P1 | XSM-05 合成検証済み (`verification/scheduled_session_admission`) |
 | SM-10 | Codex/Antigravity 認証試行 | `starting`, `waiting_for_user`, `authorized`, `denied`, `failed`, `cancelled` | P1 | 実装済み（[形式検証](../verification/auth_attempt)、専用E2E） |
 | SM-11 | Session secret | `registered`, `authorized`, `consumed`, `expired/deleted` | P1 | 実装済み (`verification/session_secret`) |
-| [#1020](https://github.com/ccplant/ccplant/issues/1020) | 個人 API キー | 未発行、発行済み、失効済み | P1 | [形式検証](../verification/personal_api_key)、専用 E2E、[PR #1042](https://github.com/ccplant/ccplant/pull/1042) |
 | SM-12 | Storage | `pending`, `ready`, `deleting`, `error` | P1 | 実装済み |
 | SM-13 | Session context template | `preparing`, `ready` | P1 | 実装済み（[形式検証](../verification/session_context_template)、専用E2E） |
 | SM-14 | Notification | `pending`, `delivered`, `failed`, `clicked` | P1 | 実装済み（形式検証・変異検査・専用回帰） |

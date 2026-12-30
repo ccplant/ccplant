@@ -297,7 +297,6 @@ func (wc *WorkerControlController) FinalizeSchedule(c echo.Context) error {
 
 type workerTeamEnsurer interface {
 	EnsureTeamServiceAccount(context.Context, string) error
-	EnsurePersonalAPIKey(context.Context, string) error
 }
 
 type workerStockManager interface {
@@ -930,12 +929,8 @@ func (wc *WorkerControlController) SlackCreateSession(c echo.Context) error {
 	if !wc.checkBotLaunch(c.Request().Context(), bot, &req) || req.UserID != bot.UserID() || req.Scope != bot.Scope() || req.TeamID != bot.TeamID() {
 		return echo.NewHTTPError(http.StatusForbidden, "Slack assignment ownership mismatch")
 	}
-	if wc.teams != nil {
-		if req.Scope == entities.ScopeTeam && req.TeamID != "" {
-			err = wc.teams.EnsureTeamServiceAccount(c.Request().Context(), req.TeamID)
-		} else {
-			err = wc.teams.EnsurePersonalAPIKey(c.Request().Context(), req.UserID)
-		}
+	if wc.teams != nil && req.Scope == entities.ScopeTeam && req.TeamID != "" {
+		err = wc.teams.EnsureTeamServiceAccount(c.Request().Context(), req.TeamID)
 		if err != nil {
 			return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		}

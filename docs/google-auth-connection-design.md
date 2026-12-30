@@ -238,7 +238,7 @@ For login:
 - a matching email on another principal does not link or merge automatically;
 - a disabled connection or failed domain policy is fail-closed;
 - unlinking the last login method should be rejected unless another usable
-  identity or personal API key remains.
+  identity remains.
 
 For authenticated linking, the currently authenticated principal is captured in
 the attempt. The callback must not recalculate ownership from mutable browser

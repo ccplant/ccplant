@@ -255,6 +255,8 @@ type SessionSettings struct {
 	// AuthorizedTeamIDs is a server-resolved, launch-time capability used only
 	// by the local API broker. It is never accepted from an agent request.
 	AuthorizedTeamIDs []string `yaml:"authorized_team_ids,omitempty" json:"authorized_team_ids,omitempty"`
+	// BrokerIdentity is bootstrap-only and must be removed before mounting.
+	BrokerIdentity string `yaml:"broker_identity,omitempty" json:"broker_identity,omitempty"`
 	// AuthorizedTeamCapabilityToken is signed by the parent that resolved the
 	// profile. External managers must forward it unchanged because their local
 	// session-control key is not shared with the parent API.
@@ -466,4 +468,12 @@ func LoadSettingsFromBytes(data []byte) (*SessionSettings, error) {
 // MarshalYAML marshals SessionSettings to YAML bytes.
 func MarshalYAML(settings *SessionSettings) ([]byte, error) {
 	return yaml.Marshal(settings)
+}
+
+// BrokerCredential returns the server-only credential for upstream requests.
+func (s *SessionSettings) BrokerCredential() string {
+	if s.BrokerIdentity != "" {
+		return s.BrokerIdentity
+	}
+	return s.Env["AGENTAPI_KEY"]
 }

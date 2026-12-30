@@ -12,7 +12,11 @@ import (
 )
 
 func TestAPITokenPermissions(t *testing.T) {
-	owner := client(t)
+	checkAPITokenPermissions(t, client(t))
+}
+
+func checkAPITokenPermissions(t *testing.T, owner *apitest.Client) {
+	t.Helper()
 	const base = "/api-tokens"
 	input := func(team string, perms ...string) map[string]any {
 		body := map[string]any{"scope": "personal", "name": apitest.UniqueName(), "permissions": perms, "expires_at": time.Now().Add(5 * time.Minute).UTC().Format(time.RFC3339)}
@@ -83,4 +87,20 @@ func TestAPITokenPermissions(t *testing.T) {
 	request(t, owner, http.MethodGet, teamChild, nil, nil, http.StatusNotFound)
 	restricted, _ := issue(owner, "", "local_user:token_list")
 	request(t, restricted, http.MethodGet, "/admin/users/unrelated/api-tokens", nil, nil, http.StatusForbidden)
+}
+
+// TestUnifiedTokenAPI uses the compiled server and disposable local stores.
+// A real deployment's credentials and team membership are never modified.
+func TestUnifiedTokenAPI(t *testing.T) {
+	fixture, _ := githubFixtureServer(t)
+	owner := fixture.WithBearer("gho_fixture_admin")
+	request(t, owner, http.MethodGet, "/user/info", nil, nil, http.StatusOK)
+	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete} {
+		request(t, owner, method, "/users/me/api-key", nil, nil, http.StatusNotFound)
+	}
+	for _, op := range []string{"read", "issue", "revoke"} {
+		request(t, owner, http.MethodPost, "/api-tokens", map[string]any{"scope": "personal", "name": apitest.UniqueName(), "permissions": []string{"personal_api_key:" + op}}, nil, http.StatusForbidden)
+	}
+	t.Run("permissions", func(t *testing.T) { checkAPITokenPermissions(t, owner) })
+	t.Run("lifecycle", func(t *testing.T) { checkTokenStateMachine(t, owner) })
 }

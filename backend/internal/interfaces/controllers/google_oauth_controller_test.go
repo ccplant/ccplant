@@ -1,7 +1,6 @@
 package controllers
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -64,9 +63,7 @@ func TestCreateAuthorizationURLProxiesScopeIDsToScia(t *testing.T) {
 	controller := NewGoogleOAuthController(config.SciaConfig{
 		Enabled:          true,
 		OAuthInternalURL: scia.URL,
-	}, nil, "").WithPersonalAPIKeyRepository(&fakeGoogleOAuthPersonalAPIKeyRepo{
-		keys: map[entities.UserID]string{"takutakahashi": "ap-user-token"},
-	})
+	}, nil, "").WithIdentitySecret("test-secret")
 
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodPost, "/integrations/takutakahashi.google/authorization-url", strings.NewReader(`{"scope_ids":["calendar-write","tasks-write"],"redirect_uri":"https://app.example.com/api/oauth/google/callback"}`))
@@ -87,7 +84,7 @@ func TestCreateAuthorizationURLProxiesScopeIDsToScia(t *testing.T) {
 	if gotScope != "calendar-write tasks-write" {
 		t.Fatalf("scope = %q", gotScope)
 	}
-	if gotUserToken != "ap-user-token" {
+	if gotUserToken == "" || gotUserToken == "ap-user-token" {
 		t.Fatalf("X-Scia-User-Token = %q", gotUserToken)
 	}
 	var body IntegrationAuthorizationURLResponse
@@ -135,9 +132,7 @@ func TestCreateAuthorizationURLAddsScopeIDsToFallbackStartURL(t *testing.T) {
 	controller := NewGoogleOAuthController(config.SciaConfig{
 		Enabled:          true,
 		OAuthInternalURL: scia.URL,
-	}, nil, "").WithPersonalAPIKeyRepository(&fakeGoogleOAuthPersonalAPIKeyRepo{
-		keys: map[entities.UserID]string{"takutakahashi": "ap-user-token"},
-	})
+	}, nil, "").WithIdentitySecret("test-secret")
 
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodPost, "/integrations/takutakahashi.google/authorization-url", strings.NewReader(`{"scope_ids":["drive-read","gmail-read"],"redirect_uri":"https://app.example.com/oauth/google/callback"}`))
@@ -158,7 +153,7 @@ func TestCreateAuthorizationURLAddsScopeIDsToFallbackStartURL(t *testing.T) {
 	if gotScope != "drive-read gmail-read" {
 		t.Fatalf("scope = %q", gotScope)
 	}
-	if gotUserToken != "ap-user-token" {
+	if gotUserToken == "" || gotUserToken == "ap-user-token" {
 		t.Fatalf("user_token = %q", gotUserToken)
 	}
 }
@@ -203,9 +198,7 @@ func TestRevokeIntegrationProxiesToSciaNamespaceRevoke(t *testing.T) {
 	controller := NewGoogleOAuthController(config.SciaConfig{
 		Enabled:          true,
 		OAuthInternalURL: scia.URL,
-	}, nil, "").WithPersonalAPIKeyRepository(&fakeGoogleOAuthPersonalAPIKeyRepo{
-		keys: map[entities.UserID]string{"takutakahashi": "ap-user-token"},
-	})
+	}, nil, "").WithIdentitySecret("test-secret")
 
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodPost, "/integrations/takutakahashi.todoist/revoke", nil)
@@ -224,7 +217,7 @@ func TestRevokeIntegrationProxiesToSciaNamespaceRevoke(t *testing.T) {
 	if !revoked {
 		t.Fatalf("scia revoke endpoint was not called")
 	}
-	if gotUserToken != "ap-user-token" {
+	if gotUserToken == "" || gotUserToken == "ap-user-token" {
 		t.Fatalf("X-Scia-User-Token = %q", gotUserToken)
 	}
 	var body IntegrationRevokeResponse
@@ -236,7 +229,7 @@ func TestRevokeIntegrationProxiesToSciaNamespaceRevoke(t *testing.T) {
 	}
 }
 
-func TestGetStatusDoesNotIncludePersonalAPIKeyInOAuthStartURL(t *testing.T) {
+func TestGetStatusDoesNotIncludeIdentityProofInOAuthStartURL(t *testing.T) {
 	scia := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/_scia/healthz" {
 			w.WriteHeader(http.StatusOK)
@@ -250,9 +243,7 @@ func TestGetStatusDoesNotIncludePersonalAPIKeyInOAuthStartURL(t *testing.T) {
 		Enabled:          true,
 		OAuthInternalURL: scia.URL,
 		PublicBaseURL:    "https://agentapi.example.com",
-	}, nil, "").WithPersonalAPIKeyRepository(&fakeGoogleOAuthPersonalAPIKeyRepo{
-		keys: map[entities.UserID]string{"Alice_Example": "ap-user-token"},
-	})
+	}, nil, "").WithIdentitySecret("test-secret")
 
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodGet, "/integrations/google-oauth/status", nil)
@@ -281,34 +272,6 @@ func TestGetStatusDoesNotIncludePersonalAPIKeyInOAuthStartURL(t *testing.T) {
 		t.Fatalf("user_token = %q", startURL.Query().Get("user_token"))
 	}
 }
-
-type fakeGoogleOAuthPersonalAPIKeyRepo struct {
-	keys map[entities.UserID]string
-}
-
-func (r *fakeGoogleOAuthPersonalAPIKeyRepo) FindByUserID(_ context.Context, userID entities.UserID) (*entities.PersonalAPIKey, error) {
-	key := r.keys[userID]
-	if key == "" {
-		return nil, assertAnError{}
-	}
-	return entities.NewPersonalAPIKey(userID, key), nil
-}
-
-func (r *fakeGoogleOAuthPersonalAPIKeyRepo) Save(context.Context, *entities.PersonalAPIKey) error {
-	return nil
-}
-
-func (r *fakeGoogleOAuthPersonalAPIKeyRepo) Delete(context.Context, entities.UserID) error {
-	return nil
-}
-
-func (r *fakeGoogleOAuthPersonalAPIKeyRepo) List(context.Context) ([]*entities.PersonalAPIKey, error) {
-	return nil, nil
-}
-
-type assertAnError struct{}
-
-func (assertAnError) Error() string { return "not found" }
 
 func TestGetIntegrationsMarksConnectedPerCredentialToken(t *testing.T) {
 	scia := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

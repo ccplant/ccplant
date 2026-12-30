@@ -12,16 +12,8 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/pkg/apitoken"
 )
 
-// migrationSourcePersonal and migrationSourceTeam identify the legacy stores a
-// token was migrated from. They are recorded as annotations on the new Secret.
-const (
-	migrationSourcePersonal = "personal-api-key"
-	migrationSourceTeam     = "team-config"
-)
+const migrationSourceTeam = "team-config"
 
-// defaultMigrationPermissions are the permissions assigned to migrated legacy
-// personal API keys. They mirror the behavior of the legacy
-// SimpleAuthService.LoadPersonalAPIKey, which granted session CRUD.
 var defaultMigrationPermissions = []entities.Permission{
 	entities.PermissionSessionCreate,
 	entities.PermissionSessionRead,
@@ -37,91 +29,21 @@ type APITokenAnnotator interface {
 	ApplyMigrationAnnotations(ctx context.Context, tokenID, source, sourceID string) error
 }
 
-// MigrateAPITokens idempotently migrates legacy API key material into the new
-// APITokenRepository without changing any plaintext token values, and without
-// deleting the legacy data. It is safe to run repeatedly and on a partially
-// migrated cluster.
-//
-// Migration sources:
-//  1. Legacy personal API key Secrets (label agentapi.proxy/personal-api-key=true)
-//     → personal APIToken with deterministic id tok_migrate-<userID>.
-//  2. Legacy TeamConfig service-account keys → team APIToken with
-//     deterministic id tok_migrate-<sanitized-teamID>.
-//
-// For each legacy item the migration uses a deterministic token id. If a new
-// token with that id already exists with the SAME secret, the migration is a
-// no-op for that item (already migrated). If it exists with a DIFFERENT secret
-// the migration fails fast: it returns an error and leaves both the legacy and
-// new records untouched. Any per-item failure (create conflict, annotation
-// error, or auth-service load error) propagates as a returned error so the
-// caller can prevent serving traffic. The application continues
-// authenticating legacy token strings after migration because the migrated
-// token's secret is the legacy plaintext value, which is loaded into the
-// in-memory auth map.
+// MigrateAPITokens imports legacy team service accounts.
 func MigrateAPITokens(
 	ctx context.Context,
 	authService *SimpleAuthService,
 	tokenRepo repositories.APITokenRepository,
-	personalAPIKeyRepo repositories.PersonalAPIKeyRepository,
 	teamConfigRepo repositories.TeamConfigRepository,
 	annotator APITokenAnnotator,
 ) error {
 	log.Println("[MIGRATE] starting API token migration...")
-	personalCount, err := migratePersonalKeys(ctx, authService, tokenRepo, personalAPIKeyRepo, annotator)
-	if err != nil {
-		return fmt.Errorf("personal api key migration failed: %w", err)
-	}
 	teamCount, err := migrateTeamServiceAccounts(ctx, authService, tokenRepo, teamConfigRepo, annotator)
 	if err != nil {
 		return fmt.Errorf("team service account migration failed: %w", err)
 	}
-	log.Printf("[MIGRATE] api token migration completed: %d personal, %d team migrated", personalCount, teamCount)
+	log.Printf("[MIGRATE] api token migration completed: %d team migrated", teamCount)
 	return nil
-}
-
-func migratePersonalKeys(
-	ctx context.Context,
-	authService *SimpleAuthService,
-	tokenRepo repositories.APITokenRepository,
-	personalAPIKeyRepo repositories.PersonalAPIKeyRepository,
-	annotator APITokenAnnotator,
-) (int, error) {
-	if personalAPIKeyRepo == nil || tokenRepo == nil {
-		return 0, nil
-	}
-	legacy, err := personalAPIKeyRepo.List(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("failed to list legacy personal api keys: %w", err)
-	}
-	count := 0
-	for _, pk := range legacy {
-		userID := pk.UserID()
-		secret := pk.APIKey()
-		if userID == "" || secret == "" {
-			return 0, fmt.Errorf("legacy personal api key has empty user/secret (user=%q)", userID)
-		}
-		tokenID := apitoken.MigrationTokenID("personal-" + string(userID))
-		token := buildMigrationPersonalToken(tokenID, secret, userID, pk.CreatedAt(), pk.UpdatedAt())
-
-		created, err := idempotentCreate(ctx, tokenRepo, token)
-		if err != nil {
-			return 0, fmt.Errorf("migrate personal key for user %s: %w", userID, err)
-		}
-		if created {
-			count++
-		}
-		if annotator != nil {
-			if err := annotator.ApplyMigrationAnnotations(ctx, tokenID, migrationSourcePersonal, string(userID)); err != nil {
-				return 0, fmt.Errorf("annotate migrated personal token %s: %w", tokenID, err)
-			}
-		}
-		if authService != nil {
-			if err := authService.LoadAPIToken(ctx, token); err != nil {
-				return 0, fmt.Errorf("load migrated personal token for user %s: %w", userID, err)
-			}
-		}
-	}
-	return count, nil
 }
 
 func migrateTeamServiceAccounts(
@@ -177,57 +99,11 @@ func migrateTeamServiceAccounts(
 	return count, nil
 }
 
-func migratedPermissions(perms []entities.Permission, personal bool) []entities.Permission {
-	perms = entities.InheritLegacySessionPoolPermissions(perms, false)
-	perms = entities.InheritLegacyAPITokenPermissions(perms, false)
-	perms = entities.StripLegacyLocalUserPermissions(perms)
-	perms = entities.InheritLegacySystemSettingsPermissions(perms)
-	perms = entities.InheritLegacySharePermissions(perms)
-	perms = entities.InheritLegacyTeamPermissions(perms, false)
-	perms = entities.InheritLegacyMembershipPermissions(perms, false)
-	perms = entities.InheritLegacyRunnerPermissions(perms, false)
-	perms = entities.InheritLegacyStoragePermissions(perms)
-	perms = entities.InheritLegacyProfilePermissions(perms)
-	if personal {
-		perms = entities.InheritLegacyPersonalAPIKeyPermissions(perms)
-	}
-	perms = entities.InheritLegacyWorkspacePermissions(perms)
-	perms = entities.InheritLegacyGoogleConnectionPermissions(perms, false)
-	perms = entities.InheritLegacyGitHubConnectionPermissions(perms, false)
-	perms = entities.InheritLegacySandboxDomainPermissions(perms, false)
-	perms = entities.InheritLegacySessionSecretPermissions(perms, false)
-	perms = entities.InheritLegacyCredentialPermissions(perms, false)
-	perms = entities.InheritLegacySettingsSecretPermissions(perms, false)
-	perms = entities.InheritLegacySettingsPermissions(perms, false)
-	perms = entities.InheritLegacyUserFilePermissions(perms, false)
-	perms = entities.InheritLegacySandboxPolicyPermissions(perms, false)
-	perms = entities.InheritLegacySlackIdentityPermissions(perms, false)
-	perms = entities.InheritLegacyAuditPermissions(perms)
-	perms = entities.InheritLegacySessionPermissions(perms, false)
-	perms = entities.InheritLegacyWebhookPermissions(perms)
-	perms = entities.InheritLegacySlackBotPermissions(perms)
-	perms = entities.InheritPostingConfiguration(perms)
-	perms = entities.InheritLegacySchedulePermissions(perms)
-	perms = entities.InheritLegacyNotificationPermissions(perms, false)
-	perms = entities.InheritLegacySessionManagerPermissions(perms, false)
-	perms = entities.InheritLegacyAddonPermissions(perms, false)
-	return entities.InheritLegacyAntigravityPermissions(entities.InheritLegacyCodexPermissions(entities.InheritLegacyOneTimeSecretPermissions(perms)))
-}
-
-func buildMigrationPersonalToken(id, secret string, userID entities.UserID, createdAt, updatedAt time.Time) *entities.APIToken {
-	return entities.RestoreAPIToken(
-		id, secret, apitoken.DisplayPrefix(secret), "migrated",
-		entities.APITokenScopeUser, userID, "",
-		migratedPermissions(defaultMigrationPermissions, true), nil, userID,
-		createdAt, updatedAt,
-	)
-}
-
 func buildMigrationTeamToken(id, secret, teamID string, userID entities.UserID, perms []entities.Permission, createdAt, updatedAt time.Time) *entities.APIToken {
 	return entities.RestoreAPIToken(
 		id, secret, apitoken.DisplayPrefix(secret), "migrated",
 		entities.APITokenScopeTeam, userID, teamID,
-		migratedPermissions(perms, false), nil, userID,
+		entities.MigratedTokenPermissions(perms), nil, userID,
 		createdAt, updatedAt,
 	)
 }
