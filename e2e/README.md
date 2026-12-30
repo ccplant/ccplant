@@ -1,8 +1,10 @@
 # ccplant E2E
 
+`api.integration.webhook-team-profile-secrets` は `E2E_PROXY_SERVER_BINARY` のローカル API と一時 DB にチーム、シークレット、プロファイル、Webhook を作り、署名付き PR 配信から割り当てまでを検証します。実ランナーは起動せず、終了時に一時 DB を破棄します。
+
 `api.auth.unified-token-api` は `E2E_PROXY_SERVER_BINARY` に指定した実 API の絶対パスと PATH 上の `redis-server` を使います。ローカルの GitHub fixture、一時 SQLite と Redis で旧キー経路の廃止、個人・チームのトークン権限、失効、期限切れを検証します。作成したチームとトークンはテスト終了時に削除します。
 
-`api.integration.webhook-github-broker-selector` は E2E_PROXY_SERVER_BINARY で指定したローカルサーバーと一時 DB で署名付き PR 配信、GitHub テスト接続の lease 発行、セッション割り当てを検証します。実際の runner は起動しません。
+`api.integration.webhook-github-broker-selector` は E2E_PROXY_SERVER_BINARY で指定したローカルサーバーと一時 DB で親プロファイルのテスト用シークレットを継承した署名付き PR 配信、GitHub テスト接続の lease 発行、セッション割り当てを検証します。実際の runner は起動しません。
 
 `api.auth.session-manager-permissions` は一時チーム、短期トークン、未配備の専用 Manager だけを作成し、登録、越境、接続先、Runner 分離と失効を確認します。既存 Manager の設定は変更しません。
 
