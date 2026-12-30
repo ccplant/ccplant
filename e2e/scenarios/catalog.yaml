@@ -301,22 +301,6 @@ scenarios:
     package: ./scenarios/api
     test: TestSessionProfileVersioning
     timeout: 1m
-  - id: api.auth.personal-api-key-permissions
-    category: auth
-    description: 個人 API キーの専用権限、メタデータの秘匿、発行拒否、トークン失効を確認する
-    kind: go-test
-    package: ./scenarios/api
-    test: TestPersonalAPIKeyPermissions
-    timeout: 1m
-  - id: api.auth.personal-api-key-lifecycle
-    category: auth
-    description: 専用権限での発行競合、所有スコープ、実キーの失効と再発行を検証する
-    kind: go-test
-    package: ./scenarios/api
-    test: TestPersonalAPIKeyLifecycle
-    timeout: 2m
-    parameters:
-      disposable_preview_version: ""
   - id: api.auth.current-user
     category: auth
     description: 認証済みユーザー情報を取得できる
@@ -450,6 +434,13 @@ scenarios:
     package: ./scenarios/api
     test: TestWorkerPermissions
     timeout: 2m
+  - id: api.auth.unified-token-api
+    category: auth
+    description: ローカル実 API で旧キー経路の廃止、個人・チームの権限境界とトークンの失効・期限切れを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestUnifiedTokenAPI
+    timeout: 4m
   - id: api.auth.api-token-permissions
     category: auth
     description: 個人・チーム API トークンの権限上限、越境拒否、管理者要件、メタデータと失効を検証する

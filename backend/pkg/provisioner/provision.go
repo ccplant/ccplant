@@ -314,6 +314,7 @@ func (s *Server) runProvisionWithConversation(parent context.Context, settings *
 	}
 	githubCredentialsConfigured := s.configureCLIBrokerForSession(settings)
 	delete(settings.Env, "AGENTAPI_KEY")
+	settings.BrokerIdentity = ""
 	settings.Env["AGENTAPI_PROXY_ENDPOINT"] = "unix:///tmp/ccplant/provisioner.sock"
 	if s.nativeControl != nil {
 		settings.Env["AGENTAPI_PROXY_ENDPOINT"] = "unix://" + s.socketPath
@@ -829,7 +830,7 @@ func configureAgentGitHubBrokerEnv(env map[string]string, credentialsConfigured 
 func (s *Server) configureCLIBrokerForSession(settings *sessionsettings.SessionSettings) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.brokerKey = settings.Env["AGENTAPI_KEY"]
+	s.brokerKey = settings.BrokerCredential()
 	s.brokerSessionID = settings.Session.ID
 	s.githubToken = settings.Env["GITHUB_TOKEN"]
 	s.githubBrokerURL = settings.Env["AGENTAPI_GITHUB_BROKER_URL"]
@@ -870,7 +871,7 @@ func waitForMountedSettingsSanitized(ctx context.Context, path string, timeout t
 		if err == nil {
 			mounted, parseErr := sessionsettings.LoadSettingsFromBytes(data)
 			if parseErr == nil {
-				if _, present := mounted.Env["AGENTAPI_KEY"]; !present {
+				if _, present := mounted.Env["AGENTAPI_KEY"]; !present && mounted.BrokerIdentity == "" {
 					return nil
 				}
 			}
@@ -879,7 +880,7 @@ func waitForMountedSettingsSanitized(ctx context.Context, path string, timeout t
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-deadline.C:
-			return fmt.Errorf("timed out waiting for %s to drop AGENTAPI_KEY", path)
+			return fmt.Errorf("timed out waiting for %s to drop bootstrap credentials", path)
 		case <-ticker.C:
 		}
 	}

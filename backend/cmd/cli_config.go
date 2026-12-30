@@ -109,6 +109,10 @@ func resolveCLIConnection(ctx context.Context, endpointFlag, tokenFlag string) (
 	if err != nil {
 		return "", "", fmt.Errorf("--endpoint not specified and %w", err)
 	}
+	// The local broker authenticates upstream. Never forward ambient credentials or run a token helper here.
+	if client.IsLocalSocketEndpoint(resolvedEndpoint) {
+		return resolvedEndpoint, "", nil
+	}
 	token, err := resolveCLIToken(ctx, tokenFlag, config)
 	if err != nil {
 		return "", "", err

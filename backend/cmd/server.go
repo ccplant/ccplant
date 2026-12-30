@@ -144,18 +144,14 @@ func runProxy(cmd *cobra.Command, args []string) {
 		},
 	))
 
-	// Run the idempotent legacy→multi API token migration and load all named
-	// tokens into the auth service. Any migration conflict or bootstrap load
-	// error is fatal here: serving traffic with a partially migrated or
-	// partially loaded auth map would be unsafe. This keeps log.Fatal out of
-	// library code (internal/app) while still making startup fail-safe.
+	// Load named tokens before accepting requests.
 	if err := proxyServer.InitAPITokens(context.Background()); err != nil {
 		log.Fatalf("[SERVER] API token initialization failed, refusing to serve: %v", err)
 	}
 
 	// Keep named-token revocation eventually consistent across replicas.
 	// Local revocation is immediate; other replicas drop a deleted token on
-	// the next reconciliation pass. Legacy static/personal API keys are
+	// the next reconciliation pass. Legacy static API keys are
 	// unaffected.
 	proxyServer.StartAPITokenReconciler(serverCtx, 30*time.Second)
 	proxyServer.StartSessionCountWorker(serverCtx)

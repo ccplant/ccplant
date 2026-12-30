@@ -11,7 +11,7 @@ The resource tables are:
 
 - `agentapi_settings`, `agentapi_credentials`, and `agentapi_user_files`
 - `agentapi_shares`, `agentapi_team_configs`, and `agentapi_user_team_mappings`
-- `agentapi_personal_api_keys`, `agentapi_api_tokens`, and `agentapi_local_users`
+- `agentapi_api_tokens` and `agentapi_local_users`
 - `agentapi_sandbox_policies` and `agentapi_sandbox_domains`
 - `agentapi_session_routes` and `agentapi_session_profiles`
 - `agentapi_webhooks`, `agentapi_webhook_deliveries`, `agentapi_slackbots`, and `agentapi_schedules`

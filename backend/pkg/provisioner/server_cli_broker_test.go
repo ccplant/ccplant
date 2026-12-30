@@ -3,7 +3,7 @@ package provisioner
 import (
 	"context"
 	"encoding/json"
-	"net"
+
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/pkg/agentpolicy"
+	sessionclient "github.com/takutakahashi/agentapi-proxy/pkg/client"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 )
 
@@ -57,14 +58,14 @@ func TestCLIBrokerUnixSocketAcceptsUnauthenticatedCallerAndAuthenticatesUpstream
 		if got := r.Header.Get("Authorization"); got != "Bearer session-key" {
 			t.Errorf("upstream Authorization = %q", got)
 		}
-		w.WriteHeader(http.StatusNoContent)
+		_, _ = w.Write([]byte("{}"))
 	}))
 	defer upstream.Close()
 
 	socketPath := filepath.Join(t.TempDir(), "provisioner.sock")
 	server := NewWithSocket(socketPath, "")
 	server.ConfigureCLIBroker(upstream.URL, "session-1")
-	server.brokerKey = "session-key"
+	server.configureCLIBrokerForSession(&sessionsettings.SessionSettings{Session: sessionsettings.SessionMeta{ID: "session-1"}, BrokerIdentity: "session-key", AuthorizedTeamCapabilityToken: "session-control"})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- server.Start(ctx) }()
@@ -85,23 +86,19 @@ func TestCLIBrokerUnixSocketAcceptsUnauthenticatedCallerAndAuthenticatesUpstream
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
-	}}}
-	req, err := http.NewRequest(http.MethodPost, "http://unix/notifications/send", strings.NewReader(`{"title":"done","body":"ok"}`))
+	t.Setenv("AGENTAPI_KEY", "")
+	t.Setenv("AGENTAPI_SESSION_ID", "session-1")
+	t.Setenv("AGENTAPI_PROXY_ENDPOINT", "unix://"+socketPath)
+	cfg, err := sessionclient.ConfigFromEnv()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if req.Header.Get("Authorization") != "" {
-		t.Fatal("local request unexpectedly has authorization")
+	if cfg.APIKey != "" {
+		t.Fatal("local client unexpectedly has credentials")
 	}
-	resp, err := client.Do(req)
-	if err != nil {
+	cli := sessionclient.NewClient(cfg.Endpoint, sessionclient.WithAPIKeyAuth(cfg.APIKey))
+	if _, err := cli.SendNotification(ctx, &sessionclient.SendNotificationRequest{Title: "done", Body: "ok"}); err != nil {
 		t.Fatal(err)
-	}
-	defer resp.Body.Close() //nolint:errcheck
-	if resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusNoContent)
 	}
 }
 

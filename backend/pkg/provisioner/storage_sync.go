@@ -70,7 +70,7 @@ func (s *Server) storageSyncConnection(settings *sessionsettings.SessionSettings
 	}
 	apiKey = ""
 	if settings.Env != nil {
-		apiKey = settings.Env["AGENTAPI_KEY"]
+		apiKey = settings.BrokerCredential()
 	}
 	return strings.TrimRight(endpoint, "/"), apiKey
 }

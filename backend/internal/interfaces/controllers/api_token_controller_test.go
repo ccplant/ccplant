@@ -521,16 +521,6 @@ func TestAPITokenController_Delete_TeamCreatorOrAdmin(t *testing.T) {
 	assert.Equal(t, http.StatusNoContent, rec.Code)
 }
 
-// --- Backward compatibility ---
-
-func TestAPITokenController_PersonalAPIKeyEndpointStillWorks(t *testing.T) {
-	// The legacy /users/me/api-key controller must continue to exist and
-	// behave unchanged. It is wired separately in the router; here we just
-	// assert the controller type is still instantiable to guard against
-	// accidental removal.
-	_ = NewPersonalAPIKeyController(nil)
-}
-
 func (r *mockAPITokenRepo) DeleteGranted(ctx context.Context, g auth.APITokenRevocation, t *entities.APIToken) error {
 	if !g.Matches(ctx, r.byID[t.ID()]) {
 		return entities.ErrAPITokenConflict

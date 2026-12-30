@@ -31,8 +31,7 @@ const (
 	AnnotationAPITokenTeamID = "agentapi.proxy/team-id"
 	// AnnotationAPITokenCreatedBy stores the creator user id.
 	AnnotationAPITokenCreatedBy = "agentapi.proxy/created-by"
-	// AnnotationAPITokenMigratedFrom marks the migration source for legacy
-	// tokens ("personal-api-key" or "team-config").
+	// AnnotationAPITokenMigratedFrom marks the migration source for legacy tokens.
 	AnnotationAPITokenMigratedFrom = "agentapi.proxy/migrated-from"
 	// AnnotationAPITokenMigrationSourceID stores the legacy identifier used
 	// to derive the deterministic migration token id.
@@ -46,7 +45,6 @@ const (
 )
 
 const (
-	personalAPIKeyPermissionVersion      = 2
 	workspacePermissionVersion           = 3
 	githubConnectionPermissionVersion    = 4
 	sandboxDomainPermissionVersion       = 5
@@ -355,6 +353,7 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 		perms[i] = entities.Permission(p)
 	}
 
+	perms = slices.DeleteFunc(perms, entities.IsRetiredTokenPermission)
 	if meta.PermissionVersion < sessionPoolPermissionVersion {
 		perms = entities.InheritLegacySessionPoolPermissions(perms, false)
 	}
@@ -390,9 +389,6 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 		perms = entities.InheritLegacyProfilePermissions(perms)
 	} else if meta.PermissionVersion < profileSecretDetachPermissionVersion && slices.Contains(perms, entities.PermissionSessionCreate) {
 		perms = append(perms, entities.PermissionProfileSecretDetach)
-	}
-	if meta.PermissionVersion < personalAPIKeyPermissionVersion && meta.Scope != string(entities.APITokenScopeTeam) {
-		perms = entities.InheritLegacyPersonalAPIKeyPermissions(perms)
 	}
 	if meta.PermissionVersion < workspacePermissionVersion {
 		perms = entities.InheritLegacyWorkspacePermissions(perms)

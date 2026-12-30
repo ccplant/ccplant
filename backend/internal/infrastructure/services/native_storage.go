@@ -27,7 +27,7 @@ type nativeStorageRelay struct {
 }
 
 func (s *isolatedSession) configureStorage(settings *sessionsettings.SessionSettings) error {
-	if runtime.GOOS != "linux" || s.parent == nil || settings.Env["AGENTAPI_KEY"] == "" {
+	if runtime.GOOS != "linux" || s.parent == nil || settings.BrokerCredential() == "" {
 		return errors.New("isolated storage requires a Linux parent allocation and storage credential")
 	}
 	for _, a := range settings.Storages {
@@ -43,11 +43,12 @@ func (s *isolatedSession) configureStorage(settings *sessionsettings.SessionSett
 	}
 	s.storage = &nativeStorageRelay{
 		endpoint:    strings.TrimRight(upstream.String(), "/"),
-		key:         settings.Env["AGENTAPI_KEY"],
+		key:         settings.BrokerCredential(),
 		token:       rand.Text(),
 		attachments: settings.Storages,
 	}
 	settings.Env = maps.Clone(settings.Env)
+	settings.BrokerIdentity = ""
 	settings.Env["AGENTAPI_KEY"] = s.storage.token
 	settings.Env["AGENTAPI_PROXY_ENDPOINT"] = isolatedRuntimeEndpoint
 	return nil

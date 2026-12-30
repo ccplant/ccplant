@@ -7,39 +7,7 @@ import (
 	"testing"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
-	"github.com/takutakahashi/agentapi-proxy/pkg/apitoken"
 )
-
-// fakePersonalRepo implements repositories.PersonalAPIKeyRepository in memory.
-type fakePersonalRepo struct {
-	keys map[entities.UserID]*entities.PersonalAPIKey
-}
-
-func newFakePersonalRepo() *fakePersonalRepo {
-	return &fakePersonalRepo{keys: map[entities.UserID]*entities.PersonalAPIKey{}}
-}
-
-func (r *fakePersonalRepo) FindByUserID(_ context.Context, id entities.UserID) (*entities.PersonalAPIKey, error) {
-	if k, ok := r.keys[id]; ok {
-		return k, nil
-	}
-	return nil, entities.ErrPersonalAPIKeyNotFound
-}
-func (r *fakePersonalRepo) Save(_ context.Context, k *entities.PersonalAPIKey) error {
-	r.keys[k.UserID()] = k
-	return nil
-}
-func (r *fakePersonalRepo) Delete(_ context.Context, id entities.UserID) error {
-	delete(r.keys, id)
-	return nil
-}
-func (r *fakePersonalRepo) List(_ context.Context) ([]*entities.PersonalAPIKey, error) {
-	out := make([]*entities.PersonalAPIKey, 0, len(r.keys))
-	for _, k := range r.keys {
-		out = append(out, k)
-	}
-	return out, nil
-}
 
 // fakeTeamConfigRepo implements repositories.TeamConfigRepository in memory.
 type fakeTeamConfigRepo struct {
@@ -149,71 +117,6 @@ func (a *noopAnnotator) ApplyMigrationAnnotations(_ context.Context, tokenID, so
 	return nil
 }
 
-func TestMigrateAPITokens_PersonalKeys(t *testing.T) {
-	auth := NewSimpleAuthService()
-	tokenRepo := newMemTokenRepo()
-	personalRepo := newFakePersonalRepo()
-
-	_ = personalRepo.Save(context.Background(), entities.NewPersonalAPIKey(entities.UserID("u1"), "ap_legacy_1"))
-	_ = personalRepo.Save(context.Background(), entities.NewPersonalAPIKey(entities.UserID("u2"), "ap_legacy_2"))
-
-	ann := &noopAnnotator{}
-	if err := MigrateAPITokens(context.Background(), auth, tokenRepo, personalRepo, nil, ann); err != nil {
-		t.Fatalf("Migrate: %v", err)
-	}
-
-	all, _ := tokenRepo.ListAll(context.Background())
-	if len(all) != 2 {
-		t.Fatalf("expected 2 migrated tokens, got %d", len(all))
-	}
-	for _, tok := range all {
-		if tok.Scope() != entities.APITokenScopeUser {
-			t.Errorf("scope = %q", tok.Scope())
-		}
-		if tok.Secret() == "" {
-			t.Error("secret empty")
-		}
-		// deterministic id
-		if tok.ID() != apitoken.MigrationTokenID("personal-"+string(tok.UserID())) {
-			t.Errorf("non-deterministic id %q", tok.ID())
-		}
-		// authenticates via legacy plaintext
-		if _, err := auth.ValidateAPIKey(context.Background(), tok.Secret()); err != nil {
-			t.Errorf("legacy secret %q does not authenticate: %v", tok.Secret(), err)
-		}
-	}
-	if len(ann.calls) != 2 {
-		t.Errorf("expected 2 annotation calls, got %d", len(ann.calls))
-	}
-
-	// Legacy data must remain untouched.
-	if _, err := personalRepo.FindByUserID(context.Background(), entities.UserID("u1")); err != nil {
-		t.Errorf("legacy personal key was deleted: %v", err)
-	}
-}
-
-func TestMigrateAPITokens_Idempotent(t *testing.T) {
-	auth := NewSimpleAuthService()
-	tokenRepo := newMemTokenRepo()
-	personalRepo := newFakePersonalRepo()
-	_ = personalRepo.Save(context.Background(), entities.NewPersonalAPIKey(entities.UserID("u1"), "ap_legacy_1"))
-
-	ann := &noopAnnotator{}
-	if err := MigrateAPITokens(context.Background(), auth, tokenRepo, personalRepo, nil, ann); err != nil {
-		t.Fatalf("first migrate: %v", err)
-	}
-	count1, _ := tokenRepo.ListAll(context.Background())
-
-	// Run again.
-	if err := MigrateAPITokens(context.Background(), auth, tokenRepo, personalRepo, nil, ann); err != nil {
-		t.Fatalf("second migrate: %v", err)
-	}
-	count2, _ := tokenRepo.ListAll(context.Background())
-	if len(count1) != len(count2) {
-		t.Errorf("migration not idempotent: %d -> %d", len(count1), len(count2))
-	}
-}
-
 func TestMigrateAPITokens_TeamServiceAccounts(t *testing.T) {
 	auth := NewSimpleAuthService()
 	tokenRepo := newMemTokenRepo()
@@ -223,7 +126,7 @@ func TestMigrateAPITokens_TeamServiceAccounts(t *testing.T) {
 	tc := entities.NewTeamConfig("org/team", sa, nil)
 	_ = teamRepo.Save(context.Background(), tc)
 
-	if err := MigrateAPITokens(context.Background(), auth, tokenRepo, nil, teamRepo, &noopAnnotator{}); err != nil {
+	if err := MigrateAPITokens(context.Background(), auth, tokenRepo, teamRepo, &noopAnnotator{}); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
 	all, _ := tokenRepo.ListAll(context.Background())
@@ -245,42 +148,6 @@ func TestMigrateAPITokens_TeamServiceAccounts(t *testing.T) {
 	}
 }
 
-func TestMigrateAPITokens_ConflictingSecretFailsFast(t *testing.T) {
-	auth := NewSimpleAuthService()
-	tokenRepo := newMemTokenRepo()
-	personalRepo := newFakePersonalRepo()
-	_ = personalRepo.Save(context.Background(), entities.NewPersonalAPIKey(entities.UserID("u1"), "ap_legacy_1"))
-
-	// Pre-create a token with the SAME deterministic id but a DIFFERENT secret.
-	conflictID := apitoken.MigrationTokenID("personal-u1")
-	conflict := entities.NewAPIToken(conflictID, "different_secret", "different", "x",
-		entities.APITokenScopeUser, entities.UserID("u1"), "",
-		defaultMigrationPermissions, nil, entities.UserID("u1"))
-	if err := tokenRepo.Create(context.Background(), conflict); err != nil {
-		t.Fatalf("seed conflict: %v", err)
-	}
-
-	// Migration must fail fast and propagate the conflict rather than swallow
-	// it: a deterministic-ID secret mismatch is an unsafe state and must
-	// prevent serving traffic.
-	err := MigrateAPITokens(context.Background(), auth, tokenRepo, personalRepo, nil, &noopAnnotator{})
-	if err == nil {
-		t.Fatal("expected migration to fail on secret conflict, got nil")
-	}
-
-	// The conflicting token must be untouched.
-	got, _ := tokenRepo.GetByID(context.Background(), conflictID)
-	if got.Secret() != "different_secret" {
-		t.Errorf("conflicting token was overwritten: %q", got.Secret())
-	}
-	// Legacy data untouched.
-	if _, err := personalRepo.FindByUserID(context.Background(), entities.UserID("u1")); err != nil {
-		t.Errorf("legacy key removed on conflict: %v", err)
-	}
-}
-
-// failingAnnotator returns an error on every annotation call to verify that
-// annotation errors propagate through migration (fail-safe startup).
 type failingAnnotator struct{}
 
 func (failingAnnotator) ApplyMigrationAnnotations(context.Context, string, string, string) error {
@@ -290,10 +157,11 @@ func (failingAnnotator) ApplyMigrationAnnotations(context.Context, string, strin
 func TestMigrateAPITokens_AnnotationErrorPropagates(t *testing.T) {
 	auth := NewSimpleAuthService()
 	tokenRepo := newMemTokenRepo()
-	personalRepo := newFakePersonalRepo()
-	_ = personalRepo.Save(context.Background(), entities.NewPersonalAPIKey(entities.UserID("u1"), "ap_legacy_1"))
+	teamRepo := newFakeTeamConfigRepo()
+	sa := entities.NewServiceAccount("org/team", "sa-team", "fixture", defaultMigrationPermissions)
+	_ = teamRepo.Save(context.Background(), entities.NewTeamConfig("org/team", sa, nil))
 
-	err := MigrateAPITokens(context.Background(), auth, tokenRepo, personalRepo, nil, failingAnnotator{})
+	err := MigrateAPITokens(context.Background(), auth, tokenRepo, teamRepo, failingAnnotator{})
 	if err == nil {
 		t.Fatal("expected migration to fail when annotation fails, got nil")
 	}
@@ -320,10 +188,11 @@ func (f *failingTokenRepo) Create(ctx context.Context, t *entities.APIToken) err
 func TestMigrateAPITokens_RepositoryErrorPropagates(t *testing.T) {
 	auth := NewSimpleAuthService()
 	repo := &failingTokenRepo{memTokenRepo: newMemTokenRepo(), failNext: true}
-	personalRepo := newFakePersonalRepo()
-	_ = personalRepo.Save(context.Background(), entities.NewPersonalAPIKey(entities.UserID("u1"), "ap_legacy_1"))
+	teamRepo := newFakeTeamConfigRepo()
+	sa := entities.NewServiceAccount("org/team", "sa-team", "fixture", defaultMigrationPermissions)
+	_ = teamRepo.Save(context.Background(), entities.NewTeamConfig("org/team", sa, nil))
 
-	err := MigrateAPITokens(context.Background(), auth, repo, personalRepo, nil, &noopAnnotator{})
+	err := MigrateAPITokens(context.Background(), auth, repo, teamRepo, &noopAnnotator{})
 	if err == nil {
 		t.Fatal("expected migration to fail on repository error, got nil")
 	}

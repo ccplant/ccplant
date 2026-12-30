@@ -71,7 +71,7 @@ spec/             # OpenAPI 仕様 (spec/openapi.json) + 静的ファイル埋�
 
 ### 認証・認可
 
-- `pkg/auth/` にて API Key / GitHub OAuth / Personal API Key (K8s Secret) / Service Account の4種類をサポート
+- `pkg/auth/` にて API トークン（個人・チーム）、GitHub OAuth、セッションブローカーなどの認証をサポート
 - `entities.Permission` で `session:read` / `session:create` / `admin` を定義
 - 各ルートに `auth.RequirePermission(...)` ミドルウェアを付与
 

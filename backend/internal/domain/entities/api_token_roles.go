@@ -147,15 +147,6 @@ var apiTokenResourceRoleCatalog = []apiTokenResourceRoles{
 		},
 	},
 	{
-		id: "personal-api-key", label: "個人 API キー",
-		viewer: []Permission{
-			PermissionPersonalAPIKeyRead,
-		},
-		editor: []Permission{
-			PermissionPersonalAPIKeyRevoke,
-		},
-	},
-	{
 		id: "local-user", label: "ローカルユーザー",
 		viewer: []Permission{
 			PermissionLocalUserList, PermissionLocalUserRead, PermissionLocalUserTokenList,

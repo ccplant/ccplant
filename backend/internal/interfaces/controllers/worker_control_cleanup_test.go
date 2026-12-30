@@ -537,5 +537,4 @@ func TestWorkerUnboundMutation(t *testing.T) {
 
 type workerKeySpy struct{ calls int }
 
-func (k *workerKeySpy) EnsurePersonalAPIKey(context.Context, string) error     { k.calls++; return nil }
 func (k *workerKeySpy) EnsureTeamServiceAccount(context.Context, string) error { k.calls++; return nil }

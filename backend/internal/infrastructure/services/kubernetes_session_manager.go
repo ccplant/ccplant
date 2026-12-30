@@ -30,7 +30,6 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	infrasessionallocation "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/sessionallocation"
 	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
-	personalapikey "github.com/takutakahashi/agentapi-proxy/internal/usecases/personal_api_key"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
@@ -131,13 +130,6 @@ type ServiceAccountEnsurer interface {
 	EnsureServiceAccount(ctx context.Context, teamID string) error
 }
 
-// PersonalAPIKeyLoader registers a newly-created personal API key in the
-// authentication layer so it can be used immediately without a proxy restart.
-// Implementations must be safe to call concurrently.
-type PersonalAPIKeyLoader interface {
-	LoadPersonalAPIKey(ctx context.Context, apiKey *entities.PersonalAPIKey) error
-}
-
 // SessionStatusEvent represents a proxy-level status change event for any session.
 // It is emitted by KubernetesSessionManager whenever a session's status changes,
 // and is delivered to all active SSE/long-poll subscribers.
@@ -176,7 +168,6 @@ type KubernetesSessionManager struct {
 	namespace          string
 	settingsRepo       portrepos.SettingsRepository
 	teamConfigRepo     portrepos.TeamConfigRepository
-	personalAPIKeyRepo portrepos.PersonalAPIKeyRepository
 	sandboxPolicyRepo  portrepos.SandboxPolicyRepository
 	userFileRepo       portrepos.UserFileRepository
 
@@ -190,7 +181,6 @@ type KubernetesSessionManager struct {
 	// ~/.claude/.credentials.json) from the application KV store, which is the
 	// canonical store written to by the credentials/Codex device-auth flows.
 	credentialsRepo       portrepos.CredentialsRepository
-	personalAPIKeyLoader  PersonalAPIKeyLoader
 	serviceAccountEnsurer ServiceAccountEnsurer
 	// onSessionDeletedHandlers holds callbacks registered via AddSessionDeletedHandler.
 	// Protected by handlersMutex.
@@ -4321,10 +4311,7 @@ func (m *KubernetesSessionManager) buildDeployment(ctx context.Context, session 
 	var sciaInitContainer *corev1.Container
 	var sciaSidecar *corev1.Container
 	if m.sciaSessionSidecarEnabled(req) {
-		var sciaUserToken string
-		if apiKey := m.ensurePersonalAPIKey(ctx, req.UserID); apiKey != nil {
-			sciaUserToken = apiKey.APIKey()
-		}
+		sciaUserToken := auth.SciaIdentity(m.k8sConfig.ProvisionerToken, req.UserID)
 		var sciaEnvVars []corev1.EnvVar
 		sciaInitContainer, sciaSidecar, sciaEnvVars = m.buildSciaSidecarContainers(req, sandboxEnabled, sciaUserToken)
 		initContainers = append(initContainers, *sciaInitContainer)
@@ -6819,13 +6806,6 @@ func (m *KubernetesSessionManager) SetServiceAccountEnsurer(ensurer ServiceAccou
 	m.serviceAccountEnsurer = ensurer
 }
 
-// SetPersonalAPIKeyLoader wires in the auth-layer loader so that personal API
-// keys created on-the-fly in buildSessionSettings are immediately available for
-// authentication (without requiring a proxy restart to re-run bootstrap).
-func (m *KubernetesSessionManager) SetPersonalAPIKeyLoader(loader PersonalAPIKeyLoader) {
-	m.personalAPIKeyLoader = loader
-}
-
 // AddSessionDeletedHandler registers a handler that is invoked when a session is deleted,
 // before its Kubernetes resources are removed. Multiple handlers can be registered and
 // they are called in registration order.
@@ -7045,16 +7025,6 @@ func applyAgentRuntimeStatus(session *KubernetesSession, status string) {
 		session.SetStatus("active")
 		log.Printf("[AGENT_STATUS] Session %s is now stable (active)", session.id)
 	}
-}
-
-// SetPersonalAPIKeyRepository sets the personal API key repository
-func (m *KubernetesSessionManager) SetPersonalAPIKeyRepository(repo portrepos.PersonalAPIKeyRepository) {
-	m.personalAPIKeyRepo = repo
-}
-
-// GetPersonalAPIKeyRepository returns the personal API key repository
-func (m *KubernetesSessionManager) GetPersonalAPIKeyRepository() portrepos.PersonalAPIKeyRepository {
-	return m.personalAPIKeyRepo
 }
 
 // getSessionStatusFromDeployment determines session status from Deployment state
@@ -7805,30 +7775,6 @@ func (m *KubernetesSessionManager) GetInitialMessage(ctx context.Context, sessio
 	return m.getInitialMessageFromSecret(ctx, session.ServiceName())
 }
 
-func (m *KubernetesSessionManager) ensurePersonalAPIKey(ctx context.Context, userID string) *entities.PersonalAPIKey {
-	if m.personalAPIKeyRepo == nil || userID == "" {
-		return nil
-	}
-	apiKey, err := m.personalAPIKeyRepo.FindByUserID(ctx, entities.UserID(userID))
-	if err == nil && apiKey != nil {
-		return apiKey
-	}
-
-	apiKey, err = personalapikey.NewGetOrCreatePersonalAPIKeyUseCase(m.personalAPIKeyRepo).Execute(ctx, entities.UserID(userID))
-	if err != nil {
-		log.Printf("[K8S_SESSION] Failed to ensure personal API key for user %s: %v", userID, err)
-		return nil
-	}
-	if m.personalAPIKeyLoader != nil {
-		// Register new keys immediately so in-session callbacks can authenticate
-		// without waiting for a proxy restart and Kubernetes bootstrap.
-		if loadErr := m.personalAPIKeyLoader.LoadPersonalAPIKey(ctx, apiKey); loadErr != nil {
-			log.Printf("[K8S_SESSION] Warning: failed to register personal API key for user %s: %v", userID, loadErr)
-		}
-	}
-	return apiKey
-}
-
 // buildSessionSettings constructs SessionSettings from RunServerRequest and session state.
 // This consolidates buildEnvVars and envFrom logic into a single unified structure.
 func (m *KubernetesSessionManager) buildSessionSettings(
@@ -7983,16 +7929,6 @@ func (m *KubernetesSessionManager) buildSessionSettings(
 		// Merge secret data into env map (later secrets override earlier ones due to iteration order)
 		for k, v := range secret.Data {
 			env[k] = string(v)
-		}
-	}
-
-	// Expand personal API key directly from repository for user-scoped sessions
-	// Treat empty scope as user scope (default behavior)
-	if (req.Scope == entities.ScopeUser || req.Scope == "") && m.personalAPIKeyRepo != nil {
-		apiKey := m.ensurePersonalAPIKey(ctx, req.UserID)
-		if apiKey != nil {
-			env["AGENTAPI_KEY"] = apiKey.APIKey()
-			log.Printf("[K8S_SESSION] Added personal API key to session settings env for user %s", req.UserID)
 		}
 	}
 
@@ -8235,6 +8171,14 @@ fi`,
 		settings.Env[sessionsettings.ProxyEndpointEnv] = m.k8sConfig.ProvisionerProxyURL
 	}
 
+	if req.Scope == entities.ScopeUser || req.Scope == "" {
+		delete(settings.Env, "AGENTAPI_KEY")
+		storageWrite := make(map[string]bool)
+		for _, attachment := range settings.Storages {
+			storageWrite[attachment.StorageID] = storageWrite[attachment.StorageID] || !attachment.ReadOnly
+		}
+		settings.BrokerIdentity = auth.SessionBrokerIdentity(m.k8sConfig.ProvisionerToken, session.id, req.UserID, settings.AuthorizedTeamCapabilityToken, storageWrite)
+	}
 	// Slack integration: embed SlackParams so the provisioner can launch
 	// acp-posts as a subprocess. This enables stock sessions (which have no
 	// slack-integration sidecar) to forward agent output to Slack.
@@ -8848,6 +8792,7 @@ func marshalMountedSessionSettings(settings *sessionsettings.SessionSettings) ([
 	persisted := *settings
 	persisted.Env = maps.Clone(settings.Env)
 	delete(persisted.Env, "AGENTAPI_KEY")
+	persisted.BrokerIdentity = ""
 	return sessionsettings.MarshalYAML(&persisted)
 }
 

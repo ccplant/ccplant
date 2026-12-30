@@ -20,7 +20,11 @@ type tokenStateCreateResponse struct {
 }
 
 func TestTokenStateMachine(t *testing.T) {
-	c := client(t)
+	checkTokenStateMachine(t, client(t))
+}
+
+func checkTokenStateMachine(t *testing.T, c *apitest.Client) {
+	t.Helper()
 	create := func(expiresAt time.Time) tokenStateCreateResponse {
 		var out tokenStateCreateResponse
 		request(t, c, http.MethodPost, "/api-tokens", map[string]any{

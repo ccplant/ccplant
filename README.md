@@ -11,6 +11,12 @@
 - `frontend/helm/agentapi-ui/` — `frontend` Helm Chart
 - `chart/ccplant/` — backend/frontendをまとめて配布するHelm Chart
 
+## API トークンとセッション内の認証
+
+個人用とチーム用のトークンは `/api-tokens` で発行・一覧表示・失効します。個人用は本人、チーム用は対象チームのサービスアカウントとして動作します。旧 `/users/me/api-key` は廃止しました。旧キーを使っている場合は更新前に必要な権限を持つ名前付きトークンを発行し、利用先を切り替えてください。更新後は旧キーを使用していたセッションを再起動してください。
+
+Kubernetes セッション内で `ccplant client` がローカルの Unix ソケットを使う場合、API トークンの設定は不要です。ブローカーが操作と対象セッションを検査し、上流 API に対して認証します。外部からの HTTP 接続には通常の認証が必要です。
+
 ## Development
 
 `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` set on the proxy process are used as

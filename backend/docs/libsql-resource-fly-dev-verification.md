@@ -31,7 +31,7 @@ verified that the row existed only in its expected table and that `version`,
 
 All 19 tables passed:
 
-- settings, credentials, shares, team configs, personal API keys, API tokens,
+- settings, credentials, shares, team configs, API tokens,
   and local users
 - sandbox policies and sandbox domains
 - session routes, user files, and session profiles

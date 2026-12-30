@@ -20,7 +20,9 @@ func ConfigFromEnv() (*Config, error) {
 	}
 
 	apiKey := os.Getenv("AGENTAPI_KEY")
-	if apiKey == "" && !isLocalSocketEndpoint(os.Getenv("AGENTAPI_PROXY_ENDPOINT")) {
+	if IsLocalSocketEndpoint(os.Getenv("AGENTAPI_PROXY_ENDPOINT")) {
+		apiKey = ""
+	} else if apiKey == "" {
 		return nil, fmt.Errorf("AGENTAPI_KEY environment variable is not set")
 	}
 
@@ -36,7 +38,8 @@ func ConfigFromEnv() (*Config, error) {
 	}, nil
 }
 
-func isLocalSocketEndpoint(endpoint string) bool {
+// IsLocalSocketEndpoint identifies a local CLI broker connection.
+func IsLocalSocketEndpoint(endpoint string) bool {
 	_, ok := unixSocketPath(endpoint)
 	return ok
 }

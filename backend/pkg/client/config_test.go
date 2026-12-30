@@ -75,3 +75,18 @@ func TestEndpointFromEnvFallsBackToServiceEnvironment(t *testing.T) {
 		t.Fatalf("EndpointFromEnv() = %q, want service endpoint", endpoint)
 	}
 }
+
+func TestSessionCredentialsStayOffLocalSocket(t *testing.T) {
+	t.Setenv("AGENTAPI_SESSION_ID", "session-1")
+	t.Setenv("AGENTAPI_KEY", "ambient")
+	t.Setenv("AGENTAPI_PROXY_ENDPOINT", "unix:///tmp/broker.sock")
+	cfg, err := ConfigFromEnv()
+	if err != nil || cfg.APIKey != "" {
+		t.Fatal("local broker should not receive credentials")
+	}
+	t.Setenv("AGENTAPI_PROXY_ENDPOINT", "https://proxy.example")
+	t.Setenv("AGENTAPI_KEY", "")
+	if _, err := ConfigFromEnv(); err == nil {
+		t.Fatal("remote session endpoint requires a key")
+	}
+}

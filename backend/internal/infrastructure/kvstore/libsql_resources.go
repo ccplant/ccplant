@@ -102,7 +102,6 @@ var libSQLResourceTables = []libSQLResourceTable{
 	{name: "agentapi_share_secrets", kind: KindSecret, labelKey: "agentapi.proxy/share-secret", labelValue: "true"},
 	{name: "agentapi_team_configs", kind: KindSecret, labelKey: "agentapi.proxy/team-config", labelValue: "true", indexColumns: []string{"principal_id"}},
 	{name: "agentapi_team_memberships", kind: KindSecret, labelKey: "agentapi.proxy/team-membership", labelValue: "true", indexColumns: []string{"principal_id"}},
-	{name: "agentapi_personal_api_keys", kind: KindSecret, labelKey: "agentapi.proxy/personal-api-key", labelValue: "true", indexColumns: []string{"principal_id"}},
 	{name: "agentapi_api_tokens", kind: KindSecret, labelKey: "agentapi.proxy/api-token", labelValue: "true", indexColumns: []string{"principal_id", "resource_scope"}},
 	{name: "agentapi_local_users", kind: KindSecret, labelKey: "agentapi.proxy/local-user", labelValue: "true"},
 	{name: "agentapi_sandbox_policies", kind: KindConfigMap, labelKey: "agentapi.proxy/type", labelValue: "sandbox-policy", indexColumns: []string{"principal_id", "creator_id", "resource_scope"}},
