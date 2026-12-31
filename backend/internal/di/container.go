@@ -8,7 +8,6 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/interfaces/controllers"
 	"github.com/takutakahashi/agentapi-proxy/internal/interfaces/presenters"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/auth"
-	"github.com/takutakahashi/agentapi-proxy/internal/usecases/notification"
 	repositories_ports "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	services_ports "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/services"
 )
@@ -16,13 +15,11 @@ import (
 // Container holds all dependencies for the application
 type Container struct {
 	// Repositories
-	UserRepo         repositories_ports.UserRepository
-	NotificationRepo repositories_ports.NotificationRepository
+	UserRepo repositories_ports.UserRepository
 
 	// Services
-	AuthService         services_ports.AuthService
-	NotificationService services_ports.NotificationService
-	GitHubAuthService   services_ports.GitHubAuthService
+	AuthService       services_ports.AuthService
+	GitHubAuthService services_ports.GitHubAuthService
 
 	// Use Cases
 	AuthenticateUserUC   *auth.AuthenticateUserUseCase
@@ -30,17 +27,12 @@ type Container struct {
 	GitHubAuthenticateUC *auth.GitHubAuthenticateUseCase
 	ValidatePermissionUC *auth.ValidatePermissionUseCase
 
-	SendNotificationUC   *notification.SendNotificationUseCase
-	ManageSubscriptionUC *notification.ManageSubscriptionUseCase
-
 	// Presenters
-	AuthPresenter         presenters.AuthPresenter
-	NotificationPresenter presenters.NotificationPresenter
+	AuthPresenter presenters.AuthPresenter
 
 	// Controllers
-	AuthController         *controllers.AuthController
-	NotificationController *controllers.NotificationController
-	AuthMiddleware         *controllers.AuthMiddleware
+	AuthController *controllers.AuthController
+	AuthMiddleware *controllers.AuthMiddleware
 }
 
 // NewContainer creates and configures a new dependency injection container
@@ -71,13 +63,11 @@ func NewContainer() *Container {
 // initRepositories initializes all repository dependencies
 func (c *Container) initRepositories() {
 	c.UserRepo = repositories.NewMemoryUserRepository()
-	c.NotificationRepo = repositories.NewMemoryNotificationRepository()
 }
 
 // initServices initializes all service dependencies
 func (c *Container) initServices() {
 	c.AuthService = services.NewSimpleAuthService()
-	c.NotificationService = services.NewSimpleNotificationService()
 
 	// Initialize GitHub auth service (simple implementation)
 	c.GitHubAuthService = &SimpleGitHubAuthService{}
@@ -105,25 +95,11 @@ func (c *Container) initUseCases() {
 	c.ValidatePermissionUC = auth.NewValidatePermissionUseCase(
 		c.AuthService,
 	)
-
-	// Notification use cases
-	c.SendNotificationUC = notification.NewSendNotificationUseCase(
-		c.NotificationRepo,
-		c.UserRepo,
-		c.NotificationService,
-	)
-
-	c.ManageSubscriptionUC = notification.NewManageSubscriptionUseCase(
-		c.NotificationRepo,
-		c.UserRepo,
-		c.NotificationService,
-	)
 }
 
 // initPresenters initializes all presenter dependencies
 func (c *Container) initPresenters() {
 	c.AuthPresenter = presenters.NewHTTPAuthPresenter()
-	c.NotificationPresenter = presenters.NewHTTPNotificationPresenter()
 }
 
 // initControllers initializes all controller dependencies
@@ -134,12 +110,6 @@ func (c *Container) initControllers() {
 		c.GitHubAuthenticateUC,
 		c.ValidatePermissionUC,
 		c.AuthPresenter,
-	)
-
-	c.NotificationController = controllers.NewNotificationController(
-		c.SendNotificationUC,
-		c.ManageSubscriptionUC,
-		c.NotificationPresenter,
 	)
 
 	c.AuthMiddleware = controllers.NewAuthMiddleware(

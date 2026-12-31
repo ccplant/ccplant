@@ -158,19 +158,6 @@ export interface ExternalSessionManagerConfig {
   last_heartbeat_at?: string;
 }
 
-export interface ExternalSessionManagerOperationalStatus {
-  status: 'online' | 'offline'
-  version: string
-  active_sessions: number
-  uptime_seconds: number
-  capabilities: string[]
-}
-
-export interface ExternalSessionManagerLogs {
-  lines: string[]
-  source: string
-}
-
 // Available manager entry from GET /settings/managers
 export interface AvailableManager {
   id: string;
