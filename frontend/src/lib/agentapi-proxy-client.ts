@@ -73,7 +73,7 @@ import {
   UpdateSandboxPolicyRequest
 } from '../types/sandbox_policy';
 import { SessionAccess, SessionShareSettings, ShareStatus } from '../types/share';
-import { loadFullGlobalSettings, getDefaultProxySettings, addRepositoryToHistory, SettingsData, SciaAuthorizationURLResponse, SciaIntegrationsResponse, SciaRevokeResponse, AvailableManager, ExternalSessionManagerConfig, ExternalSessionManagerRegistrationToken } from '../types/settings';
+import { loadFullGlobalSettings, getDefaultProxySettings, addRepositoryToHistory, SettingsData, SciaAuthorizationURLResponse, SciaIntegrationsResponse, SciaRevokeResponse, ExternalSessionManagerConfig, ExternalSessionManagerRegistrationToken } from '../types/settings';
 import { ProxyUserInfo } from '../types/user';
 import { TeamConfig, TeamMembershipState, TeamMembershipSyncResult } from '../types/team-config';
 import { AdminSettingsDocument, AdminSettingsVersionsResponse, UpdateAdminSettingsRequest } from '../types/admin-settings';
@@ -2202,26 +2202,6 @@ export class AgentAPIProxyClient {
     return this.makeRequest(`/settings/${encodeURIComponent(name)}/slack-identity`, {
       method: 'DELETE',
     });
-  }
-
-  /**
-   * Get all external session managers available to the authenticated user
-   * (from user's own settings + all team settings they belong to)
-   * GET /settings/managers
-   */
-  async getAvailableManagers(): Promise<AvailableManager[]> {
-    try {
-      const result = await this.makeRequest<{ managers: AvailableManager[] }>('/settings/managers');
-      return result.managers || [];
-    } catch (error) {
-      if (error instanceof AgentAPIProxyError && error.status === 404) {
-        if (this.debug) {
-          console.log('[AgentAPIProxy] /settings/managers not available, returning empty list');
-        }
-        return [];
-      }
-      throw error;
-    }
   }
 
   async issueExternalSessionManagerRegistrationToken(

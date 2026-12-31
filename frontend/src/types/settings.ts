@@ -158,17 +158,6 @@ export interface ExternalSessionManagerConfig {
   last_heartbeat_at?: string;
 }
 
-// Available manager entry from GET /settings/managers
-export interface AvailableManager {
-  id: string;
-  name: string;
-  pool: string;
-  pool_enabled?: boolean;
-  automatic_assignment_enabled?: boolean;
-  source: 'user' | 'team';  // Where this manager comes from
-  source_name: string;       // User ID or team ID
-}
-
 export interface ExternalSessionManagerRegistrationToken {
   manager_id: string;
   registration_token: string;
