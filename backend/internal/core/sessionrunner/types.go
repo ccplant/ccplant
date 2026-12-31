@@ -277,6 +277,13 @@ type Claim struct {
 // Configuration preserves user input separately from resolved profile defaults.
 // Secret-bearing Input and Settings are never returned by the public status API.
 type Configuration struct {
+	Recovering          bool      `json:"recovering,omitempty"`
+	OperationOwner      string    `json:"operation_owner,omitempty"`
+	OperationGeneration int64     `json:"operation_generation,omitempty"`
+	OperationExpiresAt  time.Time `json:"operation_expires_at,omitempty"`
+	OperationRoute      string    `json:"operation_route,omitempty"`
+	PreviousPhase       string    `json:"previous_phase,omitempty"`
+
 	TriggeredUserID string    `json:"triggered_user_id,omitempty"`
 	RequestHash     string    `json:"request_hash,omitempty"`
 	SessionID       string    `json:"session_id"`
@@ -299,8 +306,9 @@ type Configuration struct {
 // It deliberately omits the startup input and settings so garbage collection
 // can reason about configurations without handling their sensitive payload.
 type ConfigurationRef struct {
-	SessionID string
-	UpdatedAt time.Time
+	OperationExpiresAt time.Time
+	SessionID          string
+	UpdatedAt          time.Time
 	// HasOwner reports whether the configuration is bound to a canonical
 	// per-session resource whose deletion removes it (Kubernetes owner GC).
 	HasOwner bool

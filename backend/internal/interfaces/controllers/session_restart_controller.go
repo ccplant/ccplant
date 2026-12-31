@@ -61,12 +61,8 @@ func (c *SessionController) restartConfiguration(ctx echo.Context, op entities.P
 	if cfg.Scope != "team" && (az.User == nil || string(az.User.ID()) != cfg.UserID) {
 		return nil, nil, echo.NewHTTPError(403, "only the session owner can reload personal settings")
 	}
-	if cfg.Phase != "" && cfg.Phase != "ready" && cfg.Phase != "paused" && cfg.Phase != "failed" && time.Since(cfg.UpdatedAt) > 12*time.Minute {
-		cfg.Phase = "failed"
-		cfg.Error = "Operation was interrupted. Retry to recover the stopped session."
-		if err := store.SaveConfiguration(ctx.Request().Context(), cfg); err != nil {
-			return nil, nil, echo.NewHTTPError(409, "operation state changed")
-		}
+	if err := c.recoverRestart(ctx.Request().Context(), store, cfg); err != nil {
+		return nil, nil, echo.NewHTTPError(409, "operation state changed")
 	}
 	return store, cfg, nil
 }
@@ -209,10 +205,6 @@ func (c *SessionController) changeSessionRuntime(ctx echo.Context, pause bool) e
 	next.InitialMessage = ""
 	next.WebhookPayload = ""
 	sessionsettings.PrepareRestart(old, next)
-	raw, err := json.Marshal(next)
-	if err != nil {
-		return echo.NewHTTPError(500, "failed to encode settings")
-	}
 	if route != nil {
 		if err := c.sendRestartCommand(ctx.Request().Context(), route, "restart/validate", requestID, next, old); err != nil {
 			var httpErr *echo.HTTPError
@@ -231,6 +223,11 @@ func (c *SessionController) changeSessionRuntime(ctx echo.Context, pause bool) e
 		}
 	}
 	previousPhase := cfg.Phase
+	cfg.PreviousPhase = previousPhase
+	cfg.OperationRoute = restartRoute(route)
+	cfg.OperationOwner = uuid.NewString()
+	cfg.OperationGeneration++
+	cfg.OperationExpiresAt = time.Now().Add(parentRestartLease)
 	cfg.RequestHash = requestHash
 	cfg.RequestID = requestID
 	cfg.Error = ""
@@ -240,19 +237,19 @@ func (c *SessionController) changeSessionRuntime(ctx echo.Context, pause bool) e
 		return echo.NewHTTPError(409, "session operation conflict")
 	}
 	// HTTP cancellation must not leave a stopped agent without an operation owner.
-	workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx.Request().Context()), 10*time.Minute)
+	workCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx.Request().Context()), cfg.OperationExpiresAt.Add(-15*time.Second))
 	go func() {
 		defer cancel()
 		fail := func(e error) {
 			log.Printf("[SESSION_RESTART] session=%s request=%s failed (%T)", cfg.SessionID, cfg.RequestID, e)
 			cfg.Phase = "failed"
 			cfg.Error = "Session operation failed; check runtime status and retry."
-			_ = store.SaveConfiguration(context.WithoutCancel(workCtx), cfg)
+			saveRestartResultAndLog(workCtx, store, cfg)
 		}
 		if err := c.waitRestartIdle(workCtx, cfg.SessionID, route, input.BusyPolicy); err != nil {
 			cfg.Phase = previousPhase
 			cfg.Error = "Could not finish the current turn; stop it and retry."
-			_ = store.SaveConfiguration(context.WithoutCancel(workCtx), cfg)
+			saveRestartResultAndLog(workCtx, store, cfg)
 			return
 		}
 		// Stop the old runtime before reading credentials again. This prevents its
@@ -264,16 +261,20 @@ func (c *SessionController) changeSessionRuntime(ctx echo.Context, pause bool) e
 		}
 		if route != nil {
 			err = c.sendRestartCommand(workCtx, route, "pause", requestID, old)
+		} else if manager, ok := c.getSessionManager().(repositories.RequestPauser); ok {
+			err = manager.PauseRequest(workCtx, cfg.SessionID, requestID, nil)
 		} else {
 			err = c.getSessionManager().(repositories.SessionRestarter).PauseSession(workCtx, cfg.SessionID)
 		}
 		if err != nil {
-			fail(err)
+			if !c.reconcileLostReply(workCtx, store, cfg, err) {
+				fail(err)
+			}
 			return
 		}
 		if pause {
 			cfg.Phase = "paused"
-			_ = store.SaveConfiguration(context.WithoutCancel(workCtx), cfg)
+			saveRestartResultAndLog(workCtx, store, cfg)
 			return
 		}
 		if refresh != nil {
@@ -294,15 +295,13 @@ func (c *SessionController) changeSessionRuntime(ctx echo.Context, pause bool) e
 			next.InitialMessage = ""
 			next.WebhookPayload = ""
 			sessionsettings.PrepareRestart(old, next)
-			raw, err = json.Marshal(next)
-			if err != nil {
-				fail(err)
-				return
-			}
 		}
 		cfg.Phase = "restarting"
-		if pause {
-			cfg.Phase = "pausing"
+		next.RestartID = requestID
+		raw, err := json.Marshal(next)
+		if err != nil {
+			fail(err)
+			return
 		}
 		cfg.Settings = raw
 		if err := store.SaveConfiguration(workCtx, cfg); err != nil {
@@ -310,42 +309,23 @@ func (c *SessionController) changeSessionRuntime(ctx echo.Context, pause bool) e
 			return
 		}
 		if route != nil {
-			if !pause {
-				if err := store.UpdateProvisionSettings(workCtx, cfg.SessionID, raw); err != nil {
-					fail(err)
-					return
-				}
-			}
-			action := "restart"
-			if pause {
-				action = "pause"
-			}
-			if err := c.sendRestartCommand(workCtx, route, action, requestID, next); err != nil {
+			if err := store.UpdateProvisionSettings(workCtx, cfg.SessionID, raw); err != nil {
 				fail(err)
 				return
 			}
+			err = c.sendRestartCommand(workCtx, route, "restart", requestID, next)
 		} else {
-			manager, ok := c.getSessionManager().(repositories.SessionRestarter)
-			if !ok {
-				fail(fmt.Errorf("unsupported manager"))
-				return
-			}
-			if pause {
-				err = manager.PauseSession(workCtx, cfg.SessionID)
-			} else {
-				err = manager.RestartSession(workCtx, cfg.SessionID, requestID, next)
-			}
-			if err != nil {
+			err = c.getSessionManager().(repositories.SessionRestarter).RestartSession(workCtx, cfg.SessionID, requestID, next)
+		}
+		if err != nil {
+			if !c.reconcileLostReply(workCtx, store, cfg, err) {
 				fail(err)
-				return
 			}
+			return
 		}
 		cfg.Phase = "ready"
-		if pause {
-			cfg.Phase = "paused"
-		}
 		cfg.Error = ""
-		_ = store.SaveConfiguration(context.WithoutCancel(workCtx), cfg)
+		saveRestartResultAndLog(workCtx, store, cfg)
 	}()
 	return ctx.JSON(202, map[string]interface{}{"session_id": cfg.SessionID, "request_id": requestID, "status": "resuming"})
 }
@@ -403,6 +383,7 @@ func (c *SessionController) sendRestartCommand(ctx context.Context, route *repos
 		return fmt.Errorf("manager unavailable")
 	}
 	var payload interface{} = settings
+
 	if action == "restart/validate" && len(current) > 0 {
 		payload = sessionsettings.RestartValidationRequest{SessionSettings: settings, CurrentSettings: current[0]}
 	}
@@ -421,7 +402,7 @@ func (c *SessionController) sendRestartCommand(ctx context.Context, route *repos
 	}
 	resp, err := c.esmControlTunnel.Do(ctx, route.ManagerID, route.SessionID, route.RemoteSessionID, req)
 	if err != nil {
-		return err
+		return errors.Join(repositories.ErrRestartOutcomeUnknown, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -492,6 +473,9 @@ func (c *SessionController) checkRestartHoldFor(ctx echo.Context, canAccess func
 	}
 	if !canAccess(ctx, cfg.UserID, cfg.Scope, cfg.TeamID) {
 		return echo.NewHTTPError(403, "session access denied")
+	}
+	if err := c.recoverRestart(ctx.Request().Context(), store, cfg); err != nil {
+		return echo.NewHTTPError(423, "session recovery in progress")
 	}
 	if ctx.Request().Method == http.MethodDelete && (cfg.Phase == "failed" || cfg.Phase == "paused") {
 		return nil
