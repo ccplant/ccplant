@@ -6,6 +6,7 @@ import (
 
 	core "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/metrics"
 )
 
 func initialPoolRoute(r *repositories.SessionRoute) bool {
@@ -49,6 +50,7 @@ func (c *SessionController) expireInitialWait(ctx context.Context, r *repositori
 	if err := c.sessionRouteRepo.Save(ctx, &next); err != nil {
 		return false, err
 	}
+	metrics.InitialClaimTimeout(now.Sub(r.StartedAt))
 	c.recordSessionStatusUsage(ctx, repositories.SessionStatusEvent{SessionID: r.SessionID, Status: next.Status, Timestamp: now})
 	return true, nil
 }

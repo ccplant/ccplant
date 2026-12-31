@@ -8,12 +8,14 @@ import (
 	"time"
 
 	"github.com/labstack/echo/v4"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 	core "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	infra "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/interfaces/controllers"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/metrics"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -115,9 +117,13 @@ func TestInitialManagerWait(t *testing.T) {
 				require.False(t, claim("A"))
 				return
 			case "route-retry":
+				before := initialWaitSeconds(t)
 				routes.reject = true
 				require.Equal(t, 1, pass(deadline).Failed)
+				require.Equal(t, before, initialWaitSeconds(t))
 				routes.reject = false
+				require.Equal(t, 1, pass(deadline).Finalized["initial_claim_timeout"])
+				require.InDelta(t, core.InitialClaimWait.Seconds(), initialWaitSeconds(t)-before, 1e-6)
 			}
 			pass(deadline)
 			current, err := s.GetAllocation(ctx, "id")
@@ -139,4 +145,25 @@ func TestInitialManagerWait(t *testing.T) {
 			}
 		})
 	}
+}
+
+func initialWaitSeconds(t *testing.T) float64 {
+	t.Helper()
+	registry := prometheus.NewRegistry()
+	metrics.RegisterResilience(registry)
+	families, err := registry.Gather()
+	require.NoError(t, err)
+	for _, family := range families {
+		if family.GetName() != "agentapi_resilience_stall_seconds" {
+			continue
+		}
+		for _, sample := range family.Metric {
+			require.Len(t, sample.Label, 1)
+			require.Equal(t, "reason", sample.Label[0].GetName())
+			if sample.Label[0].GetValue() == "initial_claim_timeout" {
+				return sample.Histogram.GetSampleSum()
+			}
+		}
+	}
+	return 0
 }

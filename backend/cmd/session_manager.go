@@ -64,12 +64,7 @@ func runSessionManager(_ *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	startMetricsServer(ctx, sessionManagerMetricsPort, prommetrics.NewStatusCollector(
-		"agentapi_session_manager_runners",
-		"Current number of session-manager runners by status.",
-		[]string{"idle", "running", "offline"},
-		runtime.Manager().RunnerStatusCounts,
-	), prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+	startMetricsServer(ctx, sessionManagerMetricsPort, prommetrics.NewRunnerStatusCollector(runtime.Manager().RunnerStatusCounts), prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "agentapi_session_manager_heartbeat_last_progress_timestamp_seconds",
 		Help: "Unix timestamp of the last heartbeat loop progress on this replica, or zero before leadership.",
 	}, runtime.HeartbeatLastProgressTimestamp))

@@ -10,18 +10,14 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
+	"github.com/takutakahashi/agentapi-proxy/pkg/metrics"
 )
 
 func startMetricsServer(ctx context.Context, port int, collectors ...prometheus.Collector) *http.Server {
 	if port == 0 {
 		return nil
 	}
-	registry := prometheus.NewRegistry()
-	registry.MustRegister(collectors...)
-	kvstore.RegisterReplicationMetrics(registry)
-	mux := http.NewServeMux()
-	mux.Handle("/metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
-	server := &http.Server{Addr: fmt.Sprintf(":%d", port), Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{Addr: fmt.Sprintf(":%d", port), Handler: metricsHandler(collectors...), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		log.Printf("Starting Prometheus metrics server on port %d", port)
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -37,4 +33,14 @@ func startMetricsServer(ctx context.Context, port int, collectors ...prometheus.
 		}
 	}()
 	return server
+}
+
+func metricsHandler(collectors ...prometheus.Collector) http.Handler {
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(collectors...)
+	metrics.RegisterResilience(registry)
+	kvstore.RegisterReplicationMetrics(registry)
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
+	return mux
 }
