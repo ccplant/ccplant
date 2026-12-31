@@ -57,6 +57,13 @@ func TestAuthenticatedUser(t *testing.T) {
 		t.Fatal("principal_id must be nonempty")
 	}
 	requireArray(t, out, "teams")
+	var usage struct {
+		Model   *bool `json:"model"`
+		Runtime *bool `json:"runtime"`
+	}
+	if json.Unmarshal(out["usage"], &usage) != nil || usage.Model == nil || usage.Runtime == nil {
+		t.Fatal("usage.model and usage.runtime must both be booleans")
+	}
 }
 func TestUnauthenticatedAccessDenied(t *testing.T) {
 	c := client(t)

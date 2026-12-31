@@ -266,6 +266,10 @@ APIシナリオは、認証済みユーザー・未認証拒否、セッショ�
 
 `frontend.settings.secret-values-edit` は Secrets 設定画面を実frontendで開き、保存済み値がDOMへ現れないこと、既存値の空欄保持、値の上書き、keyの追加・削除が単一の差分PATCHとして送信されることを検証します。API応答だけをブラウザ内で隔離して、画面操作とrequest payloadを決定的に確認します。
 
+`api.auth.current-user` は実際の `GET /user/info` で `usage.model` と `usage.runtime` がともに boolean であることも確認します。有効・無効の組み合わせは問いません。
+
+`frontend.settings.usage-availability` は個人・管理者の利用統計をモデルのみ、稼働のみ、両方無効の構成で直接開き、表示・リンクと API 要求先を検証します。ブラウザー内で API 応答を固定し、実データは変更しません。
+
 `api.settings.admin-usage-privacy` は管理者用 Usage API が全 principal の session runtime を合算し、レスポンスを総量と日別集計だけに制限して team、user、pool、session の次元を公開しないことを確認します。さらに `session:read` だけの一時 personal API token ではこの API を利用できないことを検証し、token は成功・失敗時とも削除します。`frontend.settings.admin-usage` は実 frontend 上で同じ管理画面を開き、team/session filter を送信せず全体集計だけを表示することをブラウザ内の固定 API 応答で確認します。
 
 `frontend.settings.home-channel-link` は個人設定のSlack連携画面を実frontendで開き、member IDの入力欄がなく、空のchallenge開始リクエストから発行された `link CODE` をSlack DMへ送る導線になっていることを検証します。API応答だけをブラウザ内で隔離し、実Slack送信は行いません。
