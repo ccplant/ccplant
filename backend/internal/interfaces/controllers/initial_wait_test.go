@@ -1,0 +1,142 @@
+package controllers_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/labstack/echo/v4"
+	"github.com/stretchr/testify/require"
+	core "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
+	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
+	infra "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/sessionrunner"
+	"github.com/takutakahashi/agentapi-proxy/internal/interfaces/controllers"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"k8s.io/client-go/kubernetes/fake"
+)
+
+type initialWaitStore struct {
+	*infra.Store
+	beforeFail func()
+}
+
+func (s *initialWaitStore) FailUnclaimed(ctx context.Context, a *core.Allocation) error {
+	if s.beforeFail != nil {
+		s.beforeFail()
+	}
+	return s.Store.FailUnclaimed(ctx, a)
+}
+
+type waitRoutes struct {
+	*reconcileRouteRepo
+	reject bool
+}
+
+func (r *waitRoutes) Save(ctx context.Context, route *repositories.SessionRoute) error {
+	if r.reject {
+		return errors.New("route unavailable")
+	}
+	return r.reconcileRouteRepo.Save(ctx, route)
+}
+
+type waitCreator struct {
+	*fakeSessionCreator
+	store *initialWaitStore
+}
+
+func (w waitCreator) DeleteSessionPoolAllocation(ctx context.Context, id string) error {
+	a, err := w.store.GetAllocation(ctx, id)
+	if err != nil {
+		return err
+	}
+	return w.store.DeleteAllocation(core.WithCancellation(ctx, a), id)
+}
+
+func TestInitialManagerWait(t *testing.T) {
+	for _, scenario := range []string{"short", "long", "both-offline", "claim-during-expiry", "cancel", "missing", "orphan", "route-retry", "uncertain"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := t.Context()
+			s := &initialWaitStore{Store: infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")}
+			a := &core.Allocation{SessionID: "id", Pool: "pool", AuthorizedManagerIDs: []string{"A"}, RuntimeTokenHash: "hash", RuntimeToken: "token"}
+			if scenario == "uncertain" {
+				a.Attempts = 1
+			}
+			require.NoError(t, s.Enqueue(ctx, a))
+			r := &repositories.SessionRoute{SessionID: a.SessionID, Pool: a.Pool, UserID: "user-1", Scope: "user", Transport: repositories.SessionRouteTransportDirectRuntime, Generation: 1, RuntimeTokenHash: a.RuntimeTokenHash, AllocationID: a.AllocationID, StartedAt: a.CreatedAt, Status: "creating"}
+			routes := &waitRoutes{reconcileRouteRepo: &reconcileRouteRepo{routes: map[string]*repositories.SessionRoute{"id": r}}}
+			c := controllers.NewSessionController(&routeSessionManagerProvider{manager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}, waitCreator{&fakeSessionCreator{}, s}, controllers.WithSessionRouteRepository(routes), controllers.WithSessionRunnerStore(s))
+			search := func() string {
+				e, rec := routeContext(echo.New(), http.MethodGet, "/search", "")
+				require.NoError(t, c.SearchSessions(e))
+				return rec.Body.String()
+			}
+			deadline := a.CreatedAt.Add(core.InitialClaimWait)
+			pass := func(now time.Time) controllers.SessionRouteReconcileResult {
+				return c.ReconcileSessionRoutes(ctx, controllers.SessionRouteReconcileOptions{Now: func() time.Time { return now }})
+			}
+			claim := func(manager string) bool {
+				runner := &core.Runner{ID: manager, ManagerID: manager, Pool: a.Pool}
+				require.NoError(t, s.CreateRunner(ctx, runner))
+				runner, err := s.GetRunner(ctx, manager)
+				require.NoError(t, err)
+				_, ok, err := s.ClaimNext(core.WithRunnerClaim(ctx, runner), a.Pool, manager, time.Minute)
+				require.NoError(t, err)
+				return ok
+			}
+			require.Contains(t, search(), "claim_deadline")
+			require.Empty(t, pass(deadline.Add(-time.Nanosecond)).Finalized)
+			if scenario != "both-offline" {
+				require.False(t, claim("B"))
+			}
+			switch scenario {
+			case "short":
+				require.True(t, claim("A"))
+			case "claim-during-expiry":
+				s.beforeFail = func() { require.True(t, claim("A")) }
+			case "orphan":
+				require.NoError(t, s.FailUnclaimed(core.WithCancellation(ctx, a), a))
+				require.NoError(t, routes.Delete(ctx, "id"))
+				require.Equal(t, 1, pass(deadline).Finalized["orphaned_initial_wait"])
+				_, err := s.GetAllocation(ctx, "id")
+				require.ErrorIs(t, err, core.ErrNotFound)
+				return
+			case "cancel", "missing":
+				if scenario == "missing" {
+					require.NoError(t, s.DeleteAllocation(core.WithCancellation(ctx, a), "id"))
+				}
+				e, rec := routeContext(echo.New(), http.MethodDelete, "/sessions/id", "id")
+				require.NoError(t, c.DeleteSession(e))
+				require.Equal(t, http.StatusOK, rec.Code)
+				require.Empty(t, routes.routes)
+				_, err := s.GetAllocation(ctx, "id")
+				require.ErrorIs(t, err, core.ErrNotFound)
+				require.False(t, claim("A"))
+				return
+			case "route-retry":
+				routes.reject = true
+				require.Equal(t, 1, pass(deadline).Failed)
+				routes.reject = false
+			}
+			pass(deadline)
+			current, err := s.GetAllocation(ctx, "id")
+			require.NoError(t, err)
+			switch scenario {
+			case "short", "claim-during-expiry":
+				require.Equal(t, core.AllocationLeased, current.Status)
+				require.Equal(t, 1, current.Attempts)
+				require.Equal(t, "creating", routes.routes["id"].Status)
+			case "uncertain":
+				require.Equal(t, core.AllocationPending, current.Status)
+			default:
+				require.Equal(t, core.AllocationFailed, current.Status)
+				require.Empty(t, current.RuntimeToken)
+				require.Equal(t, "timeout", routes.routes["id"].Status)
+				require.Contains(t, search(), "再試行")
+				require.False(t, claim("A"))
+				require.Empty(t, pass(deadline).Finalized)
+			}
+		})
+	}
+}

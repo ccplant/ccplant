@@ -834,6 +834,10 @@ func (s *Store) ClaimNextAuthorized(ctx context.Context, pool, runnerID string, 
 			continue
 		}
 		now := s.now()
+		initialWait := allocation.InitialWait()
+		if initialWait && !now.Before(allocation.CreatedAt.Add(core.InitialClaimWait)) {
+			continue
+		}
 		claimable := allocation.Status == core.AllocationPending || (allocation.Status == core.AllocationLeased && !now.Before(allocation.LeaseExpiresAt))
 		if !claimable && !retry {
 			continue
@@ -920,6 +924,9 @@ func (s *Store) ClaimNextAuthorized(ctx context.Context, pool, runnerID string, 
 		}
 		if err := s.checkClaimIsolation(ctx, &allocation, fresh.ManagerID); err != nil {
 			return nil, false, err
+		}
+		if initialWait && !s.now().Before(allocation.CreatedAt.Add(core.InitialClaimWait)) {
+			return nil, false, nil
 		}
 		if _, err := s.kv.Update(ctx, item.record); errors.Is(err, kvstore.ErrConflict) {
 			return nil, false, nil
