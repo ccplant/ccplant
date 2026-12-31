@@ -697,6 +697,7 @@ func (r *Router) registerCoreRoutes() error {
 		r.echo.GET("/internal/external-session-manager/control/commands", r.handlers.esmControlController.WaitCommands)
 		r.echo.POST("/internal/external-session-manager/control/frames", r.handlers.esmControlController.AppendFrames)
 		r.echo.GET("/internal/external-session-managers/:managerId/control/commands", r.handlers.esmControlController.WaitCommands)
+		// Deprecated: older Managers post here. New workers use the singular frames route (#1193).
 		r.echo.POST("/internal/external-session-managers/:managerId/control/frames", r.handlers.esmControlController.AppendFrames)
 		log.Printf("[ROUTES] Internal outbound ESM control endpoints registered")
 	}

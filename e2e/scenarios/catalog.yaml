@@ -877,6 +877,13 @@ scenarios:
     test: TestServerBinarySplit
     timeout: 3m
     capabilities: [kubernetes-provisioner-server-fixture]
+  - id: api.auth.session-manager-control-frames
+    category: auth
+    description: 現行と旧 Manager の応答フレーム送信で本文検証、所有権、接続先と失効を確認
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionManagerControlFrames
+    timeout: 2m
   - id: api.auth.session-manager-control-progress
     category: auth
     description: 専用 Manager の Pool 状態と Runner 一覧が workload 削除後も取得できることを検証

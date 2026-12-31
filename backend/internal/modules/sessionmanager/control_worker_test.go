@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -76,6 +77,7 @@ func TestControlWorkerPollsAndReturnsResponseFrames(t *testing.T) {
 
 	var mu sync.Mutex
 	var received []core.ResponseFrame
+	var firstUpload []core.ResponseFrame
 	var frameUploads atomic.Int32
 	done := make(chan struct{})
 	var once sync.Once
@@ -86,24 +88,37 @@ func TestControlWorkerPollsAndReturnsResponseFrames(t *testing.T) {
 		switch r.URL.Path {
 		case "/internal/external-session-manager/control/commands":
 			if r.URL.Query().Get("after") != "0-0" {
-				w.WriteHeader(http.StatusNoContent)
+				<-r.Context().Done()
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{"commands": []core.Command{{ID: "request-1", StreamID: "1-0", ManagerID: "manager-a", SessionID: "public", RemoteSessionID: "remote", Method: http.MethodGet, Path: "/remote/status", Deadline: time.Now().Add(time.Minute)}}, "next_cursor": "1-0"})
 		case "/internal/external-session-manager/control/frames":
-			frameUploads.Add(1)
+			if r.Method != http.MethodPost || r.URL.Query().Get("instance_id") != "instance-a" {
+				t.Errorf("unexpected frame upload: %s %s", r.Method, r.URL)
+			}
 			var body struct {
 				Frames []core.ResponseFrame `json:"frames"`
 			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
 			mu.Lock()
+			defer mu.Unlock()
+			if frameUploads.Add(1) == 1 {
+				firstUpload = body.Frames
+				w.Header().Set("Connection", "close")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if !reflect.DeepEqual(firstUpload, body.Frames) {
+				t.Error("frame batch changed on reconnect")
+			}
 			received = append(received, body.Frames...)
 			for _, frame := range body.Frames {
 				if frame.Done {
 					once.Do(func() { close(done) })
 				}
 			}
-			mu.Unlock()
 			w.WriteHeader(http.StatusAccepted)
 		default:
 			http.NotFound(w, r)
@@ -120,12 +135,15 @@ func TestControlWorkerPollsAndReturnsResponseFrames(t *testing.T) {
 		t.Fatal("timed out waiting for frames")
 	}
 	cancel()
-	if got := frameUploads.Load(); got != 1 {
-		t.Fatalf("frame uploads = %d, want 1", got)
+	if got := frameUploads.Load(); got != 2 {
+		t.Fatalf("frame uploads = %d, want 2", got)
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	if len(received) < 3 || received[0].Status != http.StatusOK || string(received[1].Body) != `{"status":"active"}` || !received[len(received)-1].Done {
 		t.Fatalf("unexpected frames: %#v", received)
+	}
+	if received[0].RequestID != "request-1" || received[len(received)-1].CommandStreamID != "1-0" {
+		t.Fatal("response lost command identity")
 	}
 }
