@@ -85,6 +85,8 @@
 
 `frontend.settings.admin-audit-events` は管理画面の監査ログ一覧でカーソル付きの次ページ、前ページへの復帰、Bash 引数の遅延取得を検証します。API の応答はブラウザー内で固定し、実環境の監査ログにはアクセスしません。
 
+`frontend.settings.admin-settings-history` はブラウザー内で管理者と設定 API を模擬し、保存・復元時の送信内容と稼働設定が変わらない旨の表示を確認します。実際の履歴は変更しません。
+
 `api.session.internal-poll-audit` は一時 Session Manager の内部コマンド待機で、空応答に監査イベント ID が付かず、認証なしの応答は管理 API から監査イベントを取得できることを確認します。管理者認証には既定の認証または `E2E_AUDIT_ADMIN_BEARER` を使います。一時登録は終了時に削除し、セッションや Pod は起動しません。
 
 `api.session.audit-events` は管理者認証で API の監査イベント ID から KV 上のメソッド・ルート・ステータス・IP を確認し、実 Session Pod の Bash を executor 経由で起動してセッション ID・引数・作業ディレクトリの保存を確認します。`E2E_PARAM_LIVE_SESSION=true`、executor を有効にした `E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。`E2E_KUBECTL` には Pod の読み取りと pods/exec ができるコマンドを指定できます。実行ユーザーに管理権限がない場合、preview 専用管理者の Bearer トークンを `E2E_AUDIT_ADMIN_BEARER` として実行プロセスに渡します。作成したセッションは削除し、監査イベントは KV に残ります。

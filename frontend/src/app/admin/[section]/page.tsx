@@ -263,7 +263,9 @@ export default function AdminSectionPage({ params }: { params: Promise<{ section
     setSaving(true); setError(null)
     try {
       const saved = await createCurrentDeploymentAgentAPIProxyClient().updateAdminSettings({ base_version: document.version, sections })
-      setDocument(saved); setSections(saved.sections); showToast(`設定をversion ${saved.version}として保存しました`, 'success')
+      setDocument(saved)
+      setSections(saved.sections)
+      showToast(`履歴に第${saved.version}版を保存しました。稼働設定は変わりません。`, 'success')
     } catch (err) {
       setError(err instanceof Error && err.message.includes('409') ? '別の管理者が更新しました。再読み込みしてください。' : '設定の保存に失敗しました')
     } finally { setSaving(false) }
@@ -273,12 +275,12 @@ export default function AdminSectionPage({ params }: { params: Promise<{ section
     <>
       <SettingsPageHeader
         title={definition.title}
-        description={definition.description}
-        action={
+        description={`${definition.description}。保存すると履歴に新しい版が追加されます。稼働設定は変わりません。`}
+        action={document && (
           <span className="whitespace-nowrap rounded-full bg-gray-100 px-3 py-1 text-xs text-gray-600 dark:bg-gray-800 dark:text-gray-300">
-            version {document?.version || 0}
+            {document.version ? `保存済み 第${document.version}版` : '保存版なし'}
           </span>
-        }
+        )}
       />
 
       {error && (
@@ -343,7 +345,7 @@ export default function AdminSectionPage({ params }: { params: Promise<{ section
               className="flex items-center gap-2 rounded-md bg-blue-600 px-5 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {saving && <span className="h-3.5 w-3.5 animate-spin rounded-full border-b-2 border-white" />}
-              {saving ? '保存中...' : '新しい version として保存'}
+              {saving ? '保存中...' : '履歴に保存'}
             </button>
           </div>
         </div>
