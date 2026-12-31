@@ -65,7 +65,7 @@ func NewSlackBot(id, name, userID string) *SlackBot {
 	}
 }
 
-// ID returns the SlackBot ID (also used as the hook URL path: /hooks/slack/:id)
+// ID returns the SlackBot ID.
 func (s *SlackBot) ID() string { return s.id }
 
 // Name returns the SlackBot name

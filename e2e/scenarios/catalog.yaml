@@ -2245,6 +2245,13 @@ scenarios:
     timeout: 30s
     parameters:
       expected_version: ""
+  - id: api.smoke.slackbot-openapi
+    category: smoke
+    description: 公開 OpenAPI で旧 Slack イベント受信 POST がなく、SlackBot 作成とカスタム Webhook 受信が残ることを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSlackBotOpenAPI
+    timeout: 30s
   - id: api.smoke.health
     category: smoke
     description: APIが正常に応答する

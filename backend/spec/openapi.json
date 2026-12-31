@@ -5608,107 +5608,6 @@
         }
       }
     },
-    "/hooks/slack/{id}": {
-      "post": {
-        "summary": "Receive Slack event",
-        "description": "Receives Slack Events API payloads. The id parameter is either a registered SlackBot UUID or 'default' (uses server startup configuration). Verifies the Slack v0 HMAC-SHA256 signature. Handles URL verification challenges. Creates or reuses a session per Slack thread, and triggers the claude-posts sidecar for Slack thread replies.",
-        "operationId": "handleSlackEvent",
-        "tags": [
-          "SlackBots"
-        ],
-        "security": [],
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "description": "SlackBot ID (UUID) or 'default' for server-configured default bot",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "description": "Slack Events API payload",
-                "properties": {
-                  "type": {
-                    "type": "string",
-                    "description": "Event type (e.g. 'url_verification', 'event_callback')",
-                    "example": "event_callback"
-                  },
-                  "challenge": {
-                    "type": "string",
-                    "description": "Challenge token for URL verification"
-                  },
-                  "event": {
-                    "type": "object",
-                    "description": "Slack event object",
-                    "properties": {
-                      "type": {
-                        "type": "string",
-                        "example": "message"
-                      },
-                      "channel": {
-                        "type": "string",
-                        "example": "C01234567"
-                      },
-                      "user": {
-                        "type": "string",
-                        "example": "U01234567"
-                      },
-                      "text": {
-                        "type": "string",
-                        "example": "Hello, world!"
-                      },
-                      "ts": {
-                        "type": "string",
-                        "example": "1628000000.000000"
-                      },
-                      "thread_ts": {
-                        "type": "string",
-                        "description": "Thread timestamp (present when posting in a thread)"
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Event processed successfully or URL verification challenge response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "challenge": {
-                      "type": "string",
-                      "description": "Echo of challenge token (for URL verification only)"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Slack signature verification failed"
-          },
-          "404": {
-            "description": "SlackBot not found"
-          },
-          "500": {
-            "description": "Failed to process event"
-          }
-        }
-      }
-    },
     "/admin/system-settings": {
       "get": {
         "summary": "Get the current or a historical admin settings snapshot",
@@ -15043,7 +14942,7 @@
     },
     {
       "name": "SlackBots",
-      "description": "SlackBot management for receiving Slack events and creating thread-based sessions. Each SlackBot corresponds to a Slack App installation and provides a unique hook URL."
+      "description": "SlackBot management for receiving Slack events and creating thread-based sessions. The previously documented POST /hooks/slack/{id} endpoint is unavailable. Enable Socket Mode in your Slack app and subscribe to events without configuring a Request URL."
     },
     {
       "name": "Settings",
