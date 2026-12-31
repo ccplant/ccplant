@@ -31,14 +31,15 @@ export default function LoginPage() {
   useEffect(() => {
     const checkAuthStatus = async () => {
       try {
-        const response = await fetch('/api/auth/status')
+        const response = await fetch('/api/user/info', { cache: 'no-store' })
         const data = await response.json()
 
-        if (data.authenticated) {
+        if (response.ok && data.user?.authenticated) {
           // 認証済みの場合はダッシュボードにリダイレクト
           router.push('/')
         } else {
           // 認証されていない場合はログインフォームを表示
+          if (response.status !== 401) setError(data.error)
           setCheckingAuth(false)
         }
       } catch (error) {

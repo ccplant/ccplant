@@ -1,3 +1,4 @@
+import { authFailureMessage, retryTime } from '@/lib/github-auth-error'
 import { NextRequest, NextResponse } from 'next/server'
 import { getAuthSessionFromCookie } from '@/lib/cookie-auth'
 import { getRequestBackendBaseUrl } from '@/lib/server-backend-url'
@@ -23,9 +24,12 @@ export async function GET(request: NextRequest) {
       signal: AbortSignal.timeout(10000),
     })
     if (!response.ok) {
+      const status = [401, 403, 429, 503, 504].includes(response.status) ? response.status : 502
+      const retryAt = retryTime(response)
       return NextResponse.json(
-        { error: response.status === 401 ? 'Not authenticated' : 'Failed to get user info' },
-        { status: response.status === 401 || response.status === 403 ? 401 : 502 },
+        { error: status === 401 ? 'Not authenticated' : authFailureMessage(status, retryAt) },
+        { status, headers: status === 429 || status >= 500
+          ? { 'Retry-After': String(Math.max(1, Math.ceil((retryAt - Date.now()) / 1000))) } : {} },
       )
     }
 
@@ -42,8 +46,8 @@ export async function GET(request: NextRequest) {
   } catch {
     console.error('User info request failed')
     return NextResponse.json(
-      { error: 'Internal server error' },
-      { status: 500 }
+      { error: authFailureMessage(503, Date.now() + 10000) },
+      { status: 503, headers: { 'Retry-After': '10' } }
     )
   }
 }

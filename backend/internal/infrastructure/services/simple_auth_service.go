@@ -1118,7 +1118,7 @@ func (s *SimpleAuthService) authenticateWithToken(ctx context.Context, token str
 			s.mu.Unlock()
 			return newUser, nil
 		}
-		// If GitHub auth fails, continue with simple token auth
+		return nil, err
 	}
 
 	// Simple token authentication for demo

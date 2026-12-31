@@ -1,9 +1,17 @@
+import { authFailureMessage } from '@/lib/github-auth-error'
 import { NextRequest, NextResponse } from 'next/server'
 import { getRequestBackendBaseUrl } from '@/lib/server-backend-url'
 import { getPublicBaseUrl } from '@/lib/public-url'
 
 export async function POST(request: NextRequest) {
   try {
+    const retryAt = Number(request.cookies.get('github_retry_at')?.value)
+    const seconds = Math.ceil((retryAt - Date.now()) / 1000)
+    if (seconds > 0 && seconds <= 86400) {
+      return NextResponse.json({ error: authFailureMessage(503, retryAt) }, {
+        status: 503, headers: { 'Retry-After': String(seconds) },
+      })
+    }
     const body = await request.json()
     let { redirect_uri } = body
     const { connection_id } = body

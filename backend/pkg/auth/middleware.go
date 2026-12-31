@@ -222,7 +222,10 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 					attachStoragePrincipal(c, authzCtx)
 					return nil
 				}
-				log.Printf("GitHub authentication failed: %v from %s", err, c.RealIP())
+				if rejection := GitHubHTTPError(c, err); rejection != nil {
+					return rejection
+				}
+				log.Printf("GitHub authentication failed from %s", c.RealIP())
 			}
 
 			log.Printf("Authentication failed: no valid credentials provided from %s", c.RealIP())
@@ -690,7 +693,7 @@ func tryInternalGitHubAuth(c echo.Context, cfg *config.Config, authService servi
 	// Use internal auth service to authenticate
 	user, err := authService.AuthenticateUser(c.Request().Context(), credentials)
 	if err != nil {
-		return nil, echo.NewHTTPError(http.StatusUnauthorized, "GitHub authentication failed")
+		return nil, err
 	}
 
 	return user, nil

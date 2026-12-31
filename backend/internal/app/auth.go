@@ -189,6 +189,9 @@ func (s *Server) handleGitHubConnectionOAuthCallback(c echo.Context) error {
 	}
 	result, err := controller.CompleteLogin(c.Request().Context(), c.QueryParam("state"), c.QueryParam("code"))
 	if err != nil {
+		if rejection := auth.GitHubHTTPError(c, err); rejection != nil {
+			return rejection
+		}
 		return err
 	}
 	if s.config.Auth.GitHub == nil {
@@ -198,6 +201,9 @@ func (s *Server) handleGitHubConnectionOAuthCallback(c echo.Context) error {
 	provider := auth.NewGitHubAuthProvider(&authConfig)
 	userContext, err := provider.Authenticate(c.Request().Context(), result.AccessToken)
 	if err != nil {
+		if rejection := auth.GitHubHTTPError(c, err); rejection != nil {
+			return rejection
+		}
 		return echo.NewHTTPError(http.StatusUnauthorized, "GitHub authentication failed").SetInternal(err)
 	}
 	userContext.UserID = result.UserID
@@ -274,6 +280,9 @@ func (s *Server) handleOAuthCallback(c echo.Context) error {
 	// Exchange code for token
 	userContext, err := s.oauthProvider.ExchangeCode(c.Request().Context(), req.Code, req.State)
 	if err != nil {
+		if rejection := auth.GitHubHTTPError(c, err); rejection != nil {
+			return rejection
+		}
 		log.Printf("OAuth code exchange failed: %v", err)
 		return echo.NewHTTPError(http.StatusUnauthorized, "OAuth authentication failed")
 	}

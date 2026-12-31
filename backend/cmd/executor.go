@@ -133,6 +133,21 @@ func (r *executorProcessRegistry) cancelAll() {
 	}
 }
 
+type executorFrameWriter struct {
+	mu   *sync.Mutex
+	conn net.Conn
+	kind byte
+}
+
+func (w executorFrameWriter) Write(data []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := executorproxy.WriteFrame(w.conn, w.kind, data); err != nil {
+		return 0, err
+	}
+	return len(data), nil
+}
+
 func handleExecutorConnection(parent context.Context, conn net.Conn, shell, workspaceRoot string, registry *executorProcessRegistry) {
 	defer func() { _ = conn.Close() }()
 	var request executorproxy.Request
@@ -214,8 +229,11 @@ func handleExecutorConnection(parent context.Context, conn net.Conn, shell, work
 		writeExecutorExit(conn, executorproxy.Exit{Code: 126, Error: err.Error()})
 		return
 	}
-	stdout, _ := process.StdoutPipe()
-	stderr, _ := process.StderrPipe()
+	// Let os/exec own both copy loops so Wait drains output before closing
+	// the pipes. Serialize whole frames because stdout and stderr share conn.
+	var writeMu sync.Mutex
+	process.Stdout = executorFrameWriter{&writeMu, conn, executorproxy.FrameStdout}
+	process.Stderr = executorFrameWriter{&writeMu, conn, executorproxy.FrameStderr}
 	if err := registry.audit(ctx, request); err != nil {
 		writeExecutorExit(conn, executorproxy.Exit{Code: 126, Error: err.Error()})
 		return
@@ -224,25 +242,6 @@ func handleExecutorConnection(parent context.Context, conn net.Conn, shell, work
 		writeExecutorExit(conn, executorproxy.Exit{Code: 126, Error: err.Error()})
 		return
 	}
-	var writeMu sync.Mutex
-	copyOutput := func(kind byte, reader io.Reader) {
-		buffer := make([]byte, 32*1024)
-		for {
-			n, readErr := reader.Read(buffer)
-			if n > 0 {
-				writeMu.Lock()
-				_ = executorproxy.WriteFrame(conn, kind, buffer[:n])
-				writeMu.Unlock()
-			}
-			if readErr != nil {
-				return
-			}
-		}
-	}
-	var outputWG sync.WaitGroup
-	outputWG.Add(2)
-	go func() { defer outputWG.Done(); copyOutput(executorproxy.FrameStdout, stdout) }()
-	go func() { defer outputWG.Done(); copyOutput(executorproxy.FrameStderr, stderr) }()
 	go func() {
 		for {
 			kind, data, readErr := executorproxy.ReadFrame(conn)
@@ -265,7 +264,6 @@ func handleExecutorConnection(parent context.Context, conn net.Conn, shell, work
 		}
 	}()
 	waitErr := process.Wait()
-	outputWG.Wait()
 	terminationMu.Lock()
 	wasTerminated := terminationRequested
 	terminationMu.Unlock()
@@ -286,9 +284,7 @@ func handleExecutorConnection(parent context.Context, conn net.Conn, shell, work
 			exit.Code, exit.Error = 126, waitErr.Error()
 		}
 	}
-	writeMu.Lock()
 	writeExecutorExit(conn, exit)
-	writeMu.Unlock()
 }
 
 func sendExecutorAudit(parent context.Context, httpClient *http.Client, endpoint string, request executorproxy.Request) error {

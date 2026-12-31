@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef } from 'react'
 import Link from 'next/link'
 import { useTeamScope } from '../../contexts/TeamScopeContext'
+import { handleAuthenticationRequired } from '@/lib/auth-error-handler'
 import GlobalMenu from './GlobalMenu'
 
 interface TopBarProps {
@@ -28,6 +29,7 @@ export default function TopBar({
   onNewSession,
   children
 }: TopBarProps) {
+  const [authError, setAuthError] = useState('')
   const [showTeamDropdown, setShowTeamDropdown] = useState(false)
   const [teamNames, setTeamNames] = useState<Record<string, string>>({})
   const teamDropdownRef = useRef<HTMLDivElement>(null)
@@ -39,19 +41,23 @@ export default function TopBar({
     const fetchUserInfo = async () => {
       try {
         const response = await fetch('/api/user/info')
-        if (response.ok) {
-          const userInfo = await response.json()
-          if (userInfo.proxy?.teams && Array.isArray(userInfo.proxy.teams)) {
-            setAvailableTeams(userInfo.proxy.teams)
-          }
-          if (userInfo.proxy?.team_principals && Array.isArray(userInfo.proxy.team_principals)) {
-            setTeamNames(Object.fromEntries(
-              userInfo.proxy.team_principals.map((team: { team_id: string; name?: string }) => [team.team_id, team.name || team.team_id])
-            ))
-          }
-          if (userInfo.proxy?.repositories && Array.isArray(userInfo.proxy.repositories)) {
-            sessionStorage.setItem('user_repositories', JSON.stringify(userInfo.proxy.repositories))
-          }
+        if (response.status === 401) return handleAuthenticationRequired()
+        if (!response.ok) {
+          setAuthError((await response.json()).error)
+          return
+        }
+        setAuthError('')
+        const userInfo = await response.json()
+        if (userInfo.proxy?.teams && Array.isArray(userInfo.proxy.teams)) {
+          setAvailableTeams(userInfo.proxy.teams)
+        }
+        if (userInfo.proxy?.team_principals && Array.isArray(userInfo.proxy.team_principals)) {
+          setTeamNames(Object.fromEntries(
+            userInfo.proxy.team_principals.map((team: { team_id: string; name?: string }) => [team.team_id, team.name || team.team_id])
+          ))
+        }
+        if (userInfo.proxy?.repositories && Array.isArray(userInfo.proxy.repositories)) {
+          sessionStorage.setItem('user_repositories', JSON.stringify(userInfo.proxy.repositories))
         }
       } catch (error) {
         console.error('Failed to fetch user info for teams:', error)
@@ -92,6 +98,7 @@ export default function TopBar({
 
   return (
     <div className="sticky top-0 z-40 bg-white dark:bg-gray-800 shadow-sm border-b border-gray-200 dark:border-gray-700 relative">
+      {authError && <p role="alert" className="p-3 text-center">{authError}</p>}
       <div className="relative px-4 md:px-6 lg:px-8 py-3 md:py-4">
         {/* ヘッダーセクション */}
         <div className="flex items-center justify-between gap-4">
