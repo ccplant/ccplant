@@ -163,8 +163,7 @@ DELETE /codex/device-auth/{attempt_id}
 }
 ```
 
-開始 response は code を既に取得できた場合 `200 OK`、allocation 中なら
-`202 Accepted` とする。
+開始 response は `202 Accepted` とする。
 
 ```json
 {
@@ -180,12 +179,10 @@ DELETE /codex/device-auth/{attempt_id}
 status は以下に限定する。
 
 ```text
-pending_allocation
 starting
 waiting_for_user
 authorized
 denied
-expired
 cancelled
 failed
 ```
@@ -193,9 +190,28 @@ failed
 `failed` response は安定した `error_code` と再試行可否のみ返す。CLI の生出力や token、
 内部 Pod 名は返さない。
 
-旧 `POST /codex/device-auth/token` は移行期間中、caller の最新 active attempt を解決して
-新 status API と同じ状態を旧形式に丸める。active attempt がない場合に `pending` を返す
-現在の曖昧な挙動は、新 API では `404 Not Found` にする。
+### 旧ポーリングからの移行（#1191）
+
+旧 `POST /codex/device-auth/token` と TS の `pollCodexDeviceAuth()` は非推奨とし、互換のため提供を継続する。
+現行 UI は ID 指定に移行済みで、リポジトリ内に旧 TS メソッドの呼び出しはない。
+#1187 の 30 日間の調査では旧経路の利用は観測されなかったが、外部連携や旧版の依存は未確認のため、削除は保留する。
+
+1. `POST /codex/device-auth`（`startCodexDeviceAuth`）の 202 応答の `attempt_id` を利用者・保存先・認証操作ごとに保持する。
+   画面では ref などに保持し、再試行時は新 ID に切り替え、旧 ID の遅延応答を無視する。
+2. 同じ本人の `codex_auth:read` で `GET /codex/device-auth/{attemptId}`（`getCodexDeviceAuthAttempt(attempt_id)`）を使う。
+   `starting` と `waiting_for_user` の間だけ `poll_after_ms` に従って照会する。
+   存在しない試行や他人の試行は 404 で照会を終了し、旧 POST に戻らない。取消も同じ ID の DELETE を使う。
+3. 旧 POST（`codex_auth:exchange`）は終端を含む本人の最新試行を推定する。
+   進行中に加え、試行がない場合や権限上その試行に結び付けられない場合も 200 で `{"status":"pending"}` を返す。
+   `failed` と `cancelled` は `denied` にまとめ、`authorized` と `denied` はそのまま返す。
+   旧版の利用終了後、不要になった exchange 権限を外す。
+
+削除を再検討する際は、外部連携の管理者とサポート中の旧版の移行状況を確認し、移行手順と猶予期間を事前告知する。
+猶予は対象クライアントの更新周期を少なくとも一巡する期間とし、その間も既存のアクセスログで旧 POST の利用を再確認する。
+依存や未移行の利用が残る間は延長する。削除は別途承認を得て、旧 POST が他のハンドラに転送されず
+404 または 405 となることをルーターで検証してから行う。
+
+### 設定の確認
 
 `GET /codex/device-auth/config` の `configured` は proxy 内の `codex` executable 有無ではなく、
 認証 workload を実行可能な Session Manager が一つ以上あるかを表す。追加情報を返す。
@@ -335,7 +351,7 @@ metadata に記録する。通常 agent session image と version をそろえ�
 ```text
 pending_allocation -> starting -> waiting_for_user -> authorized
                                       |             -> denied
-                                      |             -> expired
+                                      |             -> failed
                                       +------------ -> failed
 任意の非 terminal 状態 ----------------------------> cancelled
 ```
@@ -343,7 +359,7 @@ pending_allocation -> starting -> waiting_for_user -> authorized
 - 更新は `attempt_id + generation + current_status` の compare-and-swap とする。
 - terminal 状態からの遷移は禁止する。
 - worker lease が 75 秒更新されなければ manager が reconcile する。
-- deadline 到達時は parent が `expired` にし、token を revoke して削除 operation を送る。
+- deadline 到達時は parent が `failed` にし、token を revoke して削除 operation を送る。
 - 古い generation の challenge/result は `409 Conflict` とし credential を更新しない。
 - 同じ target の active attempt は一つだけ許可する durable unique constraint を設ける。
 
