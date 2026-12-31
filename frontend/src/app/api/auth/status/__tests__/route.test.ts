@@ -1,11 +1,20 @@
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, expect, it, vi } from 'vitest'
 import { AUTH_COOKIE_NAME, encryptApiKey } from '@/lib/cookie-auth'
 import { pushNotificationSettings } from '@/lib/pushNotificationSettings'
 import { pushNotificationManager } from '@/utils/pushNotification'
 import { GET } from '../route'
 
-const cookies = vi.hoisted(() => new Map<string, { value: string }>())
+const cookies = vi.hoisted(() => {
+  // With isolate: false, cookie-auth may already reference the real next/headers.
+  vi.resetModules()
+  return new Map<string, { value: string }>()
+})
 vi.mock('next/headers', () => ({ cookies: async () => cookies }))
+
+afterAll(() => {
+  vi.doUnmock('next/headers')
+  vi.resetModules()
+})
 
 afterEach(() => {
   cookies.clear()
