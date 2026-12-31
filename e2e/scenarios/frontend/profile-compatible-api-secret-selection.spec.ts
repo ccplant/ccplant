@@ -61,6 +61,9 @@ test('reuses one compatible API secret while selecting providers independently @
   await dialog.getByLabel('シークレット名（任意）').fill(newSecret.name)
   await dialog.getByLabel('Base URL', { exact: true }).fill('https://gateway.example/v1')
   await dialog.getByLabel('API キー', { exact: true }).fill('e2e-shared-fixture-key')
+  await dialog.getByText('エージェント別の API パス（任意）').click()
+  await dialog.getByLabel('Codex API パス').fill('/custom/responses')
+  await dialog.getByLabel('Claude Code API パス').fill('/custom/messages')
   await dialog.getByRole('button', { name: 'シークレットを作成' }).click()
   await expect(dialog).toHaveCount(0)
   await expect(page.getByRole('status')).toContainText('「Shared gateway」を作成しました。')
@@ -68,7 +71,10 @@ test('reuses one compatible API secret while selecting providers independently @
   expect(secretRequests).toEqual([{
     name: newSecret.name,
     tags: newSecret.tags,
-    values: { base_url: 'https://gateway.example/v1', api_key: 'e2e-shared-fixture-key' },
+    values: {
+      base_url: 'https://gateway.example/v1', api_key: 'e2e-shared-fixture-key',
+      codex_endpoint_path: '/custom/responses', claude_endpoint_path: '/custom/messages',
+    },
   }])
 
   await codexMode.selectOption('openai_compatible')
