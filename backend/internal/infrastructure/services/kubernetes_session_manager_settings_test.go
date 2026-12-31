@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -35,6 +36,7 @@ type fakeSettingsRepository struct {
 type fakeUserFileRepository struct {
 	portrepos.UserFileRepository
 	files map[string][]*entities.UserFile
+	err   error
 }
 
 func TestBuildSessionSettingsSignsAuthorizedTeamsForParentBroker(t *testing.T) {
@@ -141,7 +143,7 @@ func (r *fakeUserFileRepository) ForSession(ctx context.Context, session, owner 
 	if !grant.Matches(ctx, session, owner) {
 		return nil, portrepos.ErrUserFileDenied
 	}
-	return r.files[owner], nil
+	return r.files[owner], r.err
 }
 
 func TestBuildSessionSettings_UserFilesComeFromInjectedRepository(t *testing.T) {
@@ -171,16 +173,32 @@ func TestBuildSessionSettings_UserFilesComeFromInjectedRepository(t *testing.T) 
 	session := NewKubernetesSession("test-session", req,
 		"test-deploy", "test-service", "test-pvc", "test-ns", 9000, nil, nil)
 
+	var logs strings.Builder
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(&logs)
 	if got := manager.buildSessionSettings(context.Background(), session, req, nil); len(got.Files) != 0 {
 		t.Fatal("unauthenticated request received user files")
 	}
+	require.NotContains(t, logs.String(), "user_files_embedded=")
 	settings := manager.buildSessionSettings(credentialAllocationFixture(req), session, req, nil)
+	require.Contains(t, logs.String(), "[K8S_SESSION] user_files_embedded=1\n")
 	if len(settings.Files) != 1 {
 		t.Fatalf("managed files count = %d, want 1", len(settings.Files))
 	}
 	if got := settings.Files[0]; got.Path != "/opt/gcp/cred.json" || got.Content != "kv-content" || got.Permissions != "0600" {
 		t.Fatalf("managed file = %#v, want injected repository file", got)
 	}
+
+	userFileRepo.files = nil
+	manager.buildSessionSettings(credentialAllocationFixture(req), session, req, nil)
+	require.Contains(t, logs.String(), "[K8S_SESSION] user_files_embedded=0\n")
+
+	logs.Reset()
+	userFileRepo.err = fmt.Errorf("private repository detail")
+	manager.buildSessionSettings(credentialAllocationFixture(req), session, req, nil)
+	require.Contains(t, logs.String(), "[K8S_SESSION] Warning: user_files_load_failed\n")
+	require.NotContains(t, logs.String(), "private repository detail")
+	require.NotContains(t, logs.String(), "user_files_embedded=")
 }
 
 func TestBuildSessionSettings_TeamScopeUsesSessionUserCredentialsWhenSelected(t *testing.T) {
