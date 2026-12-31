@@ -696,6 +696,7 @@ func (r *Router) registerCoreRoutes() error {
 	if r.handlers.esmControlController != nil {
 		r.echo.GET("/internal/external-session-manager/control/commands", r.handlers.esmControlController.WaitCommands)
 		r.echo.POST("/internal/external-session-manager/control/frames", r.handlers.esmControlController.AppendFrames)
+		// Deprecated: older managers still bind the connection token to the path ID.
 		r.echo.GET("/internal/external-session-managers/:managerId/control/commands", r.handlers.esmControlController.WaitCommands)
 		r.echo.POST("/internal/external-session-managers/:managerId/control/frames", r.handlers.esmControlController.AppendFrames)
 		log.Printf("[ROUTES] Internal outbound ESM control endpoints registered")

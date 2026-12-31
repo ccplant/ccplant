@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,16 +54,19 @@ func TestInternalPollAudit(t *testing.T) {
 		t.Fatal("manager connection token is missing")
 	}
 
-	const route = "/internal/external-session-managers/:managerId/control/commands"
-	path := "/internal/external-session-managers/" + managerID + "/control/commands?wait=100ms"
+	const current = "/internal/external-session-manager/control/commands"
+	const legacy = "/internal/external-session-managers/:managerId/control/commands"
 	for _, tc := range []struct {
-		name, token string
-		status      int
+		name, route, token string
+		status             int
 	}{
-		{"empty poll", enrolled.ConnectionToken, http.StatusNoContent},
-		{"missing credential", "", http.StatusUnauthorized},
+		{"current/empty poll", current, enrolled.ConnectionToken, http.StatusNoContent},
+		{"current/missing credential", current, "", http.StatusUnauthorized},
+		{"legacy/empty poll", legacy, enrolled.ConnectionToken, http.StatusNoContent},
+		{"legacy/missing credential", legacy, "", http.StatusUnauthorized},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			path := strings.Replace(tc.route, ":managerId", managerID, 1) + "?wait=100ms"
 			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, c.BaseURL+path, nil)
 			if err != nil {
 				t.Fatal("build poll request")
@@ -100,7 +104,7 @@ func TestInternalPollAudit(t *testing.T) {
 			}
 			request(t, admin, http.MethodGet, "/admin/audit-events/"+url.PathEscape(id), nil, &event, http.StatusOK)
 			if event.ID != id || event.Kind != "api" || event.API.Method != http.MethodGet ||
-				event.API.Route != route || event.API.Status != tc.status {
+				event.API.Route != tc.route || event.API.Status != tc.status {
 				t.Fatal("unauthorized poll audit event does not match the response")
 			}
 		})

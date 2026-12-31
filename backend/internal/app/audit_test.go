@@ -53,12 +53,19 @@ func TestAPIRequestAuditCanBeDisabled(t *testing.T) {
 func TestAuditAPIRequestsSkipsOnlyEmptyInternalPolls(t *testing.T) {
 	const pollRoute = "/internal/session-control/:sessionId/commands"
 	const pollPath = "/internal/session-control/test/commands"
+	const current = "/internal/external-session-manager/control/commands"
+	const legacy = "/internal/external-session-managers/:managerId/control/commands"
+	const legacyPath = "/internal/external-session-managers/test/control/commands"
 	for _, tc := range []struct {
 		name, method, route, path string
 		status                    int
 		skip                      bool
 	}{
 		{"empty poll", http.MethodGet, pollRoute, pollPath, http.StatusNoContent, true},
+		{"manager idle", http.MethodGet, current, current, http.StatusNoContent, true},
+		{"legacy manager idle", http.MethodGet, legacy, legacyPath, http.StatusNoContent, true},
+		{"manager denied", http.MethodGet, current, current, http.StatusUnauthorized, false},
+		{"legacy manager denied", http.MethodGet, legacy, legacyPath, http.StatusUnauthorized, false},
 		{"work returned", http.MethodGet, pollRoute, pollPath, http.StatusOK, false},
 		{"authentication failed", http.MethodGet, pollRoute, pollPath, http.StatusUnauthorized, false},
 		{"poll failed", http.MethodGet, pollRoute, pollPath, http.StatusServiceUnavailable, false},

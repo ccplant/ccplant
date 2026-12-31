@@ -90,6 +90,10 @@ func TestSessionManagerPermissions(t *testing.T) {
 	}
 	request(t, owner, "POST", base+"/enroll", enroll, nil, 401)
 	manager := owner.WithBearer(connection.Token)
+	const currentCommands = "/internal/external-session-manager/control/commands?wait=100ms"
+	legacyCommands := "/internal/external-session-managers/" + url.PathEscape(mine.Manager.ID) + "/control/commands?wait=100ms"
+	request(t, manager, "GET", currentCommands, nil, nil, 204)
+	request(t, manager, "GET", legacyCommands, nil, nil, 204)
 	request(t, manager, "GET", "/internal"+path+"/version", nil, nil, 200)
 	request(t, manager, "GET", "/internal"+teamPath+"/version", nil, nil, 401)
 	request(t, manager, "GET", "/internal/external-session-managers/"+teamReg.Manager.ID+"/control/commands", nil, nil, 401)
@@ -97,6 +101,8 @@ func TestSessionManagerPermissions(t *testing.T) {
 	request(t, manager, "PUT", "/internal"+path+"/sessions/fixture/managed-files?generation=1", map[string]string{"owner": "fixture"}, nil, 401)
 	request(t, personal, "POST", path+"/registration-token", nil, nil, 200)
 	request(t, manager, "GET", "/internal"+path+"/version", nil, nil, 401)
+	request(t, manager, "GET", currentCommands, nil, nil, 401)
+	request(t, manager, "GET", legacyCommands, nil, nil, 401)
 	request(t, personal, "DELETE", path, nil, nil, 204)
 	request(t, member, "DELETE", teamPath, nil, nil, 204)
 }

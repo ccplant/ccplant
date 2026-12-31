@@ -78,10 +78,15 @@ func TestESMControlRechecksLongPoll(t *testing.T) {
 		m.Enabled = false
 		requireNoError(t, managers.UpdateManager(context.Background(), m))
 	}}, nil, managers)
-	for _, id := range []string{"other", "manager"} {
+	for _, id := range []string{"other", "manager", ""} {
+		m.Enabled = true
+		requireNoError(t, managers.UpdateManager(context.Background(), m))
 		result := callSessionPoolHandler(t, controller.WaitCommands, http.MethodGet, "/", nil, map[string]string{"managerId": id}, map[string]string{"Authorization": "Bearer " + token})
 		if result.Code != http.StatusUnauthorized {
-			t.Fatal(result.Code)
+			t.Fatalf("path manager %q: status %d", id, result.Code)
+		}
+		if m.Enabled != (id == "other") {
+			t.Fatalf("unexpected command store access for path manager %q", id)
 		}
 	}
 }
