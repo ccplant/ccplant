@@ -57,6 +57,9 @@ func TestScheduleAdmissionOwnerAndConfiguration(t *testing.T) {
 	claims := executiontoken.ExecutionClaims{ScheduleID: s.ID, ExecutionID: p.ExecutionID, SessionID: p.SessionID, UserID: s.UserID, TeamID: s.TeamID, Scope: s.Scope, Teams: []string{"team"}, ExpiresAt: p.ExpiresAt.Unix()}
 	var req entities.StartRequest
 	other := claims
+	other.ScheduleProfileHash = "manual-only"
+	require.Error(t, m.AdmitStart(ctx, other, &req))
+	other = claims
 	other.TeamID = "foreign"
 	require.Error(t, m.AdmitStart(ctx, other, &req))
 	other = claims

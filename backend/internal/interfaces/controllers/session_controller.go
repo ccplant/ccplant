@@ -743,6 +743,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 	}
 	profileResolution := map[string]interface{}{"reason": "profile_repository_unavailable"}
 	var postingProfile *entities.SessionProfile
+	if triggered && claims.ScheduleProfileHash != "" && c.sessionProfileRepo == nil {
+		return echo.ErrForbidden
+	}
 	if c.sessionProfileRepo != nil {
 		profile, profileReason, err := c.resolveSessionProfile(
 			ctx.Request().Context(),
@@ -778,7 +781,16 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		if err != nil {
 			return sessionProfileResolutionHTTPError(err)
 		}
-		if profile != nil && !auth.AuthorizeProfileSettingsSecrets(ctx.Request().Context(), profile, profileCfg) &&
+		// AdmitStart consumed the reservation and reconstructed the stored request.
+		if triggered && claims.ScheduleProfileHash != "" {
+			if claims.ScheduleID == "" || claims.WebhookID != "" || claims.SlackBotID != "" ||
+				claims.Scope != entities.ScopeUser || claims.TeamID != "" || claims.UserID != userID ||
+				claims.ScheduleProfileHash != auth.ScheduleProfileDigest(profile, profileCfg, userID, startReq.SessionProfileID) {
+				return echo.NewHTTPError(http.StatusForbidden, "schedule profile changed or unavailable")
+			}
+			digest := executiontoken.WebhookProfileRolesDigest(profile.ID(), profileCfg.APITokenRoles(), profileCfg.AuthorizedTeamIDs())
+			ctx.SetRequest(ctx.Request().WithContext(context.WithValue(ctx.Request().Context(), triggerRolesKey{}, admittedRoles{claims, digest})))
+		} else if profile != nil && !auth.AuthorizeProfileSettingsSecrets(ctx.Request().Context(), profile, profileCfg) &&
 			(!triggered || !auth.AuthorizeWebhookProfileSecrets(ctx.Request().Context(), claims, startReq, profile, profileCfg)) {
 			return echo.NewHTTPError(http.StatusForbidden, "settings secret use denied")
 		}
@@ -804,7 +816,7 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		if claims.WebhookProfileRolesHash == "" || claims.WebhookProfileRolesHash != executiontoken.WebhookProfileRolesDigest(startReq.ResolvedSessionProfileID, startReq.ProfileAPITokenRoles, startReq.ProfileAuthorizedTeamIDs) {
 			return echo.NewHTTPError(http.StatusForbidden, "webhook profile roles changed or unavailable")
 		}
-		ctx.SetRequest(ctx.Request().WithContext(context.WithValue(ctx.Request().Context(), webhookRolesKey{}, claims)))
+		ctx.SetRequest(ctx.Request().WithContext(context.WithValue(ctx.Request().Context(), triggerRolesKey{}, admittedRoles{claims, claims.WebhookProfileRolesHash})))
 	}
 	if startReq.Params != nil && len(startReq.Params.Storages) > 0 {
 		actor, ok := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context())

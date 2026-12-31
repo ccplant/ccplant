@@ -1,5 +1,7 @@
 # ccplant E2E
 
+`api.integration.manual-schedule-profile-roles` は専用 Preview の `E2E_PARAM_POOL` と `E2E_PARAM_LIVE_SESSION=true` を使い、手動起動時のロール委譲拒否と所有者の起動成功を検証します。テスト用のトークン、セッション、スケジュール、プロファイルを終了時に削除します。
+
 `frontend.session.force-delete` はブラウザー内で削除失敗と実行中のセッションを模擬し、チャット一覧の強制削除の表示条件、キャンセル、確認後の削除リクエストと再取得を検証します。実際のセッションにはアクセスしません。
 
 `api.integration.webhook-team-profile-secrets` は `E2E_PROXY_SERVER_BINARY` のローカル API と一時 DB にチーム、シークレット、プロファイル、Webhook を作り、署名付き PR 配信から割り当てまでを検証します。実ランナーは起動せず、終了時に一時 DB を破棄します。

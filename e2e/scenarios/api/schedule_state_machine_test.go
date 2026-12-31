@@ -453,3 +453,60 @@ func TestCanceledScheduleTriggerFinalizes(t *testing.T) {
 		t.Fatalf("expected cancellation in the execution history: %+v", record)
 	}
 }
+
+func TestManualScheduleProfileRoles(t *testing.T) {
+	if os.Getenv("E2E_PARAM_LIVE_SESSION") != "true" {
+		t.Skip("enable live sessions")
+	}
+	pool := strings.TrimSpace(os.Getenv("E2E_PARAM_POOL"))
+	if pool == "" {
+		t.Fatal("dedicated pool required")
+	}
+	c := client(t)
+	name := apitest.UniqueName()
+	var profile struct {
+		ID string `json:"id"`
+	}
+	request(t, c, http.MethodPost, "/session-profiles", map[string]any{
+		"name": name, "scope": "user", "config": map[string]any{
+			"pool": pool, "api_token_roles": []string{"session-viewer"},
+			"params": map[string]string{"agent_type": "pi", "session_ttl": "10m"},
+		},
+	}, &profile, http.StatusCreated)
+	if profile.ID == "" {
+		t.Fatal("missing profile ID")
+	}
+	search := "/search?scope=user&tag.e2e_run=" + url.QueryEscape(name)
+	var path string
+	t.Cleanup(func() { cleanupScheduledRuntimeFailure(t, c, search, path, profile.ID) })
+	var created scheduleState
+	request(t, c, http.MethodPost, "/schedules", map[string]any{
+		"name": name, "scope": "user", "status": "active", "cron_expr": "0 0 * * *", "scheduled_at": time.Now().UTC().Add(48 * time.Hour),
+		"session_config": map[string]any{"session_profile_id": profile.ID, "tags": map[string]string{"e2e_run": name}},
+	}, &created, http.StatusCreated)
+	if created.ID == "" {
+		t.Fatal("missing schedule ID")
+	}
+	path = "/schedules/" + url.PathEscape(created.ID)
+	restricted, _ := userFileToken(t, c, "", "schedule:trigger", "schedule:read", "session:start")
+	var denied struct {
+		Message string `json:"message"`
+	}
+	request(t, restricted, http.MethodPost, path+"/trigger", nil, &denied, http.StatusServiceUnavailable)
+	if !strings.Contains(denied.Message, "authenticated parent launch") || len(scheduleSessions(t, c, search)) != 0 {
+		t.Fatal("restricted launch did not fail at role delegation")
+	}
+	var launched triggerResult
+	requestScheduledTrigger(t, c, path+"/trigger", &launched)
+	var state scheduleState
+	request(t, c, http.MethodGet, path, nil, &state, http.StatusOK)
+	if launched.SessionID == "" || len(state.History) != 2 {
+		t.Fatal("missing manual launch or history")
+	}
+	for _, record := range state.History {
+		if record.SessionID == launched.SessionID && record.Status == "success" {
+			return
+		}
+	}
+	t.Fatal("no successful execution for the launched session")
+}

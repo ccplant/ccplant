@@ -26,8 +26,8 @@ func (s *Server) prepareProfileAPIRoles(ctx context.Context, id, userID string, 
 		return nil
 	}
 	resolve := s.apiTokenRoleCatalog.SessionPermissions
-	if controllers.WebhookProfileRolesAuthorized(ctx, id, userID, req) {
-		resolve = s.apiTokenRoleCatalog.WebhookSessionPermissions
+	if controllers.TriggerProfileRolesAuthorized(ctx, id, userID, req) {
+		resolve = s.apiTokenRoleCatalog.TriggerSessionPermissions
 	}
 	permissions, err := resolve(ctx, req.ProfileAPITokenRoles)
 	switch {

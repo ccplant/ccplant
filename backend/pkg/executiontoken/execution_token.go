@@ -23,6 +23,7 @@ type ExecutionClaims struct {
 	SlackBotID              string                 `json:"slackbot_id,omitempty"`
 	WebhookID               string                 `json:"webhook_id,omitempty"`
 	WebhookRevision         string                 `json:"webhook_revision,omitempty"`
+	ScheduleProfileHash     string                 `json:"schedule_profile_hash,omitempty"`
 	WebhookProfileRolesHash string                 `json:"webhook_profile_roles_hash,omitempty"`
 	WebhookRequestHash      string                 `json:"webhook_request_hash,omitempty"`
 	WebhookTriggerID        string                 `json:"webhook_trigger_id,omitempty"`
