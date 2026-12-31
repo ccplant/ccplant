@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 	"github.com/takutakahashi/agentapi-proxy/pkg/utils"
 	"golang.org/x/sync/singleflight"
+	"k8s.io/utils/lru"
 )
 
 // hashToken creates a hash of the token for use as cache key
@@ -67,6 +69,7 @@ type GitHubAuthProvider struct {
 	teamCache       *utils.TTLCache       // username → []GitHubTeamMembership, TTL 5m
 	teamMappingRepo TeamMappingRepository // ConfigMap persistent cache (optional, may be nil)
 	authGroup       singleflight.Group    // coalesces concurrent requests for the same token
+	failures        *lru.Cache            // bounded because callers control the token
 }
 
 // NewGitHubAuthProvider creates a new GitHub authentication provider
@@ -88,6 +91,7 @@ func NewGitHubAuthProvider(cfg *config.GitHubAuthConfig) *GitHubAuthProvider {
 		config:    cfg,
 		client:    utils.NewDefaultHTTPClient(),
 		userCache: utils.NewTTLCache(cacheTTL),
+		failures:  lru.New(4096),
 		teamCache: utils.NewTTLCache(teamCacheTTL),
 	}
 }
@@ -178,8 +182,17 @@ func (p *GitHubAuthProvider) authenticate(ctx context.Context, token string) (*U
 	// multiplying both latency and rate-limit usage. Let one request populate
 	// the caches while the others wait for its result.
 	telemetry.SetAttributes(ctx, telemetry.Bool("auth.cache_hit", false))
-	result, err, shared := p.authGroup.Do(hashToken(token), func() (interface{}, error) {
-		return p.authenticateUncached(ctx, token)
+	key := hashToken(token)
+	result, err, shared := p.authGroup.Do(key, func() (interface{}, error) {
+		if cached, ok := p.failures.Get(key); ok && cached.(*githubFailure).retryAt.After(time.Now()) {
+			return nil, cached.(*githubFailure)
+		}
+		user, err := p.authenticateUncached(ctx, token)
+		var failure *githubFailure
+		if errors.As(err, &failure) && failure.retryAt.After(time.Now()) {
+			p.failures.Add(key, failure)
+		}
+		return user, err
 	})
 	telemetry.SetAttributes(ctx, telemetry.Bool("auth.singleflight_shared", shared))
 	if err != nil {
@@ -265,8 +278,7 @@ func (p *GitHubAuthProvider) authenticateUncached(ctx context.Context, token str
 		teams, err = p.getUserTeamsOptimized(ctx, token, user.Login)
 	}
 	if err != nil {
-		log.Printf("Warning: Failed to get user teams for %s: %v", user.Login, err)
-		teams = []GitHubTeamMembership{}
+		return nil, err
 	}
 	connectionID := p.config.ConnectionID
 	if connectionID == "" {
@@ -281,7 +293,7 @@ func (p *GitHubAuthProvider) authenticateUncached(ctx context.Context, token str
 	configuredAdmin := user.ID > 0 && slices.Contains(p.config.UserMapping.AdminUserIDs, user.ID)
 	// Require a configured team unless the deployment explicitly allows this user.
 	if len(teams) == 0 && !p.config.UserMapping.AllowUsersWithoutTeam && !configuredAdmin {
-		return nil, fmt.Errorf("user %q does not belong to any configured team", user.Login)
+		return nil, &githubFailure{status: 403, message: "User does not belong to any configured team"}
 	}
 
 	// Map user permissions based on team memberships
@@ -348,13 +360,13 @@ func (p *GitHubAuthProvider) getUser(ctx context.Context, token string) (*GitHub
 	defer utils.SafeCloseResponse(resp)
 
 	logVerbose("GitHub API response: %d %s", resp.StatusCode, resp.Status)
-	if err := utils.CheckHTTPResponse(resp, url); err != nil {
+	if err := GitHubResponseError(resp); err != nil {
 		return nil, err
 	}
 
 	var user GitHubUserInfo
-	if err := json.NewDecoder(resp.Body).Decode(&user); err != nil {
-		return nil, err
+	if err := json.NewDecoder(resp.Body).Decode(&user); err != nil || user.Login == "" {
+		return nil, GitHubUnavailable(err)
 	}
 
 	return &user, nil
@@ -499,7 +511,12 @@ func (p *GitHubAuthProvider) getUserTeamsExactMatch(ctx context.Context, token, 
 				semaphore <- struct{}{}
 				defer func() { <-semaphore }()
 
-				if isMember, role := p.checkTeamMembership(ctx, token, orgName, slug, username); isMember {
+				isMember, role, err := p.checkTeamMembership(ctx, token, orgName, slug, username)
+				if err != nil {
+					resultChan <- teamResult{err: err}
+					return
+				}
+				if isMember {
 					// Get team name (can be optimized further with batch API if needed)
 					teamName := slug // Default to slug if name retrieval fails
 
@@ -524,19 +541,25 @@ func (p *GitHubAuthProvider) getUserTeamsExactMatch(ctx context.Context, token, 
 	}()
 
 	// Collect results
+	var teamErr error
 	var userTeams []GitHubTeamMembership
 	for result := range resultChan {
-		if result.err == nil {
-			userTeams = append(userTeams, result.team)
+		if result.err != nil {
+			teamErr = result.err
+			continue
 		}
+		userTeams = append(userTeams, result.team)
 	}
 
+	if teamErr != nil {
+		return nil, teamErr
+	}
 	log.Printf("[AUTH_DEBUG] Found %d matching teams for user %s", len(userTeams), username)
 	return userTeams, nil
 }
 
 // checkTeamMembership checks if user is a member of a specific team without caching
-func (p *GitHubAuthProvider) checkTeamMembership(ctx context.Context, token, org, teamSlug, username string) (bool, string) {
+func (p *GitHubAuthProvider) checkTeamMembership(ctx context.Context, token, org, teamSlug, username string) (bool, string, error) {
 	url := fmt.Sprintf("%s/orgs/%s/teams/%s/memberships/%s",
 		strings.TrimSuffix(p.config.BaseURL, "/"), org, teamSlug, username)
 
@@ -545,7 +568,7 @@ func (p *GitHubAuthProvider) checkTeamMembership(ctx context.Context, token, org
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		log.Printf("[AUTH_DEBUG] Failed to create request: %v", err)
-		return false, ""
+		return false, "", err
 	}
 
 	req.Header.Set("Authorization", fmt.Sprintf("token %s", token))
@@ -554,19 +577,19 @@ func (p *GitHubAuthProvider) checkTeamMembership(ctx context.Context, token, org
 	resp, err := p.doGitHubRequest(req)
 	if err != nil {
 		log.Printf("[AUTH_DEBUG] GitHub API request failed: %v", err)
-		return false, ""
+		return false, "", err
 	}
 	defer utils.SafeCloseResponse(resp)
 
 	log.Printf("[AUTH_DEBUG] GitHub API response status: %d %s", resp.StatusCode, resp.Status)
 	if resp.StatusCode == http.StatusNotFound {
 		log.Printf("[AUTH_DEBUG] Team membership not found (404) for %s in %s/%s", username, org, teamSlug)
-		return false, ""
+		return false, "", nil
 	}
 
-	if err := utils.CheckHTTPResponse(resp, url); err != nil {
+	if err := GitHubResponseError(resp); err != nil {
 		log.Printf("[AUTH_DEBUG] HTTP response check failed: %v", err)
-		return false, ""
+		return false, "", err
 	}
 
 	var membership struct {
@@ -575,11 +598,11 @@ func (p *GitHubAuthProvider) checkTeamMembership(ctx context.Context, token, org
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&membership); err != nil {
 		log.Printf("[AUTH_DEBUG] Failed to decode membership response: %v", err)
-		return false, ""
+		return false, "", GitHubUnavailable(err)
 	}
 
 	log.Printf("[AUTH_DEBUG] Team membership response: state=%s, role=%s", membership.State, membership.Role)
-	return membership.State == "active", membership.Role
+	return membership.State == "active", membership.Role, nil
 }
 
 // getUserOrganizations retrieves user's organizations from GitHub API without caching
@@ -603,7 +626,7 @@ func (p *GitHubAuthProvider) getUserOrganizations(ctx context.Context, token str
 	defer utils.SafeCloseResponse(resp)
 
 	logVerbose("GitHub API response: %d %s", resp.StatusCode, resp.Status)
-	if err := utils.CheckHTTPResponse(resp, url); err != nil {
+	if err := GitHubResponseError(resp); err != nil {
 		return nil, err
 	}
 
@@ -837,7 +860,7 @@ func (p *GitHubAuthProvider) getAllUserTeams(ctx context.Context, token string) 
 		defer utils.SafeCloseResponse(resp)
 
 		logVerbose("GitHub API response: %d %s", resp.StatusCode, resp.Status)
-		if err := utils.CheckHTTPResponse(resp, url); err != nil {
+		if err := GitHubResponseError(resp); err != nil {
 			return nil, err
 		}
 
@@ -852,7 +875,7 @@ func (p *GitHubAuthProvider) getAllUserTeams(ctx context.Context, token string) 
 		}
 
 		if err := json.NewDecoder(resp.Body).Decode(&teams); err != nil {
-			return nil, err
+			return nil, GitHubUnavailable(err)
 		}
 
 		if len(teams) == 0 {
@@ -890,7 +913,10 @@ func (p *GitHubAuthProvider) doGitHubRequest(req *http.Request) (*http.Response,
 			telemetry.SetAttributes(ctx, telemetry.Int64("http.response.status_code", int64(resp.StatusCode)))
 		}
 	})
-	return resp, err
+	if err != nil {
+		return nil, GitHubUnavailable(err)
+	}
+	return resp, nil
 }
 
 func cloneProviderUser(u *GitHubUserInfo) *GitHubUserInfo {

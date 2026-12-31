@@ -1,7 +1,10 @@
+import { authFailureMessage } from '@/lib/github-auth-error'
 import Link from 'next/link'
 import { AlertCircle } from 'lucide-react'
 
 const errorMessages: Record<string, { title: string; description: string }> = {
+  limited: { title: 'GitHub API の利用制限', description: '時間をおいて再試行してください。' },
+  forbidden: { title: 'GitHub のアクセス権限がありません', description: '管理者にお問い合わせください。' },
   missing_params: {
     title: '認証情報を確認できませんでした',
     description: 'GitHub から必要な情報が返されませんでした。もう一度ログインをお試しください。',
@@ -21,11 +24,12 @@ const errorMessages: Record<string, { title: string; description: string }> = {
 }
 
 type ErrorPageProps = {
-  searchParams: Promise<{ error?: string }>
+  searchParams: Promise<{ error?: string; retryAt?: string }>
 }
 
 export default async function GitHubLoginErrorPage({ searchParams }: ErrorPageProps) {
-  const { error } = await searchParams
+  const { error, retryAt } = await searchParams
+  const waiting = Number(retryAt) > Date.now() && Number(retryAt) <= Date.now() + 86400000
   const message = errorMessages[error || ''] || errorMessages.server_error
 
   return (
@@ -36,7 +40,7 @@ export default async function GitHubLoginErrorPage({ searchParams }: ErrorPagePr
           {message.title}
         </h1>
         <p className="mt-3 text-gray-600 dark:text-gray-300">
-          {message.description}
+          {waiting ? authFailureMessage(error === 'limited' ? 429 : 503, Number(retryAt)) : message.description}
         </p>
         <div className="mt-6 space-y-3">
           <Link

@@ -409,7 +409,11 @@ func TestOAuthProviderErrors(t *testing.T) {
 
 		err := proxy.handleOAuthCallback(c)
 		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "OAuth authentication failed")
+		var rejection *echo.HTTPError
+		if assert.ErrorAs(t, err, &rejection) {
+			assert.Equal(t, http.StatusServiceUnavailable, rejection.Code)
+			assert.NotEmpty(t, rec.Header().Get("Retry-After"))
+		}
 	})
 
 	t.Run("user info fetch failure", func(t *testing.T) {

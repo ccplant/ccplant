@@ -153,19 +153,18 @@ func (p *GitHubOAuthProvider) exchangeCodeForToken(ctx context.Context, code, re
 	logVerbose("Making token exchange request: POST %s", tokenURL)
 	resp, err := p.client.Do(req)
 	if err != nil {
-		logVerbose("Token exchange request failed: %v", err)
-		return nil, err
+		return nil, GitHubUnavailable(err)
 	}
 	defer utils.SafeCloseResponse(resp)
 
 	logVerbose("Token exchange response: %d %s", resp.StatusCode, resp.Status)
-	if err := utils.CheckHTTPResponse(resp, tokenURL); err != nil {
+	if err := GitHubResponseError(resp); err != nil {
 		return nil, fmt.Errorf("token exchange failed: %w", err)
 	}
 
 	var tokenResp OAuthTokenResponse
 	if err := json.NewDecoder(resp.Body).Decode(&tokenResp); err != nil {
-		return nil, err
+		return nil, GitHubUnavailable(err)
 	}
 
 	if tokenResp.AccessToken == "" {

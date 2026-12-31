@@ -3061,11 +3061,11 @@ func (c *GitHubConnectionsController) requestOAuthToken(ctx context.Context, con
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return githubOAuthToken{}, err
+		return githubOAuthToken{}, auth.GitHubUnavailable(err)
 	}
 	defer utils.SafeCloseResponse(resp)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return githubOAuthToken{}, fmt.Errorf("GitHub token endpoint returned %d", resp.StatusCode)
+	if err := auth.GitHubResponseError(resp); err != nil {
+		return githubOAuthToken{}, err
 	}
 	var payload struct {
 		AccessToken           string `json:"access_token"`
@@ -3153,15 +3153,15 @@ func (c *GitHubConnectionsController) fetchGitHubUser(ctx context.Context, conne
 	req.Header.Set("Accept", "application/vnd.github+json")
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return githubOAuthUser{}, err
+		return githubOAuthUser{}, auth.GitHubUnavailable(err)
 	}
 	defer utils.SafeCloseResponse(resp)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return githubOAuthUser{}, fmt.Errorf("GitHub user endpoint returned %d", resp.StatusCode)
+	if err := auth.GitHubResponseError(resp); err != nil {
+		return githubOAuthUser{}, err
 	}
 	var user githubOAuthUser
 	if err := json.NewDecoder(resp.Body).Decode(&user); err != nil {
-		return githubOAuthUser{}, err
+		return githubOAuthUser{}, auth.GitHubUnavailable(err)
 	}
 	if user.ID == 0 || user.Login == "" {
 		return githubOAuthUser{}, errors.New("GitHub user response is incomplete")

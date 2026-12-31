@@ -35,6 +35,7 @@ export function isAuthenticationRequiredError(
 ): boolean {
   if (status !== 401) return false;
   return (
+    errorData?.message === 'Authentication required' ||
     errorData?.error === 'Authentication required' ||
     errorData?.code === 'NO_API_KEY' ||
     String(errorData?.message ?? '').toLowerCase().includes('no api key')

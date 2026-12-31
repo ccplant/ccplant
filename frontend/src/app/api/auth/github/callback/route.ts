@@ -1,3 +1,4 @@
+import { retryTime } from '@/lib/github-auth-error'
 import { NextRequest, NextResponse } from 'next/server'
 import {
   AUTH_COOKIE_NAME,
@@ -7,10 +8,19 @@ import {
 import { getPublicBaseUrl, getPublicUrl } from '@/lib/public-url'
 import { getRequestBackendBaseUrl } from '@/lib/server-backend-url'
 
-function redirectToError(request: NextRequest, error: string) {
+function redirectToError(request: NextRequest, error: string, retryAt?: number) {
   const url = getPublicUrl(request, '/login/github/error')
   url.searchParams.set('error', error)
-  return NextResponse.redirect(url)
+  if (retryAt) url.searchParams.set('retryAt', String(retryAt))
+  const result = NextResponse.redirect(url)
+  if (retryAt) {
+    result.cookies.set('github_retry_at', String(retryAt), {
+      path: '/api/auth/github', httpOnly: true, sameSite: 'lax',
+      secure: process.env.NODE_ENV === 'production',
+      maxAge: Math.ceil((retryAt - Date.now()) / 1000),
+    })
+  }
+  return result
 }
 
 export async function GET(request: NextRequest) {
@@ -43,6 +53,10 @@ export async function GET(request: NextRequest) {
 
     if (!response.ok) {
       console.error('OAuth callback error:', response.status, 'Response details omitted for security')
+      if (response.status === 403) return redirectToError(request, 'forbidden')
+      if (response.status === 429 || response.status >= 500) {
+        return redirectToError(request, response.status === 429 ? 'limited' : 'server_error', retryTime(response))
+      }
       return redirectToError(request, 'auth_failed')
     }
 
@@ -83,6 +97,6 @@ export async function GET(request: NextRequest) {
     return redirectResponse
   } catch {
     console.error('OAuth callback request failed')
-    return redirectToError(request, 'server_error')
+    return redirectToError(request, 'server_error', Date.now() + 10000)
   }
 }

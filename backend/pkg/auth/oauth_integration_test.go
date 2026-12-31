@@ -323,7 +323,7 @@ func TestGitHubOAuthEdgeCases(t *testing.T) {
 				_, _ = w.Write([]byte(`{invalid json`))
 			},
 			expectError:   true,
-			errorContains: "invalid character",
+			errorContains: "temporarily unavailable",
 		},
 		{
 			name: "Empty access token response",
