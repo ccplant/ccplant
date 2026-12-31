@@ -73,7 +73,7 @@ import {
   UpdateSandboxPolicyRequest
 } from '../types/sandbox_policy';
 import { SessionAccess, SessionShareSettings, ShareStatus } from '../types/share';
-import { loadFullGlobalSettings, getDefaultProxySettings, addRepositoryToHistory, SettingsData, GoogleOAuthStatus, SciaAuthorizationURLResponse, SciaIntegrationsResponse, SciaRevokeResponse, AvailableManager, ExternalSessionManagerConfig, ExternalSessionManagerRegistrationToken, ExternalSessionManagerOperationalStatus, ExternalSessionManagerLogs } from '../types/settings';
+import { loadFullGlobalSettings, getDefaultProxySettings, addRepositoryToHistory, SettingsData, GoogleOAuthStatus, SciaAuthorizationURLResponse, SciaIntegrationsResponse, SciaRevokeResponse, AvailableManager, ExternalSessionManagerConfig, ExternalSessionManagerRegistrationToken } from '../types/settings';
 import { ProxyUserInfo } from '../types/user';
 import { TeamConfig, TeamMembershipState, TeamMembershipSyncResult } from '../types/team-config';
 import { AdminSettingsDocument, AdminSettingsVersionsResponse, UpdateAdminSettingsRequest } from '../types/admin-settings';
@@ -2246,26 +2246,6 @@ export class AgentAPIProxyClient {
       method: 'POST',
     });
 	return { id: managerId, name: managerId, connection_token: result.registration_token } as ExternalSessionManagerConfig
-  }
-
-  async getExternalSessionManagerOperationalStatus(managerId: string, scope: 'user' | 'team' = 'user', teamId?: string): Promise<ExternalSessionManagerOperationalStatus> {
-	void managerId; void scope; void teamId
-	throw new Error('Session Manager operational controls are not available through the unified manager API')
-  }
-
-  async getExternalSessionManagerLogs(managerId: string, scope: 'user' | 'team' = 'user', teamId?: string, tail = 200): Promise<ExternalSessionManagerLogs> {
-	void managerId; void scope; void teamId; void tail
-	throw new Error('Session Manager logs are not available through the unified manager API')
-  }
-
-  async restartExternalSessionManager(managerId: string, scope: 'user' | 'team' = 'user', teamId?: string): Promise<void> {
-	void managerId; void scope; void teamId
-	throw new Error('Session Manager restart is not available through the unified manager API')
-  }
-
-  async upgradeExternalSessionManager(managerId: string, version: string, scope: 'user' | 'team' = 'user', teamId?: string): Promise<void> {
-	void managerId; void version; void scope; void teamId
-	throw new Error('Session Manager upgrade is managed by ccplant session-manager install')
   }
 
   /**

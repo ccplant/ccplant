@@ -541,6 +541,17 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: pi
+  - id: api.session.pool-stock-replenishment
+    category: session
+    description: 一時 Pool の idle runner を削除すると別の runner が自動補充される
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPoolStockReplenishment
+    timeout: 8m
+    capabilities: [external-session-manager, session-runner-admin-inventory]
+    parameters:
+      live_session: true
+      manager_id: ""
   - id: api.session.runner-allocation-coordination
     category: session
     description: SM-01 allocation と SM-02 runner が単一ownerで running へ収束し削除後に関連を残さないことを確認する
@@ -884,6 +895,13 @@ scenarios:
     test: TestServerBinarySplit
     timeout: 3m
     capabilities: [kubernetes-provisioner-server-fixture]
+  - id: api.auth.session-manager-admin-logs-scope
+    category: auth
+    description: 管理者ログで個人 Manager を隠し、system Manager の接続状態と登録後の内部コマンド待機を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionManagerAdminLogsScope
+    timeout: 1m
   - id: api.auth.session-manager-control-progress
     category: auth
     description: 専用 Manager の Pool 状態と Runner 一覧が workload 削除後も取得できることを検証
@@ -1415,6 +1433,13 @@ scenarios:
     capabilities: [external-session-manager, billable-agent]
     parameters:
       live_session: true
+  - id: api.session.share-expiry
+    category: session
+    description: 定期処理が期限切れの共有とその索引だけを削除し、有効期限内と無期限の共有を保持することを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionShareExpiry
+    timeout: 18m
   - id: api.session.share-grant
     category: session
     description: 共有の発行・置換・取消、チーム閲覧と送信制限、トークン失効を確認する
@@ -2330,6 +2355,13 @@ scenarios:
     tag: "@admin-audit-events"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.settings.admin-settings-history
+    category: settings
+    description: 管理設定の保存と復元で履歴だけが更新される旨の表示と送信内容を検証する
+    kind: playwright
+    tag: "@admin-settings-history"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.settings.admin-usage
     category: settings
     description: 管理者Usage画面がplatform集計だけを表示しteam・session filterを送信しない
@@ -2370,6 +2402,13 @@ scenarios:
     description: team設定からPool操作へ移動しても設定サイドバーと選択中のteam scopeを維持する
     kind: playwright
     tag: "@settings-pools-scope"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.settings.personal-managers
+    category: settings
+    description: 個人プールで旧運用管理を表示せず接続状態とトークンの登録・再発行を確認する
+    kind: playwright
+    tag: "@settings-personal-managers"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.settings.storage-edit

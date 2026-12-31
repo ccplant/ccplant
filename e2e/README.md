@@ -14,6 +14,8 @@
 
 `api.auth.session-manager-permissions` は一時チーム、短期トークン、未配備の専用 Manager だけを作成し、登録、越境、接続先、Runner 分離と両コマンド取得経路での空応答と失効後の拒否を確認します。既存 Manager の設定は変更しません。
 
+`api.auth.session-manager-admin-logs-scope` は管理者認証で未配備の個人・system Manager を一時登録し、管理者ログが個人には 404、未接続の system には 503 を返すことを確認します。system の登録を完了し、接続トークンによる内部コマンド待機の空応答も確認します。登録は終了時に削除します。
+
 `api.auth.local-user-permissions` と `api.auth.user-state-machine` は管理者認証が必要です。専用 Preview で一時ユーザーと短期トークンを作り、本人・他者・管理者の境界、プロフィール更新、停止・再開、競合と失効を検証します。変更・削除対象はテストが作成した UUID に限定し、削除済み UUID は再認証防止のため残ります。
 
 `api.integration.notification-permissions` は一時利用者間の配信・設定・履歴・購読の隔離、再登録と失効を検証します。
@@ -26,6 +28,8 @@
 `api.auth.github-user-admin` は `E2E_PROXY_SERVER_BINARY` に指定した実 API を一時 SQLite、Redis、ローカルの GitHub API fixture で起動します。PATH に `redis-server` が必要です。preview の検証では対象 PR の preview image に含まれる `ccplant-server` の絶対パスを指定します。指定された数値 ID のユーザーはチーム所属なしで管理者専用 API を利用でき、通常のチームメンバーと設定外のユーザーには管理者権限が付かないことを確認します。GitHub への接続や実アカウントの認証は不要です。
 
 `api.session.runner-go-bin` は専用 preview の起動済み runner Pod で、`GOPATH` と `GOBIN` の既定値、および `GOBIN` が `PATH` に含まれることを確認します。`E2E_PARAM_MANAGER_NAMESPACE` と `E2E_PARAM_RUNNER_POD` を指定します。`E2E_KUBECTL` には pods/exec が可能なコマンドを指定できます。Pod 内の設定やファイルは変更しません。
+
+`api.session.share-expiry` は対象 Preview の API image から取り出した `ccplant-server` の絶対パスを `E2E_PROXY_SERVER_BINARY` に指定し、PATH 上の `redis-server` と一時 SQLite で起動します。3 種類の共有を一時 DB に入れ、約 15 分後に期限切れの共有とその索引だけが消えることを確認します。外部認証は不要で、終了時にプロセスと一時 DB を破棄します。
 
 `api.session.share-grant` は `E2E_PARAM_LIVE_SESSION=true` と専用の `E2E_PARAM_POOL` を指定して実セッションを作成し、共有先チームの閲覧、読み取り専用時の送信拒否、設定更新と取消、API トークン失効を確認します。セッション、共有、チーム、一時トークンは終了時に削除します。
 
@@ -80,6 +84,8 @@
 `api.integration.github-broker-libsql-faults` は preview image から取り出した `ccplant-server` の絶対パスを `E2E_BROKER_SERVER_BINARY` に、実 libSQL サーバーの `sqld` の絶対パスを `E2E_BROKER_LIBSQL_BINARY` に指定します。一時ディレクトリの空の DB とローカル HTTP プロキシを使い、一時 503、持続 503、応答停止をテスト用 lease の読み取りにだけ注入します。応答コード・再試行回数・5 秒の応答期限を確認し、API・DB・Redis のプロセスは終了時に停止します。実行環境の PATH に `redis-server` が必要です。
 
 `frontend.settings.admin-audit-events` は管理画面の監査ログ一覧でカーソル付きの次ページ、前ページへの復帰、Bash 引数の遅延取得を検証します。API の応答はブラウザー内で固定し、実環境の監査ログにはアクセスしません。
+
+`frontend.settings.admin-settings-history` はブラウザー内で管理者と設定 API を模擬し、保存・復元時の送信内容と稼働設定が変わらない旨の表示を確認します。実際の履歴は変更しません。
 
 `api.session.internal-poll-audit` は一時 Session Manager の単数形と旧複数形の両方のコマンド待機で、空応答に監査イベント ID が付かず、認証なしの応答は管理 API から監査イベントを取得できることを確認します。管理者認証には既定の認証または `E2E_AUDIT_ADMIN_BEARER` を使います。一時登録は終了時に削除し、セッションや Pod は起動しません。
 
@@ -284,6 +290,8 @@ APIシナリオは、認証済みユーザー・未認証拒否、セッショ�
 
 `frontend.settings.pools-scope-navigation` はteam設定のサイドバーからPool操作画面へ移動し、設定シェル、選択中のteam scope、同一scopeの設定URLが維持されることを検証します。API応答だけをブラウザ内で隔離し、PoolやManagerは作成しません。
 
+`frontend.settings.personal-managers` は個人プールの Manager タブで旧「運用管理」が表示されず、Heartbeat、個人用登録トークンの発行、接続トークンの再発行が機能することを確認します。API 応答はブラウザ内で模擬し、実際の Manager やトークンは変更しません。
+
 `frontend.settings.storage-edit` は個人・チーム設定のStorage一覧と名前の更新、チームプロファイルからのStorage作成・更新、マウントとセッション情報の保存先の保存を検証します。API応答をブラウザ内で固定し、実StorageやProfileは作成しません。
 
 `frontend.settings.team-session-profile-pool` はteam Session ProfileのPool設定画面を開き、候補取得リクエストにprofile所有teamの`team_id`が設定され、そのteamで利用可能なPoolが選択肢へ表示されることを検証します。API応答だけをブラウザ内で隔離し、ProfileやPoolは作成しません。
@@ -357,6 +365,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 `api.session.allocation-request-state-machine`はSession Managerのprivate APIを通じてKubernetes-backed allocation queueへ要求を投入し、同一要求を同時claimして成功が1件だけになること、claim前の完了、割当先IDなしのassigned完了、二重完了が拒否されることを検証します。公開`/start`はrunner allocationを主に通るため、この状態機械の代替検証には使いません。`E2E_SESSION_MANAGER_API_URL`にprivate APIへ到達可能なorigin（route prefixを含めない）、`E2E_SESSION_MANAGER_API_TOKEN`にそのAPI専用Bearer tokenを指定してください。previewでは一時的なport-forwardを使い、tokenをログやコマンドラインへ出さず環境変数で渡してください。シナリオは一意なallocationとprovision requestだけを作成し、完了またはcleanupで削除します。
 
 `api.session.allocation-request-handoff` は XSM-02 専用シナリオです。公開要求を PR 専用 pool へ投入し、SM-01 runner claim を経て同じ公開 ID の runtime が active/running へ収束することと、検索結果に target が一件だけ現れることを確認します。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必須で、作成した session は失敗時も削除します。
+
+`api.session.pool-stock-replenishment` は管理者認証、`E2E_PARAM_LIVE_SESSION=true`、制御チャネル接続済みの Preview 専用 `E2E_PARAM_MANAGER_ID` が必要です。一時 Pool（min_idle=1、max_runners=1）の待機 runner を削除し、別 ID の待機 runner が自動補充されることを確認します。終了時は一時 Pool と配下の登録を削除します。
 
 `api.session.runner-allocation-coordination` は XSM-01 専用です。`E2E_PARAM_LIVE_SESSION=true` と preview 専用の `E2E_PARAM_POOL` を指定して実 session を開始し、admin runner inventory 上で同じ session を所有する runner が常に高々1台で、allocation と runner がともに `running` へ収束すること、session 削除後に ownership 関連が消えることを確認します。失敗時も作成した session を cleanup します。
 

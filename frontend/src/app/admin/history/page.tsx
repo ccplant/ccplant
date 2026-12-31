@@ -34,14 +34,20 @@ export default function AdminHistoryPage() {
   }, [load])
 
   const restore = async (version: number) => {
-    if (!current || !window.confirm(`version ${version} の内容を新しい version として復元しますか？`)) return
+    if (!current || !window.confirm(`第${version}版の内容を新しい版として履歴に保存しますか？稼働設定は変わりません。`)) return
     setBusy(version)
     try {
       const client = createCurrentDeploymentAgentAPIProxyClient()
       const old = await client.getAdminSettings(version)
-      await client.updateAdminSettings({ base_version: current.version, sections: old.sections })
-      await load()
-      showToast(`version ${version} の内容を復元しました`, 'success')
+      const saved = await client.updateAdminSettings({ base_version: current.version, sections: old.sections })
+      setCurrent(saved)
+      try {
+        await load()
+      } catch {
+        showToast(`第${saved.version}版を保存しました。稼働設定は変わりません。履歴を再読み込みしてください。`, 'warning')
+        return
+      }
+      showToast(`第${version}版の内容を第${saved.version}版として保存しました。稼働設定は変わりません。`, 'success')
     } catch {
       showToast('復元に失敗しました', 'error')
     } finally {
@@ -53,7 +59,7 @@ export default function AdminHistoryPage() {
     <>
       <SettingsPageHeader
         title="変更履歴"
-        description="更新のたびに、その時点の settings.json 全体が KV Store に保持されます。過去の内容は新しい version として復元できます。"
+        description="復元すると過去の内容を新しい版として履歴に保存します。秘密値は現在の値を維持し、稼働設定は変わりません。"
       />
 
       <ItemList>
@@ -61,9 +67,9 @@ export default function AdminHistoryPage() {
         {versions.map((item) => (
           <ItemListRow
             key={item.version}
-            name={`version ${item.version}`}
+            name={`第${item.version}版`}
             meta={new Date(item.updated_at).toLocaleString()}
-            badges={current?.version === item.version && <StatusBadge tone="green">current</StatusBadge>}
+            badges={current?.version === item.version && <StatusBadge tone="green">最新の保存版</StatusBadge>}
             actions={
               <RowAction
                 onClick={() => restore(item.version)}

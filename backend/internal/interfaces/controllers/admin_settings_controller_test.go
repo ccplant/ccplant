@@ -80,7 +80,7 @@ func TestAdminSettingsControllerKVValuesOverrideRuntimeDefaults(t *testing.T) {
 	require.True(t, saved.SecretConfigured["github.oauth.client_secret"])
 }
 
-func TestAdminSettingsControllerAppliesSavedVersionToRuntimeProvider(t *testing.T) {
+func TestAdminSettingsControllerSavesWithoutApplyingToRuntimeProvider(t *testing.T) {
 	store := kvstore.NewKubernetesStore(fake.NewSimpleClientset())
 	base := &proxyconfig.Config{KubernetesSession: proxyconfig.KubernetesSessionConfig{Image: "helm:image"}}
 	provider := runtimeconfig.New(base, store, "default")
@@ -90,6 +90,9 @@ func TestAdminSettingsControllerAppliesSavedVersionToRuntimeProvider(t *testing.
 	ctx, recorder := adminSettingsRequest(t, e, http.MethodPut, "/admin/system-settings", `{"base_version":0,"sections":{"sessions":{"image":"kv:image"},"agents":{"auth_mode":"bedrock"}}}`)
 	require.NoError(t, controller.Put(ctx))
 	require.Equal(t, http.StatusOK, recorder.Code)
+	var response map[string]any
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
+	require.Equal(t, false, response["runtime_applied"])
 	// The document is persisted to the KV store...
 	saved, _, err := readTestSettings(t, controller, 1)
 	require.NoError(t, err)
