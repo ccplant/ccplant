@@ -936,7 +936,7 @@ scenarios:
       pool: ""
   - id: api.auth.session-manager-permissions
     category: auth
-    description: 専用 Manager で所有境界、登録の再利用、接続先、Runner 分離と失効を確認
+    description: 専用 Manager で所有境界、登録の再利用、接続先、Runner 分離、単数形・旧複数形のコマンド待機と失効を確認
     kind: go-test
     package: ./scenarios/api
     test: TestSessionManagerPermissions
@@ -962,7 +962,7 @@ scenarios:
       manager_namespace: ""
   - id: api.session.internal-poll-audit
     category: session
-    description: 内部 long poll の空応答が監査対象外になり、認証エラーは監査ログに保存されることを確認する
+    description: Manager の単数形・旧複数形 long poll の空応答が監査対象外になり、認証エラーは監査ログに保存されることを確認する
     kind: go-test
     package: ./scenarios/api
     test: TestInternalPollAudit

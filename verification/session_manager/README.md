@@ -52,3 +52,12 @@ Runner の POST /internal/session-provisioners/:sessionId/claim-pool-stock は S
 managedFiles・upload・download は有効な Runtime 認証が必要。Manager 接続や Runner 登録のトークン単独では拒否する。verifyPersistenceAssignment は通常実行と同じ runtimeAllocationMatches と runtimeRegistrationMatches を使い、保存・開示には割当が claimed または running のときだけ許可する。旧 Route に割当 ID がない場合も、最初に読み取った現行割当 ID を固定する。
 
 Boundary の allocation と registration は persistenceAssignment に保持した割当 ID と登録ダイジェストに対応する。managed-files は本文の検証後、snapshot upload は EOF、download はストリーム開示前に再照合する。TestPersistenceAssignmentPinned は同一世代・同名 Runner のまま整合する別の組に入れ替わる場合も検証する。TestAllocationGrantBoundary は専用 Preview 上で実割当に対する異種トークンの拒否を確認する。
+
+## Manager コマンド取得の互換性 (#1192)
+
+**複数形 GET は非推奨とし、廃止は保留する。** #1187 の30日間の観測では利用を確認できなかったが、空の待機応答は監査に残らない。休止中を含む配備済み Manager の版・接続先と 204 を含む利用状況は未確認。リポジトリの ControlWorker.poll は既に単数形を使う。POST frames は別途利用状況を調べて判断し、今回の非推奨化には含めない。
+
+- 旧版の更新時は GET `/internal/external-session-managers/:managerId/control/commands` を GET `/internal/external-session-manager/control/commands` に変更する。上流の接続先、Manager 接続トークン（Bearer または X-Session-Manager-Token）、after・wait（最大30秒）・count は維持する。200 では next_cursor に進み、204 ではカーソルを維持して再待機する。
+- 両経路とも WaitCommands が資格から Manager を決め、旧経路ではパス ID の一致も要求する。待機後にも再認証し、失効・不一致は 401。204 のみ監査対象外で、401 は実際の経路テンプレートで記録する。TestESMControlRechecksLongPoll、TestAuditAPIRequestsSkipsOnlyEmptyInternalPolls、E2E の api.session.internal-poll-audit と api.auth.session-manager-permissions で検証する。
+
+再判定時は管理者が登録一覧と旧設定を配備台帳に突き合わせ、休止・復旧用イメージを含めて版、親 API の接続先、使用パスを確認する。移行告知後、各環境の更新と休止機の復帰確認が一巡するまで互換期間を確保する。全接続先のアクセスログで GET を経路別・ステータス別に再集計し、単数形の 204 も記録できることを確認する。旧版依存、複数形の利用、観測漏れ、不明な配備があれば延期する。解消後に別途廃止の承認を得て、旧 GET が汎用プロキシなどへ転送されず 404 または 410 となるルーター試験を削除と同時に追加する。
