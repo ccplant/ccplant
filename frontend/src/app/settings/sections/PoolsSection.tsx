@@ -26,15 +26,15 @@ const heartbeatOnline = (manager: ExternalSessionManagerConfig) =>
 
 const card = 'rounded-xl border border-gray-200 bg-white p-4 shadow-sm dark:border-gray-800 dark:bg-gray-900'
 
-export function PoolsSection({ showHeader = true }: { showHeader?: boolean }) {
+export function PoolsSection() {
   const { scopeKind, scopeId } = useSettingsScope()
   if (scopeKind === 'team') {
-    return <SessionPoolsWorkspace scope="team" scopeId={scopeId} showHeader={showHeader} />
+    return <SessionPoolsWorkspace scope="team" scopeId={scopeId} />
   }
-  return <PersonalPoolsSection showHeader={showHeader} />
+  return <PersonalPoolsSection />
 }
 
-function PersonalPoolsSection({ showHeader = true }: { showHeader?: boolean }) {
+function PersonalPoolsSection() {
   const client = useMemo(() => createCurrentDeploymentAgentAPIProxyClient(), [])
   const {
     scopeKind, scopeId, settings, update, revealedTokens, regenerateEsmToken, regeneratingEsmId,
@@ -222,12 +222,10 @@ function PersonalPoolsSection({ showHeader = true }: { showHeader?: boolean }) {
 
   return (
     <>
-      {showHeader && (
-        <SettingsPageHeader
-          title="プール"
-          description="セッションの実行先、供給元、利用権限、稼働状態をまとめて管理します。"
-        />
-      )}
+      <SettingsPageHeader
+        title="プール"
+        description="セッションの実行先、供給元、利用権限、稼働状態をまとめて管理します。"
+      />
 
       <div className="mb-5 border-b border-gray-200 dark:border-gray-800">
         <div className="flex overflow-x-auto" role="tablist" aria-label="Pool運用メニュー">

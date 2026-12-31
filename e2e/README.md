@@ -303,6 +303,8 @@ APIシナリオは、認証済みユーザー・未認証拒否、セッショ�
 
 `frontend.settings.pools-scope-navigation` はteam設定のサイドバーからPool操作画面へ移動し、設定シェル、選択中のteam scope、同一scopeの設定URLが維持されることを検証します。API応答だけをブラウザ内で隔離し、PoolやManagerは作成しません。
 
+`frontend.settings.pools-legacy` は Chromium で /pools の個人・保存済みチーム・team 指定・所属外・履歴復元、未保存変更の保持と /admin/pools の独立性を確認します。API はブラウザ内で模擬し、実データを変更しません。
+
 `frontend.settings.personal-managers` は個人プールの Manager タブで旧「運用管理」が表示されず、Heartbeat、個人用登録トークンの発行、接続トークンの再発行が機能することを確認します。API 応答はブラウザ内で模擬し、実際の Manager やトークンは変更しません。
 
 `frontend.settings.storage-edit` は個人・チーム設定のStorage一覧と名前の更新、チームプロファイルからのStorage作成・更新、マウントとセッション情報の保存先の保存を検証します。API応答をブラウザ内で固定し、実StorageやProfileは作成しません。
