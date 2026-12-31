@@ -615,6 +615,7 @@ func runSessionRunnerManagerHeartbeat(ctx context.Context, upstream, managerID, 
 func managerHeartbeatAttempt(upstream, managerID, token string, cfg *config.Config, manager *services.KubernetesSessionManager, progress func(string)) func(context.Context) {
 	client := utils.NewHTTPClient(utils.HTTPClientConfig{Timeout: 10 * time.Second})
 	var observer heartbeat.Observer
+	var probes map[string]sessionrunnercore.ResumeProbe
 	return func(ctx context.Context) {
 		started := time.Now()
 		progress("list local runner inventory")
@@ -625,10 +626,14 @@ func managerHeartbeatAttempt(upstream, managerID, token string, cfg *config.Conf
 		var heartbeatBody io.Reader
 		if inventoryErr == nil {
 			progress("refresh runner statuses")
+			observations := map[string]sessionrunnercore.ResumeProbe{}
 			sessionStatuses := make(map[string]string)
 			for _, runnerID := range localRunnerIDs {
 				if ctx.Err() != nil {
 					return
+				}
+				if p, ok := probes[runnerID]; ok {
+					observations[runnerID] = manager.ObserveResume(ctx, runnerID, p)
 				}
 				if err := manager.RefreshRunnerSessionStatus(ctx, runnerID); err != nil {
 					log.Printf("[SESSION_MANAGER] Refresh runner %s status: %v", runnerID, err)
@@ -638,8 +643,9 @@ func managerHeartbeatAttempt(upstream, managerID, token string, cfg *config.Conf
 				}
 			}
 			payload, marshalErr := json.Marshal(map[string]any{
-				"local_runner_ids": localRunnerIDs,
-				"session_statuses": sessionStatuses,
+				"local_runner_ids":    localRunnerIDs,
+				"session_statuses":    sessionStatuses,
+				"resume_observations": observations,
 			})
 			if marshalErr != nil {
 				log.Printf("[SESSION_MANAGER] Encode runner pool heartbeat: %v", marshalErr)
@@ -655,12 +661,13 @@ func managerHeartbeatAttempt(upstream, managerID, token string, cfg *config.Conf
 			}
 		}
 		var result struct {
-			ManagerID               string                                 `json:"manager_id"`
-			Pools                   []*sessionrunnercore.PoolSupplier      `json:"pools"`
-			AllocatedRunnerIDs      []string                               `json:"allocated_runner_ids"`
-			RegisteredRunnerIDs     *[]string                              `json:"registered_runner_ids"`
-			UpstreamVersion         string                                 `json:"upstream_version"`
-			AllocatedRunnerPolicies map[string]sessionsettings.SessionMeta `json:"allocated_runner_policies"`
+			ManagerID               string                                   `json:"manager_id"`
+			Pools                   []*sessionrunnercore.PoolSupplier        `json:"pools"`
+			AllocatedRunnerIDs      []string                                 `json:"allocated_runner_ids"`
+			RegisteredRunnerIDs     *[]string                                `json:"registered_runner_ids"`
+			UpstreamVersion         string                                   `json:"upstream_version"`
+			ResumeProbes            map[string]sessionrunnercore.ResumeProbe `json:"resume_probes"`
+			AllocatedRunnerPolicies map[string]sessionsettings.SessionMeta   `json:"allocated_runner_policies"`
 		}
 		progress("send parent heartbeat")
 		if _, err := observer.Send(ctx, client, req, err, heartbeat.Manager, managerID, started, &result); err == nil {
@@ -669,6 +676,7 @@ func managerHeartbeatAttempt(upstream, managerID, token string, cfg *config.Conf
 				managerID = result.ManagerID
 				manager.ConfigureSessionRunnerPool(upstream, managerID, token, cfg.SessionManager.RunnerPool)
 			}
+			probes = result.ResumeProbes
 			if result.AllocatedRunnerIDs == nil {
 				log.Printf("[SESSION_MANAGER] Heartbeat omitted allocated runner IDs; skipping stock reconciliation")
 			} else {

@@ -340,6 +340,14 @@ func (s *s3SessionStateStore) PresignDownload(ctx context.Context, id string) (s
 	}
 	return out.URL, nil
 }
+
+type checkpointBody struct {
+	io.ReadCloser
+	modified time.Time
+}
+
+func (b checkpointBody) SavedAt() time.Time { return b.modified }
+
 func (s *s3SessionStateStore) Load(ctx context.Context, id string) (io.ReadCloser, error) {
 	k, err := s.key(id)
 	if err != nil {
@@ -353,7 +361,7 @@ func (s *s3SessionStateStore) Load(ctx context.Context, id string) (io.ReadClose
 		}
 		return nil, err
 	}
-	return out.Body, nil
+	return checkpointBody{out.Body, aws.ToTime(out.LastModified)}, nil
 }
 func (s *s3SessionStateStore) Delete(ctx context.Context, id string) error {
 	k, err := s.key(id)

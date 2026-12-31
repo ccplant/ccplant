@@ -1153,6 +1153,7 @@ func (m *KubernetesSessionManager) suspendSessionWorkloadOwned(ctx context.Conte
 		delete(updated.Annotations, sessionSuspendOwnerAnnotation)
 		delete(updated.Annotations, sessionSuspendOwnerExpiresAtAnnotation)
 		updated.Annotations[sessionSuspendedAtAnnotation] = suspendedAt
+		delete(updated.Annotations, resumeAttemptAnnotation)
 		_, err = m.client.CoreV1().Services(m.namespace).Update(ctx, updated, metav1.UpdateOptions{})
 		return err
 	}); err != nil {
@@ -2907,7 +2908,14 @@ func (m *KubernetesSessionManager) ensureSessionWorkload(ctx context.Context, id
 			if readyEndpoint {
 				return session, false, nil
 			}
-			if !suspended {
+			if !suspended && pod.Status.Phase == corev1.PodFailed {
+				if pod.UID == "" || metav1.GetControllerOf(pod) != nil || pod.DeletionTimestamp != nil {
+					return session, false, fmt.Errorf("failed pod ownership unknown; inspect workload before retrying")
+				}
+				if err := m.prepareFailedResume(ctx, ks, svc, pod.Status.Reason); err != nil {
+					return session, false, err
+				}
+			} else if !suspended {
 				ks.SetStatus("starting")
 				m.startWorkloadStatusWatchers(context.Background(), ks)
 				return session, true, nil
@@ -2917,6 +2925,14 @@ func (m *KubernetesSessionManager) ensureSessionWorkload(ctx context.Context, id
 			}
 		case !errors.IsNotFound(err):
 			return session, false, fmt.Errorf("get pod: %w", err)
+		}
+		if errors.IsNotFound(err) && !suspended {
+			if readyEndpoint {
+				return session, false, fmt.Errorf("pod missing while an endpoint remains ready; verify workload ownership before retrying")
+			}
+			if err := m.prepareFailedResume(ctx, ks, svc, "Pod missing"); err != nil {
+				return session, false, err
+			}
 		}
 		if err := m.requireSessionSettingsSecret(ctx, ks); err != nil {
 			return session, false, err

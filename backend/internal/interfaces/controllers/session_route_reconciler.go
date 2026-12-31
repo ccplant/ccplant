@@ -183,6 +183,12 @@ func classifyRouteForReconcile(route *repositories.SessionRoute, facts routeReco
 		return "", false
 	}
 	last := routeLastChange(route)
+	if route.Status == "resuming" && route.Transport == repositories.SessionRouteTransportDirectRuntime {
+		return "", !last.IsZero() && now.Sub(last) >= missingResumingRunnerRecoveryDelay
+	}
+	if route.Status == "error" && route.ResumeFailure != "" {
+		return "", false
+	}
 	if !last.IsZero() && now.Sub(last) < opts.OrphanGrace {
 		return "", false
 	}
@@ -264,6 +270,12 @@ func (c *SessionController) probeRouteRuntime(ctx context.Context, route *reposi
 		log.Printf("[ROUTE_RECONCILE] [DRY-RUN] Session %s runtime reports %q (route status %q)", route.SessionID, payload.Status, route.Status)
 		return probeAnswered
 	}
+	if route.Status == "resuming" && route.Pool != "" {
+		store, _ := c.sessionRunnerStore.(sessionrunnercore.Store)
+		if _, ok := currentRuntimeAssignment(probeCtx, store, route, time.Now()); !ok {
+			return probeUnknown
+		}
+	}
 	c.rememberRemoteSessionStatus(probeCtx, route, resp)
 	return probeAnswered
 }
@@ -329,7 +341,29 @@ func (c *SessionController) ReconcileSessionRoutes(ctx context.Context, opts Ses
 // disconnected for RuntimeDisconnectGrace. A runtime that answers is never ended here.
 func (c *SessionController) reconcileByLiveStatus(ctx context.Context, route *repositories.SessionRoute, now time.Time, opts SessionRouteReconcileOptions, disconnected map[string]bool, result *SessionRouteReconcileResult) string {
 	previous := route.Status
-	switch c.probeRouteRuntime(ctx, route, opts.DryRun) {
+	outcome := c.probeRouteRuntime(ctx, route, opts.DryRun)
+	if previous == "resuming" && route.Status == "resuming" {
+		if !opts.DryRun && !route.StatusUpdatedAt.IsZero() && now.Sub(route.StatusUpdatedAt) >= 3*missingResumingRunnerRecoveryDelay {
+			inspectResumeCheckpoint(ctx, c.sessionStateStore, route)
+			// A failed lookup leaves execution unknown. Positive evidence of a
+			// changed assignment, however, invalidates this entire observation.
+			if route.Pool != "" && c.sessionRunnerStore != nil {
+				a, err := c.sessionRunnerStore.GetAllocation(ctx, route.SessionID)
+				if err == nil && a != nil && !runtimeAllocationMatches(a, route, now) {
+					return ""
+				}
+			}
+			route.ResumeFailure = "Resume timed out. Execution state is unknown"
+			if route.ResumeRetried {
+				route.ResumeFailure += ". Retry limit reached"
+			}
+			if err := c.recordRouteStatus(ctx, route, "error"); err != nil {
+				result.Failed++
+			}
+		}
+		return ""
+	}
+	switch outcome {
 	case probeAnswered:
 		if route.Status != previous {
 			log.Printf("[ROUTE_RECONCILE] Refreshed session %s status from runtime: %q -> %q", route.SessionID, previous, route.Status)
