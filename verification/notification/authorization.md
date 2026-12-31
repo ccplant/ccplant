@@ -15,7 +15,7 @@
 |PUT /settings/:name の通知項目|settings:write|configure と settings:write、本人|Settings の保存成功後 Configure、配信時は保存済み設定を再取得|TestNotificationPermissions、TestNotificationRetry|
 |Session Manager の Codex 期限切れコールバック|個人 Session|System の専用接続、個人所有者に限り codex_auth_required|NotifyCodex、deliver、attempt|TestNotificationRetry|
 
-チーム Session は所属か管理者を確認後、個人への配信を行わない。チーム専用主体、共有・実行トークンには個人用許可証を発行しない。所属・ロールと API トークン失効は認証時のスナップショットで次のリクエストから反映する。失効前に受け付けた処理ではリクエストの取消と Session、設定、購読の変更を別途検査する。旧 Session の空スコープは個人 ID が存在し Team が空のときのみ許す。未登録の旧 NotificationController と CLIUtils、ACP の Herdr bridge は外部入口に接続しない。#1038 の永続配送ジョブは別経路。
+チーム Session は所属か管理者を確認後、個人への配信を行わない。チーム専用主体、共有・実行トークンには個人用許可証を発行しない。所属・ロールと API トークン失効は認証時のスナップショットで次のリクエストから反映する。失効前に受け付けた処理ではリクエストの取消と Session、設定、購読の変更を別途検査する。旧 Session の空スコープは個人 ID が存在し Team が空のときのみ許す。CLIUtils、ACP の Herdr bridge は外部入口に接続しない。#1038 の永続配送ジョブは別経路。
 
 v38 未満は当時無効な新名称をすべて破棄し、session:read から旧6操作、復元した settings:write から configure を継承する。旧管理者ロールの例外も既存操作のみ。新規の名前付きトークンは個別の明示権限を必要とする（TestNotificationPermissionVersion）。
 

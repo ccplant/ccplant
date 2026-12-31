@@ -12,17 +12,9 @@ func TestNewContainer(t *testing.T) {
 		t.Error("UserRepo should not be nil")
 	}
 
-	if container.NotificationRepo == nil {
-		t.Error("NotificationRepo should not be nil")
-	}
-
 	// Test services are initialized
 	if container.AuthService == nil {
 		t.Error("AuthService should not be nil")
-	}
-
-	if container.NotificationService == nil {
-		t.Error("NotificationService should not be nil")
 	}
 
 	// Test use cases are initialized
