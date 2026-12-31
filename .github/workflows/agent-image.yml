@@ -68,6 +68,11 @@ jobs:
           IMAGE: ghcr.io/ccplant/ccplant-agent:${{ needs.metadata.outputs.tag }}
         run: |
           docker build --target ccplant -t ccplant-cli-test backend
+          docker build --target api -t ccplant-api-test backend
+          # Existing session-manager installations can retain ccplant-api as
+          # their upgrade repository, so the API image must keep the CLI shim.
+          docker run --rm --entrypoint /bin/sh ccplant-api-test \
+            -ec 'test -x /usr/local/bin/ccplant; /usr/local/bin/ccplant --help >/dev/null'
           volume=$(docker volume create)
           trap 'docker volume rm "$volume"' EXIT
           docker run --rm --user 0 -v "$volume:/opt/ccplant/bin" --entrypoint /bin/sh ccplant-cli-test \
