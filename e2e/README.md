@@ -19,6 +19,9 @@
 `api.auth.local-user-permissions` と `api.auth.user-state-machine` は管理者認証が必要です。専用 Preview で一時ユーザーと短期トークンを作り、本人・他者・管理者の境界、プロフィール更新、停止・再開、競合と失効を検証します。変更・削除対象はテストが作成した UUID に限定し、削除済み UUID は再認証防止のため残ります。
 
 `api.integration.notification-permissions` は一時利用者間の配信・設定・履歴・購読の隔離、再登録と失効を検証します。
+
+`api.integration.notification-send` は管理者資格で一時ユーザーとトークンを作成し、送信 API の 403・失効後の 401・購読なしの成功・無効な Web Push 鍵による 500 と履歴 1 件を確認します。実端末は使わず、購読と一時リソースを削除します。
+
 `api.settings.user-file-permissions` は一時ファイル、チーム、トークンを作成し、個人 CRUD、チームからの越境拒否、値の非開示、版競合、失効を検証します。
 
 `api.session.user-file-use` は `E2E_PARAM_LIVE_SESSION=true` と専用 Preview の `E2E_PARAM_POOL` が必要です。個人プロファイルと codex-acp セッションを2組起動し、利用権限がある場合のみファイル内容が一致することを一時 Secret の消費で確認します。両シナリオとも作成したリソースを終了時に削除します。

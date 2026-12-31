@@ -29,3 +29,22 @@ NotificationGrants の session は resolveNotificationSession で取得し sameS
 
 管理者の POST /notifications/send は NotificationRouteGrant で同じリクエスト内の指定 ID だけを NotificationRecipient で再取得する。個人の宛先と世代に必要な項目だけを投影し、実行資格情報と設定は返さない。TestNotificationRoutePointRead、TestNotificationRouteGrant、TestNotificationSessionAdmin に対応する。
 モデルの role は他者の個人 Session を指定する送信者のロールを表す。admin 変異で管理者要件の欠落を検出する。
+
+## 手動送信が失敗したとき（#1210）
+
+対象は `POST /notifications/send`。Provisioner の初回応答を別セッションに転送する `on_completion` とは独立している。
+
+- API は title、body と user_id または session_id を JSON で受け取る。両方指定した個人セッションでは所有者との一致が必要。client send-notification は同じ条件で、直近の成功から3分間はローカルで省略する。helpers send-notification は宛先を一つに限定し、再試行しない。
+- 直接接続時の CLI は AGENTAPI_KEY、設定の api_token、api_token_helper の順で Bearer を選ぶ。ローカルソケットではこれらを送らない。broker が公開セッション ID に宛先を固定して親 API に認証する。制限ポリシーがあれば notifications の create と、親 API の notification:send の両方が必要。
+- 200 は受付成功。アクセス可能なチームセッションと有効な対象購読がない場合は送信ゼロ。複数の配送先のうち一部だけ成功しても履歴保存が成功すれば 200 になる。端末の受信確認には使えない。
+
+|HTTP|確認箇所と対処|
+|---|---|
+|401|認証情報の不足、無効、失効。直接接続なら接続先と選択された資格の期限を確認する。ソケットなら broker の資格とセッションの対応を確認し、個人鍵を Pod に渡さない。|
+|403|broker ポリシー、送信権限、個人主体、宛先の不一致を確認する。query の user_id / team_id は使わない。本人の宛先を指定し、他者宛は明示的に許可された管理者のみが実行する。|
+|404|セッションなし、削除中、閲覧範囲外を区別しない。本人が参照できる公開 ID を確認する。|
+|503|broker 未準備なら設定反映を確認する。API の Session lookup is temporarily unavailable は受付前の経路・セッション検索障害。client はこの応答のみ合計3回まで試行する。|
+|502、通信切断|broker 上流の応答が不明。既に配送した可能性があり、自動再送しない。|
+|500|Session manager not available はサーバー配線、destination lookup は購読・設定取得、target revalidation はセッション世代・購読・設定の再照合や取消を確認する。delivery はチャネル設定、鍵、購読の有効性と配信先の稼働状況を確認する。history write は配送済みの可能性があり、保存先の競合・障害を確認する。|
+
+診断には HTTP 状態と固定の失敗段階だけを使う。資格、通知内容、宛先、上流の生応答をログに残さない。履歴がなくても未送信とは断定できない。CLI と broker は 307/308 で POST を再送しない。独立した POST 間に重複排除はない。TestSendNotificationRetryBoundary、TestCLIBrokerNotificationNoReplay、TestNotificationDeliveredOnce、Preview の api.integration.notification-send で検証する。

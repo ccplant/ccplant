@@ -117,6 +117,9 @@ func TestCLIBrokerAuthenticatesAndScopesNotification(t *testing.T) {
 		if _, ok := body["user_id"]; ok {
 			t.Error("user_id must not be forwarded")
 		}
+		if body["SESSION_ID"] != nil || body["USER_ID"] != nil {
+			t.Error("case-insensitive target forwarded")
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"success":true}`))
 	}))
@@ -125,7 +128,7 @@ func TestCLIBrokerAuthenticatesAndScopesNotification(t *testing.T) {
 	server := NewWithSocket("", "")
 	server.ConfigureCLIBroker(upstream.URL, "session-1")
 	server.brokerKey = "personal-key"
-	req := httptest.NewRequest(http.MethodPost, "/notifications/send", strings.NewReader(`{"title":"done","body":"ok","user_id":"other"}`))
+	req := httptest.NewRequest(http.MethodPost, "/notifications/send", strings.NewReader(`{"title":"done","body":"ok","user_id":"other","USER_ID":"other","SESSION_ID":"other"}`))
 	rec := httptest.NewRecorder()
 	server.handleCLIBroker(rec, req)
 	if rec.Code != http.StatusOK {
@@ -315,5 +318,26 @@ func TestSlackPostingBrokerForwardsSessionCredential(t *testing.T) {
 	server.handleSlackPosting(resp, req)
 	if resp.Code != http.StatusOK || resp.Header().Get("X-CCPlant-Slack-Delivery-ID") != "record-id" {
 		t.Fatalf("broker response: %d %s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestCLIBrokerNotificationNoReplay(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/notifications/send" {
+			t.Error("replayed notification")
+			return
+		}
+		http.Redirect(w, r, "/replayed", http.StatusTemporaryRedirect)
+	}))
+	defer upstream.Close()
+	s := NewWithSocket("", "")
+	s.ConfigureCLIBroker(upstream.URL, "fixture")
+	s.brokerKey = "fixture"
+	for body, want := range map[string]int{"null": 400, `{"title":"done","body":"test"}`: 307} {
+		rec := httptest.NewRecorder()
+		s.handleCLIBroker(rec, httptest.NewRequest(http.MethodPost, "/notifications/send", strings.NewReader(body)))
+		if rec.Code != want {
+			t.Errorf("status %d, want %d", rec.Code, want)
+		}
 	}
 }
