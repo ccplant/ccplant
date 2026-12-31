@@ -51,13 +51,3 @@ func (c *SessionController) admitWebhook(ctx context.Context, x executiontoken.E
 	_, fresh, err := repo.ClaimDelivery(ctx, x.WebhookID, "start:"+x.ExecutionID)
 	return err == nil && fresh && current() && ctx.Err() == nil
 }
-
-type webhookRolesKey struct{}
-
-// WebhookProfileRolesAuthorized is bound only after one-time webhook admission
-// and profile resolution. Bind the grant to this exact session and owner.
-func WebhookProfileRolesAuthorized(ctx context.Context, id, user string, req *entities.StartRequest) bool {
-	x, ok := ctx.Value(webhookRolesKey{}).(executiontoken.ExecutionClaims)
-	return ok && ctx.Err() == nil && x.SessionID == id && x.UserID == user && x.Scope == req.Scope && x.TeamID == req.TeamID &&
-		x.WebhookProfileRolesHash != "" && x.WebhookProfileRolesHash == executiontoken.WebhookProfileRolesDigest(req.ResolvedSessionProfileID, req.ProfileAPITokenRoles, req.ProfileAuthorizedTeamIDs)
-}

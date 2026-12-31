@@ -1902,6 +1902,17 @@ scenarios:
     test: TestScheduleAuthorization
     timeout: 3m
 
+  - id: api.integration.manual-schedule-profile-roles
+    category: integration
+    description: API ロール付き個人プロファイルの手動実行で委譲権限不足の拒否と所有者による起動成功を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestManualScheduleProfileRoles
+    timeout: 10m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
   - id: api.integration.scheduled-session-admission
     category: integration
     description: XSM-05として停止中の期限到来、cron admission、実session起動、one-shot終端とmanual再実行拒否を検証する
