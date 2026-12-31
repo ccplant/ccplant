@@ -35,6 +35,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
+	"github.com/takutakahashi/agentapi-proxy/pkg/heartbeat"
 	"github.com/takutakahashi/agentapi-proxy/pkg/logger"
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
 	"github.com/takutakahashi/agentapi-proxy/pkg/proxybinary"
@@ -2023,6 +2024,9 @@ func (m *KubernetesSessionManager) ListRunnerSessionIDs(ctx context.Context) ([]
 	if err != nil {
 		return nil, fmt.Errorf("failed to list runner services: %w", err)
 	}
+	if svcs.Continue != "" {
+		return nil, fmt.Errorf("incomplete runner service list")
+	}
 	ids := make([]string, 0, len(svcs.Items))
 	for i := range svcs.Items {
 		if svcs.Items[i].DeletionTimestamp != nil {
@@ -2362,6 +2366,7 @@ func (m *KubernetesSessionManager) fetchAllocatedRunnerIDs(ctx context.Context) 
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+managerToken)
+	req.Header.Set(heartbeat.SnapshotHeader, "true")
 	resp, err := instrumentedHTTPClient.Do(req)
 	if err != nil {
 		return nil, err

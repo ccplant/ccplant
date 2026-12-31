@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
 	core "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/esmcontrol"
@@ -363,6 +364,25 @@ func requireNoRecoverySecrets(t *testing.T, res *httptest.ResponseRecorder) {
 	for _, field := range []string{"runtime_token", "runtime-secret", "runner-secret", "settings", "private-bootstrap", "old-"} {
 		require.NotContains(t, res.Body.String(), field)
 	}
+}
+
+func TestRecoverRunnerAllocationWhileNewPollsBlocked(t *testing.T) {
+	f := newRunnerRecoveryFixture()
+	f.manager.AllocationBlocked = true
+	recovered := f.recover(t, f.proof)
+	require.Equal(t, http.StatusOK, recovered.Code)
+
+	idle := &core.Runner{
+		ID: "runner-b", Pool: f.pool.Name, ManagerID: f.manager.ID,
+		Status: core.RunnerIdle, TokenHash: runtimeTokenHash("idle-secret"),
+	}
+	require.NoError(t, f.CreateRunner(t.Context(), idle))
+	c := NewSessionPoolController(f, nil)
+	c.now = func() time.Time { return f.manager.LastHeartbeatAt.Add(time.Second) }
+	require.ErrorIs(t, c.checkRunnerSupply(t.Context(), idle, &f.manager, true, nil), echo.ErrServiceUnavailable)
+	headers := map[string]string{"Authorization": "Bearer idle-secret", "X-Session-Runner-ID": idle.ID}
+	poll := callSessionPoolHandler(t, c.ClaimRunnerAllocation, http.MethodGet, "/internal/session-runners/allocations/next?wait=0s", nil, nil, headers)
+	require.Equal(t, http.StatusServiceUnavailable, poll.Code)
 }
 
 func TestRecoverRunnerAllocationManagerOutageIsRetryable(t *testing.T) {

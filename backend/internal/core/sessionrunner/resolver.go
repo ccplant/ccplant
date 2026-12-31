@@ -440,16 +440,33 @@ func (r *Resolver) managerAvailable(ctx context.Context, manager *Manager) (bool
 		return false, nil
 	}
 	if r.liveness != nil {
-		return r.liveness.IsManagerConnected(ctx, manager.ID)
+		return AllocationReady(ctx, r.liveness, manager.ID)
 	}
 	return ManagerAvailable(manager, r.heartbeatTTL, r.now()), nil
 }
+
+// AllocationReady permits legacy liveness providers that only track connectivity.
+func AllocationReady(ctx context.Context, live ManagerLiveness, id string) (bool, error) {
+	if readiness, ok := live.(interface {
+		IsManagerReady(context.Context, string) (bool, error)
+	}); ok {
+		return readiness.IsManagerReady(ctx, id)
+	}
+	return live.IsManagerConnected(ctx, id)
+}
+
+const UnreadyRunnerInstance = "runner-unready"
 
 // ManagerAvailable reports whether a manager may participate in scheduling.
 // Heartbeat health is derived at scheduling time so a recovered manager becomes
 // eligible again without mutating its configured weight or enabled state.
 func ManagerAvailable(manager *Manager, heartbeatTTL time.Duration, now time.Time) bool {
-	if manager == nil || !manager.Enabled || manager.Draining {
+	return manager != nil && manager.Enabled && !manager.Draining && !manager.AllocationBlocked && ManagerHeartbeatFresh(manager, heartbeatTTL, now)
+}
+
+// ManagerHeartbeatFresh checks the persisted lease independently of scheduling eligibility.
+func ManagerHeartbeatFresh(manager *Manager, heartbeatTTL time.Duration, now time.Time) bool {
+	if manager == nil {
 		return false
 	}
 	if heartbeatTTL <= 0 {

@@ -68,10 +68,17 @@ func (c *SessionPoolController) checkRunnerSupply(ctx context.Context, r *core.R
 		return core.ErrUnauthorized
 	}
 	if poll {
-		available := core.ManagerAvailable(manager, sessionManagerHeartbeatTTL, c.now())
+		// Only recovery accepts a running runner. Its existing assignment
+		// requires a live manager, even when new allocations are blocked.
+		recovering := r.Status == core.RunnerRunning
+		available := core.ManagerHeartbeatFresh(manager, sessionManagerHeartbeatTTL, c.now()) && (recovering || !manager.AllocationBlocked)
 		if c.liveness != nil {
 			var err error
-			available, err = c.liveness.IsManagerConnected(ctx, manager.ID)
+			if recovering {
+				available, err = c.liveness.IsManagerConnected(ctx, manager.ID)
+			} else {
+				available, err = core.AllocationReady(ctx, c.liveness, manager.ID)
+			}
 			if err != nil {
 				return err
 			}

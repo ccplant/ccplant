@@ -131,6 +131,9 @@ func TestManagerHeartbeatSharesAllocationSnapshot(t *testing.T) {
 func TestStartupPurgeRetries503AndPreservesAllocatedRunner(t *testing.T) {
 	var requests atomic.Int32
 	parent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Manager-Allocation-Snapshot") != "true" {
+			t.Error("startup purge must request a read-only snapshot")
+		}
 		if requests.Add(1) == 1 {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return

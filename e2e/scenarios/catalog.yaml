@@ -165,6 +165,13 @@ scenarios:
     package: ./scenarios/api
     test: TestHeartbeatAdmission
     timeout: 2m
+  - id: api.integration.manager-heartbeat-slow-inventory
+    category: integration
+    description: Manager 実行ファイルで Kubernetes 一覧取得の連続遅延中の生存通知、割当抑止と復旧を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestManagerHeartbeatSlowInventory
+    timeout: 3m
   - id: api.integration.runner-liveness-writes
     category: integration
     description: 待機 runner の連続ポーリングで生存時刻の保存を間引き、1 分後には更新することを確認する
