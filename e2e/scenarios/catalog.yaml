@@ -606,6 +606,15 @@ scenarios:
     parameters:
       live_session: true
       manager_id: ""
+  - id: api.session.initial-manager-wait-recovery
+    category: session
+    description: 専用マネージャーが初回 heartbeat 後に停止した場合の待機期限とタイムアウト、再試行案内、削除を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestInitialManagerWaitRecovery
+    timeout: 24m
+    parameters:
+      live_session: true
   - id: api.session.runner-allocation-coordination
     category: session
     description: SM-01 allocation と SM-02 runner が単一ownerで running へ収束し削除後に関連を残さないことを確認する

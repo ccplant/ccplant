@@ -1758,7 +1758,7 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 	if err := s.enqueuePoolAllocation(ctx, use, subject, route, allocation); err != nil {
 		return nil, fmt.Errorf("enqueue session pool allocation: %w", err)
 	}
-	startedAt := time.Now().UTC()
+	startedAt := allocation.CreatedAt
 	routeTags := make(map[string]string, len(startReq.Tags)+2)
 	for key, value := range startReq.Tags {
 		routeTags[key] = value
@@ -1768,7 +1768,7 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 	}
 	if err := s.sessionRouteRepo.Save(ctx, &portrepos.SessionRoute{
 		SessionID: sessionID, Transport: portrepos.SessionRouteTransportDirectRuntime,
-		RuntimeTokenHash: tokenHash, Generation: 1, UserID: userID, Scope: string(startReq.Scope),
+		AllocationID: allocation.AllocationID, RuntimeTokenHash: tokenHash, Generation: 1, UserID: userID, Scope: string(startReq.Scope),
 		TeamID: startReq.TeamID, Pool: pool, Tags: routeTags, StartedAt: startedAt, AgentType: runReq.AgentType, InitialMessage: initialMessage,
 		WorkloadIdentityProfile: startReq.Tags[sessionrunnercore.WorkloadIdentityTag],
 		WorkloadIdentityTeamID:  startReq.WorkloadIdentityTeamID,

@@ -1071,6 +1071,10 @@ export default function SessionListView({ tagFilters, onSessionsUpdate, creating
                           </div>
                         )}
 
+                        {session.status === 'creating' && session.error_message && (
+                          <p className="mb-3 text-sm text-gray-600 dark:text-gray-300">{session.error_message}</p>
+                        )}
+
                         {(session.status === 'error' || session.status === 'timeout') && expandedErrorSessionId === session.session_id && (
                           <div id={`session-error-${session.session_id}`} className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-800 dark:bg-red-950/40 dark:text-red-300" role="alert">
                             {session.error_code === 'codex_auth_required' ? (

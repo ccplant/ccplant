@@ -1799,6 +1799,19 @@ func (c *SessionController) searchSessions(ctx echo.Context) error {
 					"description": description,
 				},
 			}
+			if initialPoolRoute(route) {
+				deadline := route.StartedAt.Add(sessionrunnercore.InitialClaimWait)
+				switch status {
+				case "creating":
+					sessionData["claim_deadline"] = deadline
+					sessionData["error_message"] = "選択されたマネージャーのランナーによる取得を待っています。待機期限 " + deadline.UTC().Format(time.RFC3339) + "。取り消して新しいセッションを作成できます。"
+					if !time.Now().Before(deadline) {
+						sessionData["error_message"] = "ランナーの取得待機期限を過ぎました。作成中のままの場合は取り消しを確認してから、新しいセッションを作成して再試行してください。"
+					}
+				case "timeout":
+					sessionData["error_message"] = "期限内にランナーがセッションを取得しませんでした。新しいセッションを作成して再試行してください。"
+				}
+			}
 			if route.Sandbox != nil && route.Sandbox.PolicyID != "" {
 				sessionData["sandbox_policy_id"] = route.Sandbox.PolicyID
 			}
@@ -3246,6 +3259,12 @@ func (c *SessionController) deleteRemoteSessionChecked(ctx echo.Context, route *
 		return echo.ErrForbidden
 	}
 	if route.ManagerID == "" || route.RemoteSessionID == "" {
+		if initialPoolRoute(route) && (route.Status == "creating" || route.Status == "timeout") && c.sessionRunnerStore != nil {
+			a, err := c.sessionRunnerStore.GetAllocation(ctx.Request().Context(), sessionID)
+			if !errors.Is(err, sessionrunnercore.ErrNotFound) && (err != nil || c.stopInitialWait(ctx.Request().Context(), route, a) != nil) {
+				return echo.ErrConflict
+			}
+		}
 		c.recordSessionStatusUsage(ctx.Request().Context(), repositories.SessionStatusEvent{SessionID: route.SessionID, Status: "terminating", Timestamp: time.Now()})
 		routeDeleted := c.sessionRouteRepo == nil
 		if c.sessionRouteRepo != nil {

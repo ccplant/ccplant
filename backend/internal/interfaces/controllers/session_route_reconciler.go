@@ -341,6 +341,14 @@ func (c *SessionController) ReconcileSessionRoutes(ctx context.Context, opts Ses
 		}
 		observed := observeRuntime(route)
 		result.Scanned++
+		if expired, err := c.expireInitialWait(ctx, route, allocations[route.SessionID], now, opts.DryRun); err != nil {
+			result.Failed++
+			log.Printf("[ROUTE_RECONCILE] Cannot expire initial wait for %s: %v", route.SessionID, err)
+			continue
+		} else if expired {
+			result.Finalized["initial_claim_timeout"]++
+			continue
+		}
 		reason, probe := classifyRouteForReconcile(route, lookup.facts(ctx, route), now, opts)
 		if reason == "" && probe {
 			reason = c.reconcileByLiveStatus(ctx, route, observed, allocations[route.SessionID], now, opts, disconnected, &result)
@@ -367,6 +375,9 @@ func (c *SessionController) ReconcileSessionRoutes(ctx context.Context, opts Ses
 		result.Finalized[reason]++
 	}
 	c.routeReconcile.retain(disconnected)
+	if !opts.DryRun {
+		c.cleanupFailedWaits(ctx, allocations, routes, &result)
+	}
 	result.ConfigurationsDeleted = c.reconcileOrphanedConfigurations(ctx, routes, allocations, now, opts)
 	return result
 }
