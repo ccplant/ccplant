@@ -20,7 +20,7 @@ KubernetesSettingsRepository が SettingsLookupAllowed または SettingsGranted
 |セッション起動、Manager、モデル接続、app/server|起動対象と参照先の選択|Launch で選択済みの個人・チーム、Base で基底を取得。readSettingsPatch は設定済みの基底のみ WithBaseSettingsRead で名前空間・キーを限定|TestResolveSettingsReadsEncryptedBaseFromLibSQLAsNonAdmin、TestSettingsLegacyResolution|
 |Profile、Session Secret、Slack 投稿・bot・worker|各操作で決定した所有者・検証済み参照|Profile、Secret、Slack で1対象を指定。Slack と Profile は System 不可。Slack のホーム検索は HomeIndex、確認コードは ChallengeIndex で個人の必要項目だけ投影|TestSlackChallengeConsumeIsSingleUse、TestSettingsGrantAtStorage|
 |Provisioner の外部 Manager 認証|トークン照合のための一覧|ManagerIndex で Manager 登録のみ投影して HMAC を照合。一般設定の変更不可|TestKubernetesSettingsRepository_List|
-|共有・実行トークン、Webhook、コールバック、内部 RPC、移譲|Settings CRUD の専用入口なし|直接の CRUD 権限を発行しない。起動時の利用は上記の参照に限定。external_session_manager_controller.go の旧 CRUD はルート未登録|TestSettingsGrant|
+|共有・実行トークン、Webhook、コールバック、内部 RPC、移譲|Settings CRUD の専用入口なし|直接の CRUD 権限を発行しない。起動時の利用は上記の参照に限定。Manager の管理 API は SessionPoolController が担当|TestSettingsGrant|
 
 ## GET /settings/managers の互換性 (#1195)
 

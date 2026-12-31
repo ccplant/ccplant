@@ -15,9 +15,6 @@ import {
   SendSessionMessageRequest,
   SessionEventData,
   SessionEventsOptions,
-  Agent,
-  AgentListResponse,
-  AgentListParams,
   ToolStatusResponseBody,
   PendingAction,
   ActionRequest,
@@ -76,7 +73,7 @@ import {
   UpdateSandboxPolicyRequest
 } from '../types/sandbox_policy';
 import { SessionAccess, SessionShareSettings, ShareStatus } from '../types/share';
-import { loadFullGlobalSettings, getDefaultProxySettings, addRepositoryToHistory, SettingsData, GoogleOAuthStatus, SciaAuthorizationURLResponse, SciaIntegrationsResponse, SciaRevokeResponse, ExternalSessionManagerConfig, ExternalSessionManagerRegistrationToken, ExternalSessionManagerOperationalStatus, ExternalSessionManagerLogs } from '../types/settings';
+import { loadFullGlobalSettings, getDefaultProxySettings, addRepositoryToHistory, SettingsData, GoogleOAuthStatus, SciaAuthorizationURLResponse, SciaIntegrationsResponse, SciaRevokeResponse, ExternalSessionManagerConfig, ExternalSessionManagerRegistrationToken } from '../types/settings';
 import { ProxyUserInfo } from '../types/user';
 import { TeamConfig, TeamMembershipState, TeamMembershipSyncResult } from '../types/team-config';
 import { AdminSettingsDocument, AdminSettingsVersionsResponse, UpdateAdminSettingsRequest } from '../types/admin-settings';
@@ -1863,35 +1860,6 @@ export class AgentAPIProxyClient {
 
   // Session management utilities
 
-  // Agent operations
-
-  /**
-   * Get list of agents
-   */
-  async getAgents(params?: AgentListParams): Promise<AgentListResponse> {
-    const searchParams = new URLSearchParams();
-    
-    if (params?.page) searchParams.set('page', params.page.toString());
-    if (params?.limit) searchParams.set('limit', params.limit.toString());
-    if (params?.status) searchParams.set('status', params.status);
-    if (params?.name) searchParams.set('name', params.name);
-
-    const endpoint = `/agents${searchParams.toString() ? `?${searchParams.toString()}` : ''}`;
-    const result = await this.makeRequest<AgentListResponse>(endpoint);
-    
-    return {
-      ...result,
-      agents: result.agents || []
-    };
-  }
-
-  /**
-   * Get a specific agent by ID
-   */
-  async getAgent(agentId: string): Promise<Agent> {
-    return this.makeRequest<Agent>(`/agents/${agentId}`);
-  }
-
   /**
    * Health check for the proxy
    */
@@ -2258,26 +2226,6 @@ export class AgentAPIProxyClient {
       method: 'POST',
     });
 	return { id: managerId, name: managerId, connection_token: result.registration_token } as ExternalSessionManagerConfig
-  }
-
-  async getExternalSessionManagerOperationalStatus(managerId: string, scope: 'user' | 'team' = 'user', teamId?: string): Promise<ExternalSessionManagerOperationalStatus> {
-	void managerId; void scope; void teamId
-	throw new Error('Session Manager operational controls are not available through the unified manager API')
-  }
-
-  async getExternalSessionManagerLogs(managerId: string, scope: 'user' | 'team' = 'user', teamId?: string, tail = 200): Promise<ExternalSessionManagerLogs> {
-	void managerId; void scope; void teamId; void tail
-	throw new Error('Session Manager logs are not available through the unified manager API')
-  }
-
-  async restartExternalSessionManager(managerId: string, scope: 'user' | 'team' = 'user', teamId?: string): Promise<void> {
-	void managerId; void scope; void teamId
-	throw new Error('Session Manager restart is not available through the unified manager API')
-  }
-
-  async upgradeExternalSessionManager(managerId: string, version: string, scope: 'user' | 'team' = 'user', teamId?: string): Promise<void> {
-	void managerId; void version; void scope; void teamId
-	throw new Error('Session Manager upgrade is managed by ccplant session-manager install')
   }
 
   /**
@@ -4075,35 +4023,3 @@ export function createCurrentDeploymentAgentAPIProxyClient(): AgentAPIProxyClien
     debug: defaultClientDebugEnabled(),
   });
 }
-
-// Default proxy client instance for convenience (uses global settings from storage)
-// Synchronous version for backward compatibility
-export function createDefaultAgentAPIProxyClient(): AgentAPIProxyClient {
-  if (typeof window === 'undefined') {
-    // Server-side - use environment variables directly
-    const config = {
-      baseURL: process.env.AGENTAPI_PROXY_URL || 'http://localhost:8080',
-      apiKey: process.env.AGENTAPI_API_KEY,
-      timeout: parseInt(process.env.AGENTAPI_TIMEOUT || '10000'),
-      maxSessions: parseInt(process.env.AGENTAPI_PROXY_MAX_SESSIONS || '10'),
-      sessionTimeout: parseInt(process.env.AGENTAPI_PROXY_SESSION_TIMEOUT || '300000'),
-      debug: defaultClientDebugEnabled(),
-    };
-    return new AgentAPIProxyClient(config);
-  }
-  
-  // Client-side - use stored settings
-  const defaultProxySettings = getDefaultProxySettings();
-  const config = {
-    baseURL: defaultProxySettings.endpoint,
-    apiKey: defaultProxySettings.apiKey,
-    timeout: defaultProxySettings.timeout,
-    maxSessions: parseInt(process.env.AGENTAPI_PROXY_MAX_SESSIONS || '10'),
-    sessionTimeout: parseInt(process.env.AGENTAPI_PROXY_SESSION_TIMEOUT || '300000'),
-    debug: defaultClientDebugEnabled(),
-  };
-  return new AgentAPIProxyClient(config);
-}
-
-// Default proxy client instance for convenience
-export const agentAPIProxy = createDefaultAgentAPIProxyClient();

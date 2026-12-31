@@ -10,7 +10,11 @@
 
 `api.integration.webhook-github-broker-selector` は E2E_PROXY_SERVER_BINARY で指定したローカルサーバーと一時 DB で親プロファイルのテスト用シークレットを継承した署名付き PR 配信、GitHub テスト接続の lease 発行、セッション割り当てを検証します。実際の runner は起動しません。
 
+`api.smoke.manager-runtime-profile-openapi` は `E2E_TARGET_API_URL` の `/public/openapi.json` で旧プロファイル取得パスがなく、Manager 詳細取得が残っていることを確認します。認証やリソース作成は不要です。
+
 `api.auth.session-manager-permissions` は一時チーム、短期トークン、未配備の専用 Manager だけを作成し、登録、越境、接続先、Runner 分離と失効を確認します。既存 Manager の設定は変更しません。
+
+`api.auth.session-manager-admin-logs-scope` は管理者認証で未配備の個人・system Manager を一時登録し、管理者ログが個人には 404、未接続の system には 503 を返すことを確認します。system の登録を完了し、接続トークンによる内部コマンド待機の空応答も確認します。登録は終了時に削除します。
 
 `api.auth.local-user-permissions` と `api.auth.user-state-machine` は管理者認証が必要です。専用 Preview で一時ユーザーと短期トークンを作り、本人・他者・管理者の境界、プロフィール更新、停止・再開、競合と失効を検証します。変更・削除対象はテストが作成した UUID に限定し、削除済み UUID は再認証防止のため残ります。
 
@@ -105,6 +109,8 @@
 `frontend.integration.custom-webhook-repository` は Custom webhook のクローン先を編集し、既存の設定の再表示、テンプレートの保存、削除を確認します。API の応答はブラウザー内で差し替えます。
 
 Addon は `api.integration.addon-security-boundary` でcatalog認証とresource labelの分離を、`api.integration.team-addon-security-boundary` と `api.integration.system-addon-management` で外部permission manifestの取得・digest承認・永続化を検証します。APIシナリオには実manifestを返す公開HTTPS originを `E2E_PARAM_ADDON_MANIFEST_ORIGIN` で指定します。`frontend.integration.addon-trusted-shell` はiframe sandbox、実行直前のmanifest再照合、宣言変更時の起動拒否、team scope固定、固定タグ強制、非許可タグ拒否を検証します。`frontend.integration.addon-responsive-shell` はaddonのiframeを開いたまま、PCではトップバーとサイドバー、スマホではトップバーとナビゲーションドロップダウンが表示され続けることを検証します。`frontend.integration.team-addon-management` と `frontend.integration.system-addon-management` はmanifestに宣言されたcapability・tag policyを確認し、登録フォームから権限を直接指定せずdigestだけを承認登録することを検証します。`frontend.integration.addon-session-profile-selection` はprofile一覧を選択用fieldだけへ削減し、configやsecretをaddonへ渡さず、選択したprofile IDだけをWebhookへ反映します。`frontend.integration.code-review-addon-live` は実際に外部配備したCode Review addonをiframeで読み込み、ccplant認証を外部originへ送らず、`E2E_PARAM_ADDON_SCOPE=operator` のsystem-wide登録または`team`登録からskill限定Webhookを作成して自身で削除します。team登録時だけ`E2E_PARAM_TEAM_ID`が必要です。`frontend.integration.addon-resource-dropdown` はリソースドロップダウン内のaddonグループ表示を検証します。
+
+`frontend.session.repository-history` は新規セッション画面でテーマ色の初期化と保存済みリポジトリの絞り込み・選択を確認します。ブラウザー内で API 応答と履歴を用意し、セッションは作成しません。
 
 `frontend.session.list` は `/chats` でタグによる絞り込み、注釈の表示、更新日時の昇順・降順、SSE 切断後の再接続と状態反映を確認します。ブラウザー内で API と SSE の応答を差し替え、実セッションは作成しません。
 
@@ -270,11 +276,17 @@ APIシナリオは、認証済みユーザー・未認証拒否、セッショ�
 
 `api.settings.admin-usage-privacy` は管理者用 Usage API が全 principal の session runtime を合算し、レスポンスを総量と日別集計だけに制限して team、user、pool、session の次元を公開しないことを確認します。さらに `session:read` だけの一時 personal API token ではこの API を利用できないことを検証し、token は成功・失敗時とも削除します。`frontend.settings.admin-usage` は実 frontend 上で同じ管理画面を開き、team/session filter を送信せず全体集計だけを表示することをブラウザ内の固定 API 応答で確認します。
 
+`frontend.settings.web-push` は個人設定で Web プッシュ通知の操作欄を切り替え、Slack DM の選択が維持されることを確認します。API はブラウザー内で差し替え、通知の購読や配信は行いません。
+
 `frontend.settings.home-channel-link` は個人設定のSlack連携画面を実frontendで開き、member IDの入力欄がなく、空のchallenge開始リクエストから発行された `link CODE` をSlack DMへ送る導線になっていることを検証します。API応答だけをブラウザ内で隔離し、実Slack送信は行いません。
 
 `frontend.settings.resource-navigation` は PC とモバイルの設定から Usage・Sandbox・Integrations を開けること、チーム設定の対象スコープ、旧URLの転送と OAuth 完了通知を検証します。API応答をブラウザ内で固定します。
 
+`frontend.settings.agents-navigation` は旧 `/agents` からクエリを保持して個人設定へ転送されること、旧一覧 API を呼ばないこと、チーム・管理者設定を直接開けることを検証します。API 応答はブラウザ内で固定し、設定は変更しません。
+
 `frontend.settings.pools-scope-navigation` はteam設定のサイドバーからPool操作画面へ移動し、設定シェル、選択中のteam scope、同一scopeの設定URLが維持されることを検証します。API応答だけをブラウザ内で隔離し、PoolやManagerは作成しません。
+
+`frontend.settings.personal-managers` は個人プールの Manager タブで旧「運用管理」が表示されず、Heartbeat、個人用登録トークンの発行、接続トークンの再発行が機能することを確認します。API 応答はブラウザ内で模擬し、実際の Manager やトークンは変更しません。
 
 `frontend.settings.storage-edit` は個人・チーム設定のStorage一覧と名前の更新、チームプロファイルからのStorage作成・更新、マウントとセッション情報の保存先の保存を検証します。API応答をブラウザ内で固定し、実StorageやProfileは作成しません。
 
@@ -349,6 +361,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 `api.session.allocation-request-state-machine`はSession Managerのprivate APIを通じてKubernetes-backed allocation queueへ要求を投入し、同一要求を同時claimして成功が1件だけになること、claim前の完了、割当先IDなしのassigned完了、二重完了が拒否されることを検証します。公開`/start`はrunner allocationを主に通るため、この状態機械の代替検証には使いません。`E2E_SESSION_MANAGER_API_URL`にprivate APIへ到達可能なorigin（route prefixを含めない）、`E2E_SESSION_MANAGER_API_TOKEN`にそのAPI専用Bearer tokenを指定してください。previewでは一時的なport-forwardを使い、tokenをログやコマンドラインへ出さず環境変数で渡してください。シナリオは一意なallocationとprovision requestだけを作成し、完了またはcleanupで削除します。
 
 `api.session.allocation-request-handoff` は XSM-02 専用シナリオです。公開要求を PR 専用 pool へ投入し、SM-01 runner claim を経て同じ公開 ID の runtime が active/running へ収束することと、検索結果に target が一件だけ現れることを確認します。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必須で、作成した session は失敗時も削除します。
+
+`api.session.pool-stock-replenishment` は管理者認証、`E2E_PARAM_LIVE_SESSION=true`、制御チャネル接続済みの Preview 専用 `E2E_PARAM_MANAGER_ID` が必要です。一時 Pool（min_idle=1、max_runners=1）の待機 runner を削除し、別 ID の待機 runner が自動補充されることを確認します。終了時は一時 Pool と配下の登録を削除します。
 
 `api.session.runner-allocation-coordination` は XSM-01 専用です。`E2E_PARAM_LIVE_SESSION=true` と preview 専用の `E2E_PARAM_POOL` を指定して実 session を開始し、admin runner inventory 上で同じ session を所有する runner が常に高々1台で、allocation と runner がともに `running` へ収束すること、session 削除後に ownership 関連が消えることを確認します。失敗時も作成した session を cleanup します。
 

@@ -87,7 +87,6 @@ type CustomHandler interface {
 func NewRouter(e *echo.Echo, server *Server) *Router {
 	// Create settings controller
 	settingsController := controllers.NewSettingsController(server.settingsRepo, server.notificationSvc)
-	settingsController.SetESMControlTunnel(server.esmControlTunnel)
 	settingsController.SetSessionRunnerStore(server.sessionRunnerStore)
 	if detacher, ok := server.sessionProfileRepo.(portrepos.SessionProfileSecretDetacher); ok {
 		settingsController.SetSessionProfileSecretDetacher(detacher)

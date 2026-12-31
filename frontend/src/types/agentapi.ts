@@ -11,50 +11,6 @@ export interface AgentStatus {
   error_code?: string;
 }
 
-export interface Agent {
-  id: string;
-  name: string;
-  status: 'active' | 'inactive' | 'error';
-  created_at: string;
-  updated_at: string;
-  config: AgentConfig;
-  metrics?: AgentMetrics;
-}
-
-export interface AgentConfig {
-  type: string;
-  parameters: Record<string, unknown>;
-  timeout?: number;
-  retry_policy?: {
-    max_retries: number;
-    backoff_factor: number;
-  };
-}
-
-export interface CreateAgentRequest {
-  name: string;
-  config: AgentConfig;
-}
-
-export interface UpdateAgentRequest {
-  name?: string;
-  config?: Partial<AgentConfig>;
-}
-
-export interface AgentListResponse {
-  agents: Agent[];
-  total: number;
-  page: number;
-  limit: number;
-}
-
-export interface AgentListParams {
-  page?: number;
-  limit?: number;
-  status?: Agent['status'];
-  name?: string;
-}
-
 // Metrics types
 export interface SystemMetrics {
   cpu_usage: number;
