@@ -355,8 +355,16 @@ provisioner signing key as `ccplant-api-signing-<FLY_APP_NAME>` in the configure
 KV namespace. The dedicated `agentapi_encryption_keys` table receives existing
 signing records from the fallback table on startup without re-encryption. The existing KV encryption provider, including Cloud KMS,
 protects the record. All replicas must use the same namespace and keyring.
-A configured `AGENTAPI_K8S_SESSION_PROVISIONER_TOKEN` takes precedence and is
-never copied into KV. Automatic persistence requires encrypted replicas.
+If the record is absent, the API imports the configured
+`AGENTAPI_K8S_SESSION_PROVISIONER_TOKEN` exactly as supplied, or generates a key
+when no token is configured. Keep the same token on all replicas during rollout.
+Once startup succeeds, the environment variable can be removed. If a supplied
+token differs from the stored key, startup fails without overwriting the record.
+Restore the matching configuration before retrying. Automatic persistence
+requires encrypted replicas.
+
+The `kv-store rotate-key` command rewraps data keys and preserves the signing
+key. Changing the signing key itself invalidates existing session identities.
 
 The first deployment cannot recover an earlier process's in-memory key.
 Restart affected sessions once to issue fresh identities. Preserve this record

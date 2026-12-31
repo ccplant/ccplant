@@ -308,3 +308,26 @@ func TestGetSessionProjectsProvisionResultCommittedByAnotherReplica(t *testing.T
 		})
 	}
 }
+
+func TestSigningKeyConcurrentImport(t *testing.T) {
+	client := fake.NewSimpleClientset(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "signing", Namespace: "test"},
+		Data:       map[string][]byte{"token": []byte("winner"), "token-format": []byte("opaque-v1")},
+	})
+	// The first read sees no record, but another replica wins before Create.
+	first := true
+	client.PrependReactor("get", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if !first {
+			return false, nil, nil
+		}
+		first = false
+		return true, nil, apierrors.NewNotFound(corev1.Resource("secrets"), "signing")
+	})
+	secrets := client.CoreV1().Secrets("test")
+	if _, err := LoadOrCreateAPISigningKey(t.Context(), secrets, "signing", "loser"); err == nil {
+		t.Fatal("conflicting import accepted")
+	}
+	if token, err := LoadOrCreateAPISigningKey(t.Context(), secrets, "signing", ""); err != nil || token != "winner" {
+		t.Fatal("concurrent import replaced the winning key")
+	}
+}

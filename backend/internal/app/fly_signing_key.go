@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"os"
 	"time"
@@ -19,7 +18,7 @@ import (
 // Return the opened store for the rest of API startup.
 func bootstrapFlySigningKey(cfg *config.Config, namespace string) (kvstore.Store, error) {
 	appName := os.Getenv("FLY_APP_NAME")
-	if appName == "" || cfg.KubernetesSession.ProvisionerToken != "" {
+	if appName == "" {
 		return nil, nil
 	}
 	encrypted := func(backend string) bool { return backend == "libsql-encrypted" || backend == "postgres-encrypted" }
@@ -39,14 +38,10 @@ func bootstrapFlySigningKey(cfg *config.Config, namespace string) (kvstore.Store
 	// Preview databases can be cloned from another deployment. Never reuse
 	// another Fly application's key even when the KV namespace was copied.
 	secrets := kvstore.NewKubernetesAdapter(client, store).CoreV1().Secrets(namespace)
-	token, err := services.LoadOrCreateProvisionerToken(ctx, secrets, kvstore.APISigningKeyPrefix+appName)
+	token, err := services.LoadOrCreateAPISigningKey(ctx, secrets, kvstore.APISigningKeyPrefix+appName, cfg.KubernetesSession.ProvisionerToken)
 	if err != nil {
 		_ = store.Close()
 		return nil, err
-	}
-	if raw, decodeErr := hex.DecodeString(token); decodeErr != nil || len(raw) != 32 {
-		_ = store.Close()
-		return nil, errors.New("invalid stored API signing key")
 	}
 	cfg.KubernetesSession.ProvisionerToken = token
 	return store, nil

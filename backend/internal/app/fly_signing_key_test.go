@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/libsqlpool"
@@ -113,13 +114,59 @@ func TestFlySigningKeyConfiguration(t *testing.T) {
 		t.Fatal("non-Fly configuration changed")
 	}
 	t.Setenv("FLY_APP_NAME", "ccplant-api-production")
-	cfg.KubernetesSession.ProvisionerToken = "configured"
-	if store, err := bootstrapFlySigningKey(cfg, "test"); store != nil || err != nil || cfg.KubernetesSession.ProvisionerToken != "configured" {
-		t.Fatal("explicit key must take precedence")
-	}
-	cfg.KubernetesSession.ProvisionerToken = ""
 	cfg.KVStore.Secondary = &config.KVStoreBackendConfig{Backend: "libsql"}
 	if _, err := bootstrapFlySigningKey(cfg, "test"); err == nil {
 		t.Fatal("plaintext replication accepted")
+	}
+}
+
+func TestFlySigningKeyImport(t *testing.T) {
+	t.Setenv("FLY_APP_NAME", "ccplant-api-pr-123")
+	dir := t.TempDir()
+	file := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(file, []byte("{}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var material [32]byte
+	if _, err := rand.Read(material[:]); err != nil {
+		t.Fatal(err)
+	}
+	master := base64.StdEncoding.EncodeToString(material[:])
+	start := func(initial string) (string, error) {
+		t.Setenv("AGENTAPI_K8S_SESSION_PROVISIONER_TOKEN", initial)
+		cfg, err := config.LoadConfig(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.KubernetesSession.ProvisionerToken != initial {
+			t.Fatal("provisioner token not loaded from environment")
+		}
+		cfg.KVStore = config.KVStoreConfig{Backend: "libsql-encrypted", DatabaseURL: "file://" + filepath.Join(dir, "import.db"),
+			Encryption: config.KVStoreEncryptionConfig{ActiveKeyID: "test", Keys: map[string]string{"test": master}}}
+		store, err := bootstrapFlySigningKey(cfg, "test")
+		if err != nil {
+			return "", err
+		}
+		if store == nil {
+			t.Fatal("signing store not opened")
+		}
+		return cfg.KubernetesSession.ProvisionerToken, store.Close()
+	}
+	const original = "opaque-test-value+/= with spaces "
+	for _, input := range []string{original, original, ""} {
+		got, err := start(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != original {
+			t.Fatal("key changed during import or restart")
+		}
+	}
+	const other = "different-test-value"
+	if _, err := start(other); err == nil || strings.Contains(err.Error(), original) || strings.Contains(err.Error(), other) {
+		t.Fatal("expected mismatch rejection without key disclosure")
+	}
+	if got, err := start(""); err != nil || got != original {
+		t.Fatal("mismatch changed the stored key")
 	}
 }
