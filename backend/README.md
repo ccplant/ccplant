@@ -21,6 +21,8 @@ On Kubernetes with the volume backend, Claude ACP and Codex ACP keep their works
 
 When the same session starts again with its PVC, the provisioner keeps live files and restores missing state. A saved thread must load successfully. An unreadable archive stops startup so it can be inspected. Before the first snapshot, a matching live thread ID and transcript can still allow recovery. The initial prompt is skipped during same-session recovery to avoid repeating external actions.
 
+Codex can issue a thread ID before the first prompt creates a durable transcript. The bridge marks this state on the PVC and clears the marker before sending the first prompt. On pod replacement, the provisioner permits a fresh thread only for a matching unused ID with no transcript and at most startup metadata in the history. Older checkpoints without this marker still require a successful load.
+
 The last minute of bridge events or more can be missing after an abrupt stop, especially if saves fail. Look for `Conversation autosave failed` in provisioner logs. Recovery requires an intact PVC and a valid runtime allocation. It does not restore running processes or replace lost credentials. Object storage checkpoints are unchanged.
 
 ## Architecture

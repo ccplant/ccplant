@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/takutakahashi/agentapi-proxy/pkg/acp/bridge"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionstate"
 )
@@ -82,17 +83,78 @@ func TestVolumeRecoveryBeforeFirstSave(t *testing.T) {
 	} {
 		t.Run(agent, func(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(cwd, ".acp-session-id"), []byte("thread-1"), 0o600))
-			resume, err := volumeConversationExists(cwd, agent, found)
+			settings := &sessionsettings.SessionSettings{Session: sessionsettings.SessionMeta{AgentType: agent}}
+			resume, _, err := volumeConversationState(cwd, settings, found)
 			require.NoError(t, err)
 			require.False(t, resume, "an unprompted thread has no durable transcript")
 			transcript := filepath.Join(runtimeHome, path)
 			require.NoError(t, os.MkdirAll(filepath.Dir(transcript), 0o700))
 			require.NoError(t, os.WriteFile(transcript, []byte("{}\n"), 0o600))
-			resume, err = volumeConversationExists(cwd, agent, found)
+			resume, _, err = volumeConversationState(cwd, settings, found)
 			require.NoError(t, err)
 			require.True(t, resume, "recover the live thread even without a saved archive")
 		})
 	}
+}
+
+func TestVolumeShutdownBeforeFirstCodexPrompt(t *testing.T) {
+	oldHome := runtimeHome
+	runtimeHome = t.TempDir()
+	t.Cleanup(func() { runtimeHome = oldHome })
+	cwd := t.TempDir()
+	volume := filepath.Join(cwd, ".agentapi", "session-state.tar.zst")
+	t.Setenv("AGENTAPI_SESSION_STATE_VOLUME_PATH", volume)
+	settings := &sessionsettings.SessionSettings{Session: sessionsettings.SessionMeta{AgentType: "codex-acp", ID: "session-1"}}
+	require.NoError(t, os.WriteFile(filepath.Join(cwd, ".acp-session-id"), []byte("thread-1"), 0o600))
+	marker := sessionstate.UnpromptedCodexPath(volume)
+	b := bridge.New(nil, "thread-1", false, "", false)
+	require.NoError(t, b.TrackUnprompted(marker, false))
+	settings.Session.ResumeFrom = settings.Session.ID
+	resume, empty, err := volumeConversationState(cwd, settings, false)
+	require.NoError(t, err)
+	require.True(t, resume && empty, "the marker also survives a crash before the first checkpoint")
+	archive, err := os.Create(volume)
+	require.NoError(t, err)
+	require.NoError(t, sessionstate.PackConversation(archive, "codex-acp", "thread-1", runtimeHome, cwd))
+	require.NoError(t, archive.Close())
+
+	// Replace the ephemeral home, retaining only the original PVC.
+	runtimeHome = t.TempDir()
+	check := func(wantEmpty bool) {
+		t.Helper()
+		found, err := (&Server{}).restoreSessionState(t.Context(), "session-1", cwd, true)
+		require.NoError(t, err)
+		require.True(t, found)
+		resume, empty, err := volumeConversationState(cwd, settings, found)
+		require.NoError(t, err)
+		require.True(t, resume, "must still suppress repeated initial instructions")
+		require.Equal(t, wantEmpty, empty)
+	}
+	check(true)
+	settings.Restart = true
+	check(false)
+	settings.Restart = false
+	require.NoError(t, os.Remove(marker))
+	check(false) // an old checkpoint alone cannot prove the thread was unused
+	require.NoError(t, os.WriteFile(marker, []byte("other"), 0o600))
+	check(false)
+	require.NoError(t, os.WriteFile(marker, []byte("thread-1"), 0o600))
+	history := filepath.Join(runtimeHome, ".session", "acp-history.jsonl")
+	require.NoError(t, os.MkdirAll(filepath.Dir(history), 0o700))
+	const commands = `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"older-unused-thread","update":{"sessionUpdate":"available_commands_update","availableCommands":[]}}}`
+	const models = `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"thread-1","update":{"sessionUpdate":"config_option_update","configOptions":[]}}}`
+	const prompt = `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"thread-1","update":{"sessionUpdate":"user_message_chunk"}}}`
+	require.NoError(t, os.WriteFile(history, []byte(commands+"\n"+models+"\n"), 0o600))
+	check(true)
+	require.NoError(t, os.WriteFile(history, []byte(commands+"\n"+prompt+"\n"), 0o600))
+	check(false)
+	require.NoError(t, os.WriteFile(history, []byte("partial"), 0o600))
+	check(false)
+	require.NoError(t, os.Remove(history))
+	rollout := filepath.Join(runtimeHome, ".codex", "sessions", "rollout-thread-1.jsonl")
+	require.NoError(t, os.MkdirAll(filepath.Dir(rollout), 0o700))
+	require.NoError(t, os.WriteFile(rollout, []byte("{}\n"), 0o600))
+	check(false)
 }
 
 func TestVolumeRestoreKeepsLiveThreadAndWorkspace(t *testing.T) {

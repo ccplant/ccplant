@@ -94,6 +94,7 @@ type Bridge struct {
 	outputFile          string // path to append conversation history in acp-posts format
 	historyFile         string // raw JSON-RPC JSONL used to restore GET /messages
 	historyNeedsNewline bool
+	unpromptedFile      string // cleared under forkMu before dispatching the first prompt
 
 	subsMu       sync.Mutex
 	subs         []*subscriber
@@ -146,6 +147,22 @@ type Bridge struct {
 	statusSubsMu        sync.Mutex
 	statusSubs          []*statusSubscriber
 	lifecycle           *lifecycleGuard
+}
+
+// TrackUnprompted runs before serving requests. A successful session/load
+// establishes that the thread is durable and supersedes any old marker.
+func (b *Bridge) TrackUnprompted(path string, restored bool) error {
+	if restored || b.sessionId == "" || b.UserPromptCount() != 0 {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	if err := WriteSessionFile(path, []byte(b.sessionId)); err != nil {
+		return err
+	}
+	b.unpromptedFile = path
+	return nil
 }
 
 // SetHistoryFile restores prior raw bridge events and persists future events.
@@ -1068,6 +1085,12 @@ func (b *Bridge) SendPrompt(clientID json.RawMessage, prompt []acp.ContentBlock)
 	defer b.gatewayMu.Unlock()
 	if b.gateway.Status == "submitting" {
 		return fmt.Errorf("gateway authentication is in progress")
+	}
+	if b.unpromptedFile != "" {
+		if err := os.Remove(b.unpromptedFile); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("clear unprompted thread marker: %w", err)
+		}
+		b.unpromptedFile = ""
 	}
 	promptCtx := b.serverCtx
 	bridgeRunning := promptCtx != nil

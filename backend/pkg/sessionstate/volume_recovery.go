@@ -2,6 +2,8 @@ package sessionstate
 
 import (
 	"archive/tar"
+	"bufio"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -16,7 +18,11 @@ const maxSessionIDBytes = 1024
 // ReadSessionID reads the workspace marker without following symlinks or
 // blocking on a pipe in a repository writable by the executor.
 func ReadSessionID(cwd string) (string, error) {
-	f, err := os.OpenFile(filepath.Join(cwd, ".acp-session-id"), os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	return readSessionMarker(filepath.Join(cwd, ".acp-session-id"))
+}
+
+func readSessionMarker(path string) (string, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if os.IsNotExist(err) {
 		return "", nil
 	}
@@ -32,6 +38,67 @@ func ReadSessionID(cwd string) (string, error) {
 		return "", fmt.Errorf("invalid ACP session marker")
 	}
 	return readMarker(f)
+}
+
+// Keep this evidence on the PVC outside the backup. Restoring an older
+// checkpoint must never bring back a marker cleared by the first prompt.
+func UnpromptedCodexPath(volume string) string {
+	return filepath.Join(filepath.Dir(volume), ".session-state-unprompted-codex")
+}
+
+// Codex creates the rollout on the first turn. Only a matching, positive
+// indication from session/new can justify falling back to a new thread.
+func UnpromptedCodex(volume, home, cwd string) bool {
+	if volume == "" {
+		return false
+	}
+	id, err := readSessionMarker(UnpromptedCodexPath(volume))
+	if err != nil || id == "" {
+		return false
+	}
+	live, err := ReadSessionID(cwd)
+	if err != nil || live != id {
+		return false
+	}
+	if !onlyStartupEvents(filepath.Join(home, ".session", "acp-history.jsonl")) {
+		return false
+	}
+	found, err := HasTranscript(home, "codex-acp", id)
+	return err == nil && !found
+}
+
+// A new thread can publish commands and model settings before any user
+// input. These events can span multiple unused thread IDs after repeated
+// pod replacements. Unknown, damaged or oversized events require resume.
+func onlyStartupEvents(path string) bool {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return os.IsNotExist(err)
+	}
+	defer func() { _ = f.Close() }()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	lines := bufio.NewScanner(f)
+	lines.Buffer(nil, 1<<20)
+	for lines.Scan() {
+		var event struct {
+			Method string
+			Params struct {
+				SessionID string
+				Update    struct{ SessionUpdate string }
+			}
+		}
+		if json.Unmarshal(lines.Bytes(), &event) != nil || event.Method != "session/update" || event.Params.SessionID == "" {
+			return false
+		}
+		switch event.Params.Update.SessionUpdate {
+		case "available_commands_update", "config_option_update", "current_mode_update":
+		default:
+			return false
+		}
+	}
+	return lines.Err() == nil
 }
 
 func readMarker(r io.Reader) (string, error) {

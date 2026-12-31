@@ -425,7 +425,7 @@ func (s *Server) runProvisionWithConversation(parent context.Context, settings *
 		// from the public session ID. Never substitute a live thread for a
 		// missing template, an unreadable archive, or another session.
 		if err == nil && protectVolume && restoreSource == settings.Session.ID && settings.WorkspaceKept {
-			resumeVolume, err = volumeConversationExists(restoreCWD, settings.Session.AgentType, found)
+			resumeVolume, unprompted, err = volumeConversationState(restoreCWD, settings, found)
 		}
 		if ignoreStartupRestoreFailure(settings, err, found, restoreRequired) {
 			log.Printf("[PROVISIONER] Session state restore failed while auto-suspend is enabled; continuing with fresh state: %v", sessionRestoreFailure(err, found, restoreSource))
@@ -925,18 +925,23 @@ func protectedConversationVolume(settings *sessionsettings.SessionSettings) bool
 		strings.TrimSpace(os.Getenv("AGENTAPI_SESSION_STATE_VOLUME_PATH")) != ""
 }
 
-// The transcript and session ID are mounted on the PVC and can survive a
-// crash before the first checkpoint. An ID alone is insufficient: Codex
-// creates the durable thread only on the first turn.
-func volumeConversationExists(cwd, agentType string, restored bool) (bool, error) {
-	if restored {
-		return true, nil
+// An empty Codex shutdown checkpoint still requires connection checks and
+// initial-message suppression. Only the requirement to load a rollout differs.
+func volumeConversationState(cwd string, settings *sessionsettings.SessionSettings, restored bool) (resume, unprompted bool, err error) {
+	agentType := settings.Session.AgentType
+	volume := strings.TrimSpace(os.Getenv("AGENTAPI_SESSION_STATE_VOLUME_PATH"))
+	unprompted = !settings.Restart && agentType == "codex-acp" && sessionstate.UnpromptedCodex(volume, runtimeHome, cwd)
+	if restored || unprompted {
+		return true, unprompted, nil
 	}
+	// Before the first checkpoint both the ID and transcript can survive on
+	// the PVC. An ID alone does not establish that a rollout exists.
 	id, err := sessionstate.ReadSessionID(cwd)
 	if err != nil || id == "" {
-		return false, err
+		return false, false, err
 	}
-	return sessionstate.HasTranscript(runtimeHome, agentType, id)
+	resume, err = sessionstate.HasTranscript(runtimeHome, agentType, id)
+	return resume, false, err
 }
 
 func ignoreStartupRestoreFailure(settings *sessionsettings.SessionSettings, restoreErr error, found, required bool) bool {
