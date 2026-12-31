@@ -15,6 +15,11 @@ import (
 )
 
 func TestSessionContextTemplateStateMachine(t *testing.T) {
+	runWorkspaceRoundTrip(t, "templateize", "workspace_id")
+}
+
+func runWorkspaceRoundTrip(t *testing.T, action, restoreKey string) {
+	t.Helper()
 	if !strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true") {
 		t.Skip("set E2E_PARAM_LIVE_SESSION=true to allocate real sessions")
 	}
@@ -34,7 +39,7 @@ func TestSessionContextTemplateStateMachine(t *testing.T) {
 			"params": map[string]any{"pool": pool, "agent_type": agentType, "session_ttl": "15m", "docker": map[string]any{"enabled": false}},
 		}
 		if workspaceID != "" {
-			body["workspace_id"] = workspaceID
+			body[restoreKey] = workspaceID
 		}
 		var created struct {
 			SessionID string `json:"session_id"`
@@ -81,14 +86,18 @@ func TestSessionContextTemplateStateMachine(t *testing.T) {
 		SnapshotID string `json:"snapshot_id"`
 		Message    string `json:"message"`
 	}
+	expected := []int{http.StatusCreated}
+	if action == "templateize" {
+		expected = append(expected, http.StatusServiceUnavailable)
+	}
 	for attempt := 1; attempt <= 3; attempt++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		err := c.Do(ctx, http.MethodPost, "/sessions/"+url.PathEscape(sourceID)+"/templateize", map[string]any{"name": marker, "wait_for_idle": true}, &workspace, http.StatusCreated, http.StatusServiceUnavailable)
+		err := c.Do(ctx, http.MethodPost, "/sessions/"+url.PathEscape(sourceID)+"/"+action, map[string]any{"name": marker, "wait_for_idle": true}, &workspace, expected...)
 		cancel()
 		if err != nil {
-			t.Fatalf("templateize attempt %d: %v", attempt, err)
+			t.Fatalf("%s attempt %d: %v", action, attempt, err)
 		}
-		if workspace.Status == "ready" {
+		if action == "workspace" || workspace.Status == "ready" {
 			break
 		}
 		t.Logf("templateize attempt %d returned %q; retrying", attempt, workspace.Message)
@@ -104,6 +113,9 @@ func TestSessionContextTemplateStateMachine(t *testing.T) {
 			t.Errorf("delete template: %v", err)
 		}
 	})
+	if action == "workspace" {
+		requireListedWorkspace(t, c, workspace.ID, workspace.SnapshotID)
+	}
 	request(t, c, http.MethodGet, "/session-context-templates/"+url.PathEscape(workspace.ID), nil, &workspace, http.StatusOK)
 	if workspace.Status != "ready" {
 		t.Fatalf("persisted template status=%q", workspace.Status)

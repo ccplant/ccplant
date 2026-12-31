@@ -1,10 +1,12 @@
 package cmd
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -133,5 +135,57 @@ func TestWriteSessionStateVolumeAtomicallyCreatesArchive(t *testing.T) {
 	matches, err := filepath.Glob(filepath.Join(filepath.Dir(path), ".session-state-*.tmp"))
 	if err != nil || len(matches) != 0 {
 		t.Fatalf("temporary archives remain: %v (err=%v)", matches, err)
+	}
+}
+
+func TestBackupWorkspaceSnapshot(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	if err := os.WriteFile(filepath.Join(tmp, "agentapi-session-restore-complete-runtime"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("notes.txt", []byte("workspace"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PROVISIONER_TOKEN", "test-token")
+	t.Setenv("AGENTAPI_SESSION_ID", "runtime")
+	t.Setenv("AGENTAPI_ALLOCATED_SESSION_ID", "")
+	t.Setenv("AGENTAPI_AGENT_TYPE", "claude-acp")
+	t.Setenv("AGENTAPI_CLONE_DIR", "")
+	t.Setenv("CCPLANT_RUNTIME_FROM_STDIN", "")
+	t.Setenv("AGENTAPI_SESSION_STATE_VOLUME_PATH", "")
+	t.Setenv("AGENTAPI_REQUIRE_SESSION_STATE_BACKUP", "")
+	t.Setenv("AGENTAPI_SESSION_TEMPLATE_SNAPSHOT_ID", "tpl_snapshot")
+	t.Run("missing ACP session", func(t *testing.T) {
+		t.Setenv("SESSION_STATE_PROXY_URL", "http://127.0.0.1:0")
+		t.Setenv("AGENTAPI_SESSION_STATE_VOLUME_PATH", filepath.Join(t.TempDir(), "state"))
+		if err := runBackupSessionState(nil, nil); err == nil || !strings.Contains(err.Error(), "ACP session id is empty") {
+			t.Fatalf("pack error: %v", err)
+		}
+	})
+	if err := os.WriteFile(".acp-session-id", []byte("thread-1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Workspace-only managers cannot accept a multipart upload under the session ID.
+	for _, status := range []int{http.StatusNoContent, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPut || r.URL.RequestURI() != "/internal/session-state/runtime?snapshot_id=tpl_snapshot" || r.Header.Get("Authorization") != "Bearer test-token" {
+					t.Errorf("unexpected upload %s %s", r.Method, r.URL)
+				}
+				if n, err := io.Copy(io.Discard, r.Body); err != nil || n == 0 {
+					t.Errorf("archive bytes=%d err=%v", n, err)
+				}
+				w.WriteHeader(status)
+			}))
+			defer server.Close()
+			t.Setenv("SESSION_STATE_PROXY_URL", server.URL)
+			err := runBackupSessionState(nil, nil)
+			if status == http.StatusNoContent && err != nil || status == http.StatusServiceUnavailable && (err == nil || !strings.Contains(err.Error(), "HTTP 503")) {
+				t.Fatalf("upload HTTP %d: %v", status, err)
+			}
+		})
 	}
 }

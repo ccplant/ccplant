@@ -21,6 +21,14 @@ manifest を管理し、template ID で参照する。利用者向けに manifes
 公開 API では推測可能な session ID を直接受け付けず、認可済みの `workspace_id` を受け付ける。
 旧 `/session-context-templates`、`context_template_id`、`templateize` は既存クライアント向けの互換 API として残す。
 
+### 保存条件と失敗時の確認
+
+`POST /sessions/:sessionId/workspace` は元セッションの変更権限と同じスコープでの `workspace:create` が必要。ACP の復元完了後、会話 ID が確定し処理が終了した状態で保存する。running の場合、wait_for_idle 指定時は最大30秒待ち、処理中なら409を返す。
+
+- Workspace が無効な Manager や snapshot 非対応の実行先は422（template_unsupported）、テンプレートリポジトリ未設定は501。ローカルの checkpoint 方式には読み書き可能な状態ストアも必要。
+- Kubernetes では Workspace 用ストアを有効にする。volume なしでも tpl_* への PUT が可能で、通常の session persistence は不要。ログに begin upload HTTP 503 が出る場合は、実行中の CLI が旧版か snapshot_id が欠落して通常の multipart 経路に入っていないかを確認する。
+- 503 の場合は Manager と実行先のログで、復元未完了・ACP ID 不在などの生成失敗、snapshot PUT の失敗、制御トンネルの通信障害を切り分ける。保存失敗時は元セッションを終了しない。終了後の確定書き込み失敗（500）では preparing の予約を保持し、再試行で確定する。
+
 ## 2. ライフサイクル
 
 | 種別 | 実行可能 | workload | 状態変更 | 用途 |

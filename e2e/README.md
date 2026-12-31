@@ -2,6 +2,8 @@
 
 `api.integration.manual-schedule-profile-roles` は専用 Preview の `E2E_PARAM_POOL` と `E2E_PARAM_LIVE_SESSION=true` を使い、手動起動時のロール委譲拒否と所有者の起動成功を検証します。テスト用のトークン、セッション、スケジュール、プロファイルを終了時に削除します。
 
+`frontend.session.workspace-save-errors` はブラウザー内で Workspace 保存の 422 と 503 を模擬し、ダイアログ内の理由表示と入力保持を確認します。実セッションは使用しません。
+
 `frontend.session.force-delete` はブラウザー内で削除失敗と実行中のセッションを模擬し、チャット一覧の強制削除の表示条件、キャンセル、確認後の削除リクエストと再取得を検証します。実際のセッションにはアクセスしません。
 
 `api.integration.webhook-team-profile-secrets` は `E2E_PROXY_SERVER_BINARY` のローカル API と一時 DB にチーム、シークレット、プロファイル、Webhook を作り、署名付き PR 配信から割り当てまでを検証します。実ランナーは起動せず、終了時に一時 DB を破棄します。
@@ -455,6 +457,8 @@ ccplant session-manager install \
 ```
 
 `api.session.context-template-state-machine` はKubernetes Session Manager上の実ACPセッションをsnapshot化し、templateが`ready`になった時点でsource routeが`templated`であることと、同じsnapshotから新しいsessionへ会話履歴を復元できることを確認します。previewでは `E2E_PARAM_POOL` にPR専用の永続化対応pool、`E2E_PARAM_LIVE_SESSION=true` を指定してください。`E2E_PARAM_AGENT_TYPE` の既定値は `codex-acp` です。課金されるチャットを1回送信し、source session、復元session、context templateは成功・失敗にかかわらず削除を試みます。
+
+`api.session.workspace-save-restore` は Workspace 用 S3 が有効な Preview 専用 pool（#1212 の再現条件は session persistence 無効・volume なし）を `E2E_PARAM_POOL` に指定し、`E2E_PARAM_LIVE_SESSION=true` で実行します。`E2E_PARAM_AGENT_TYPE`（既定 codex-acp）で会話し、POST /sessions/:id/workspace の初回成功、一覧と旧 API での取得、元セッションの終了、context_template_id での会話復元を検証します。課金対象のプロンプトを2回送り、両セッションと Workspace の削除を試みます。
 
 `api.session.source-clone` はKubernetes Session Manager上の実ACPセッションを `src_session_id` に指定して新しいsessionを起動し、自動作成されたworkspaceから会話履歴が復元されることと、source sessionが削除・template化されず稼働状態と会話を維持することを確認します。previewでは `E2E_PARAM_POOL` にPR専用の永続化対応pool、`E2E_PARAM_LIVE_SESSION=true` を指定してください。`E2E_PARAM_AGENT_TYPE` の既定値は `codex-acp` です。課金されるチャットを1回送信し、source session、clone session、workspaceは成功・失敗にかかわらず削除を試みます。
 

@@ -18,6 +18,13 @@ scenarios:
     package: ./scenarios/api
     test: TestRunnerPollRevocation
     timeout: 1m
+  - id: frontend.session.workspace-save-errors
+    category: session
+    description: Workspace 保存ダイアログで未対応と保存障害を区別し入力を保持する
+    kind: playwright
+    tag: "@workspace-save-errors"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.session.force-delete
     category: session
     description: 削除失敗時のみ強制削除を表示し、確認と再取得を検証する
@@ -1464,6 +1471,18 @@ scenarios:
     test: TestSessionContextTemplateStateMachine
     timeout: 12m
     capabilities: [external-session-manager, volume-session-persistence]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: codex-acp
+  - id: api.session.workspace-save-restore
+    category: session
+    description: 実セッションを workspace API で保存し一覧の snapshot と旧 context_template_id による会話復元を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestWorkspaceSaveRestore
+    timeout: 12m
+    capabilities: [external-session-manager]
     parameters:
       live_session: true
       pool: ""
