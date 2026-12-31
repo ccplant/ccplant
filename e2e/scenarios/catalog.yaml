@@ -514,6 +514,13 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
+  - id: api.smoke.manager-allocation-openapi
+    category: smoke
+    description: 公開 OpenAPI から旧 Manager の割り当てパスが除外され、Pool 一覧とセッション作成が残ることを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestManagerAllocationOpenAPI
+    timeout: 1m
   - id: api.session.allocation-request-state-machine
     category: session
     description: Kubernetes-backed session allocation要求が競合claimを排他し不正な完了遷移を拒否する
@@ -2252,6 +2259,13 @@ scenarios:
     timeout: 30s
     parameters:
       expected_version: ""
+  - id: api.smoke.slackbot-openapi
+    category: smoke
+    description: 公開 OpenAPI で旧 Slack イベント受信 POST がなく、SlackBot 作成とカスタム Webhook 受信が残ることを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSlackBotOpenAPI
+    timeout: 30s
   - id: api.smoke.health
     category: smoke
     description: APIが正常に応答する
@@ -2363,6 +2377,13 @@ scenarios:
     description: ACP plan の ID ごとの置換・削除、履歴再読み込み、従来のチェックリスト表示を検証する
     kind: playwright
     tag: "@acp-plan-operations"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.list
+    category: session
+    description: チャット一覧のタグ絞り込み、注釈、並び順と SSE 再接続後の状態更新を検証する
+    kind: playwright
+    tag: "@session-list"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.session.opening
