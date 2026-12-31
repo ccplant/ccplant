@@ -10,6 +10,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionstate"
+	"github.com/takutakahashi/agentapi-proxy/pkg/utils"
 )
 
 func withoutEnvironment(env []string, unset []string) []string {
@@ -92,6 +93,26 @@ func cleanModelConnectionFiles(settings *sessionsettings.SessionSettings, home s
 
 // The archive carries only routing metadata, never the connection secret. A
 // resume must not silently send the restored conversation to a different API.
+// Keep the same non-secret connection identity on the PVC before launching
+// the agent. A crash can leave a live rollout before the first archive exists.
+// Never substitute this identity for the one in an actual restored archive.
+func prepareConnectionIdentity(settings *sessionsettings.SessionSettings, home string, restoring, liveOnly bool) error {
+	if !protectedConversationVolume(settings) {
+		return persistModelConnectionIdentity(settings, home, restoring)
+	}
+	volumeHome := filepath.Join(filepath.Dir(strings.TrimSpace(os.Getenv("AGENTAPI_SESSION_STATE_VOLUME_PATH"))), "persistent-home")
+	if liveOnly {
+		if err := persistModelConnectionIdentity(settings, volumeHome, true); err != nil {
+			return err
+		}
+		return persistModelConnectionIdentity(settings, home, false)
+	}
+	if err := persistModelConnectionIdentity(settings, home, restoring); err != nil {
+		return err
+	}
+	return persistModelConnectionIdentity(settings, volumeHome, false)
+}
+
 func persistModelConnectionIdentity(settings *sessionsettings.SessionSettings, home string, restoring bool) error {
 	type identity struct {
 		Agent          string `json:"agent"`
@@ -157,7 +178,7 @@ func persistModelConnectionIdentity(settings *sessionsettings.SessionSettings, h
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, raw, 0600); err != nil {
+	if err := utils.AtomicWriteFile(path, raw, 0600); err != nil {
 		return err
 	}
 	if consumeImportMarker {

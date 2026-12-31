@@ -1718,6 +1718,47 @@ scenarios:
     parameters:
       pool: ""
       live_session: true
+  - id: api.session.volume-autosave-replacement
+    category: session
+    description: Codex の自動保存後に Pod を強制交換し、同じ PVC と会話で追加入力できることを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestVolumeAutosavePodReplacement
+    timeout: 18m
+    capabilities: [external-session-manager, volume-session-persistence, kubernetes-session-inspection, preview-pod-replacement]
+    parameters:
+      live_session: false
+      allow_pod_replacement: false
+      pool: ""
+      manager_namespace: ""
+      expected_version: ""
+  - id: api.session.unprompted-replacement
+    category: session
+    description: Codex の初回入力とアーカイブ作成の前に Pod を強制交換し、元のセッションで初回入力できることを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestUnpromptedPodReplacement
+    timeout: 18m
+    capabilities: [external-session-manager, volume-session-persistence, kubernetes-session-inspection, preview-pod-replacement]
+    parameters:
+      live_session: false
+      allow_pod_replacement: false
+      pool: ""
+      manager_namespace: ""
+      expected_version: ""
+  - id: api.session.prompted-volume-suspend
+    category: session
+    description: 応答済みの Codex を同じ Pod で休止・再開し、元の会話で追加入力できることを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPromptedVolumeSuspendResume
+    timeout: 18m
+    capabilities: [external-session-manager, volume-session-persistence, kubernetes-session-inspection]
+    parameters:
+      live_session: false
+      pool: ""
+      manager_namespace: ""
+      expected_version: ""
   - id: api.session.persistence-suspend-resume
     category: session
     description: 複数Session Manager replicaで同時suspendしてもresume後に会話を復元できる

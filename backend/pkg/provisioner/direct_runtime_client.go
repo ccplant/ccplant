@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -131,18 +132,47 @@ func (w *directRuntimeWorker) reportStatus(ctx context.Context) {
 }
 
 func (w *directRuntimeWorker) localStatus(ctx context.Context) string {
+	status, _ := w.localActivity(ctx)
+	return status
+}
+
+func (w *directRuntimeWorker) confirmIdle(ctx context.Context) bool {
+	status, idle := w.localActivity(ctx)
+	if idle || status != "stable" {
+		return idle
+	}
+	// After a successful park the RPC listener deliberately returns 503.
+	// If the manager failed to remove the workload, a later suspend may
+	// retry. Confirm the terminal list directly, never trust the marker alone.
+	if _, err := os.Stat(herdrParkMarkerPath()); err != nil {
+		return false
+	}
+	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	data, err := exec.CommandContext(probe, "hc", "ls").Output()
+	var list terminalActivityList
+	if err != nil || json.Unmarshal(data, &list) != nil {
+		return false
+	}
+	running, known := list.activity()
+	return known && !running
+}
+
+// Status reporting can fall back to the agent alone, but before parking
+// terminals we need positive confirmation from both local sources.
+func (w *directRuntimeWorker) localActivity(ctx context.Context) (status string, idle bool) {
 	provisionerStatus := w.readLocalStatus(ctx, w.provisionerURL+"/status", true)
 	// Provisioner lifecycle states are internal vocabulary. The parent accepts
 	// only public session states, so report both pre-start phases as starting
 	// instead of repeatedly pushing values it must reject with HTTP 503.
 	if provisionerStatus == string(StatusPending) || provisionerStatus == string(StatusProvisioning) {
-		return "starting"
+		return "starting", false
 	}
 	if provisionerStatus == "paused" || provisionerStatus == string(statusStopping) {
-		return ""
+		return "", false
 	}
 	if provisionerStatus != string(StatusReady) {
-		return provisionerStatus
+		return provisionerStatus, false
 	}
 
 	// Once provisioning has completed, the provisioner remains "ready" for the
@@ -150,49 +180,63 @@ func (w *directRuntimeWorker) localStatus(ctx context.Context) string {
 	// from agentapi, which changes between "running" and "stable" for each turn.
 	// If agentapi is briefly unavailable, do not replace the last known runtime
 	// status with the coarser provisioner state; the next one-second poll retries.
-	status := w.readLocalStatus(ctx, w.agentURL+"/status", false)
-	if status == "stable" && w.hasRunningHerdrTerminal(ctx) {
-		return "running"
+	status = w.readLocalStatus(ctx, w.agentURL+"/status", false)
+	if status != "stable" {
+		return status, false
 	}
-	return status
+	running, confirmed := w.hasRunningHerdrTerminal(ctx)
+	if running {
+		return "running", false
+	}
+	return status, confirmed
 }
 
 // hasRunningHerdrTerminal keeps the public session busy while work delegated
 // through hc is still in progress. terminal.list with all=false only returns
 // live terminals. Plain programs do not publish an agent status, while coding
 // agents explicitly report idle/done once their turn has finished.
-func (w *directRuntimeWorker) hasRunningHerdrTerminal(ctx context.Context) bool {
+func (w *directRuntimeWorker) hasRunningHerdrTerminal(ctx context.Context) (running, confirmed bool) {
 	body := bytes.NewBufferString(`{"jsonrpc":"2.0","id":1,"method":"terminal.list","params":{"all":false}}`)
 	reqCtx, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, w.provisionerURL+"/herdr/rpc", body)
 	if err != nil {
-		return false
+		return false, false
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := w.client.Do(req)
 	if err != nil {
-		return false
+		return false, false
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return false
+		return false, false
 	}
 	var result struct {
-		Result struct {
-			Terminals []struct {
-				State  string            `json:"state"`
-				Labels map[string]string `json:"labels"`
-				Status *struct {
-					State string `json:"state"`
-				} `json:"status"`
-			} `json:"terminals"`
-		} `json:"result"`
+		Result terminalActivityList `json:"result"`
 	}
 	if json.NewDecoder(resp.Body).Decode(&result) != nil {
-		return false
+		return false, false
 	}
-	for _, terminal := range result.Result.Terminals {
+	return result.Result.activity()
+}
+
+type terminalActivityList struct {
+	Terminals []struct {
+		State  string            `json:"state"`
+		Labels map[string]string `json:"labels"`
+		Status *struct {
+			State string `json:"state"`
+		} `json:"status"`
+	} `json:"terminals"`
+}
+
+func (list terminalActivityList) activity() (running, confirmed bool) {
+	if list.Terminals == nil {
+		return false, false
+	}
+	confirmed = true
+	for _, terminal := range list.Terminals {
 		if terminal.Labels["ccplant.system"] == "notification-bridge" {
 			continue
 		}
@@ -200,10 +244,13 @@ func (w *directRuntimeWorker) hasRunningHerdrTerminal(ctx context.Context) bool 
 			continue
 		}
 		if terminal.Status == nil || terminal.Status.State == "working" || terminal.Status.State == "blocked" {
-			return true
+			return true, true
+		}
+		if terminal.Status.State != "idle" && terminal.Status.State != "done" {
+			confirmed = false
 		}
 	}
-	return false
+	return false, confirmed
 }
 
 func (w *directRuntimeWorker) readLocalStatus(ctx context.Context, endpoint string, allowStructuredError bool) string {
@@ -418,7 +465,13 @@ func (w *directRuntimeWorker) executeRequest(commandCtx context.Context, command
 			"snapshot_id": query.Get("snapshot_id"),
 			"park_herdr":  query.Get("park_herdr") == "true",
 		})
-		err := executeControlCommand(commandCtx, w.client, w.checkpointAgentType(commandCtx), controlCommand{Type: "checkpoint_session_state", Payload: payload, runtime: w.cfg})
+		err := executeControlCommand(commandCtx, w.client, w.checkpointAgentType(commandCtx), controlCommand{
+			Type: "checkpoint_session_state", Payload: payload, runtime: w.cfg, confirmIdle: w.confirmIdle,
+		})
+		if errors.Is(err, errSessionNotIdle) {
+			_ = w.postFrames(commandCtx, []core.ResponseFrame{{ID: uuid.NewString(), RequestID: command.ID, CommandStreamID: command.StreamID, Sequence: 0, Status: http.StatusConflict, Done: true, CreatedAt: time.Now().UTC()}})
+			return
+		}
 		if status := sessionSetupCheckpointStatus(err); status != 0 {
 			_ = w.postFrames(commandCtx, []core.ResponseFrame{{ID: uuid.NewString(), RequestID: command.ID, CommandStreamID: command.StreamID, Sequence: 0, Status: status, Done: true, CreatedAt: time.Now().UTC()}})
 			return

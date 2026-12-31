@@ -12,6 +12,7 @@
 |---|---|---|---|
 |POST /start → createPoolSession → Enqueue|作成サービス、許可済み Pool・供給者・Session|経路確認後に新しい割当 ID と設定参照を作成。重複は拒否。ルート保存失敗は WithCancellation で同じ pending 世代だけ戻す|submit、TestDeletePendingAllocationFencesGenerationAndClaimOwnership|
 |GET /internal/session-runners/allocations/next|登録済み Runner、自 Pool|authenticateRunner と Manager 稼働確認、WithRunnerClaim。ClaimNextAuthorized で能力・許可 Manager・Workload Identity と登録を再検査し版 CAS|claim、TestKVStoreClaimIsAtomicAndFenced、TestWorkloadIdentityRunnerClaimFences|
+|POST /internal/session-runners/allocations/:sessionId/recover|現在の Runner と初回割り当て時に発行した証明|RecoverRunnerAllocation が登録、供給者、割当、世代、所有者、ルート、起動設定の版を再照合。Workload Identity も再認可する。元のプロンプトと起動スクリプトを返さない|recover、TestRecoverRunnerAllocation、TestRunnerRecovery|
 |同 GET の応答、Session Secret の取得・消費|現在の Runner または当該 Runtime|runnerSecretGrant はリクエスト・リース・登録と最終行を照合。issueRuntime と runtimeCurrent は Pool の場合にルート投影と現在行を再照合|settings、TestSessionSecretRunnerGrant、TestSessionSecretAllocationRevokedBeforeRouteRefresh|
 |POST /internal/session-runners/allocations/:sessionId/ack と fail|リースを持つ Runner|WithRunnerResult と transitionLease で操作・担当・ID・世代・期限と保存版を照合。同一 ACK の再送は Runner 状態の修復だけ。失敗時は実行資格と世代を更新|ack、fail、TestAcknowledgeRetryRepairsRunnerAfterAllocationCommit、TestAllocationGrantsFenceRetryAndRecreation|
 |Manager heartbeat、期限切れ取得、未開始回収|調停サービス、観測した担当と世代|WithRecovery と RequeueUnstarted、期限切れは再取得 CAS。新世代に旧リースを持ち越さない|retry、TestKVStoreExpiredLeaseCanBeReclaimed、TestHeartbeatPreservesClaimBeforeAcknowledgement|
@@ -33,6 +34,7 @@ stateDiagram-v2
     leased --> leased: expiry / new generation
     leased --> claimed: ack
     claimed --> running: start
+    running --> running: recover on same volume
     leased --> pending: fail / rotate
     claimed --> pending: recovery / rotate
     pending --> [*]: cancel
@@ -43,3 +45,9 @@ stateDiagram-v2
 verify.sh は AllocationGrants.tla の許可発行、競合、確定の有限抽象を検証する。値 1 は一致、0 と 2 は失効・置換。Pod は runner、要求 ID は allocation として表す。操作別の検査を一つずつ外し反例を要求する。キュー自体の遷移は隣接する session_runner_allocation、session_allocation_request、provision_request、provisioner_server の verify.sh を使う。
 
 専用 Preview は api.session.allocation-grant-boundary で実 Runner の確定、別 Pool の資格と汎用トークンの拒否、担当維持を確認する。Manager 接続資格を利用できる環境では api.session.missing-runner-recovery が世代違い、失敗、再取得、旧 ACK 拒否も確認する。
+
+## 同じ PVC での Pod 交換
+
+Codex と Claude の volume セッションでは、初回の受領時に実行用トークンから割当 ID、セッション、Manager、Runner、世代に結び付けた証明を作る。PVC の `.agentapi/.session-state-runner/` に証明と識別子だけを保存する。実行用トークンや環境変数は書き込まない。証明はスナップショットと Manager 向けの設定から除外する。親 API は証明と現行の Runner 資格の両方を要求する。以前の版で起動し証明を持たないセッションには、復旧用の権限を後付けしない。
+
+復旧は既存の割り当てに対する読み取りであり、再割り当てや ACK を伴わない。同一 PVC の排他ロックはプロセスが起動中の重複を防ぐ。ストレージがファイルロックを提供することが前提になる。TLC は認可から応答までの照合をモデル化しており、ファイルロックや Kubernetes の動作は Go テストと専用プレビューの api.session.volume-autosave-replacement と api.session.unprompted-replacement で確認する。
