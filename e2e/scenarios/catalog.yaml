@@ -2330,6 +2330,13 @@ scenarios:
     tag: "@settings-resource-navigation"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.settings.agents-navigation
+    category: settings
+    description: 旧 /agents の転送と個人・チーム・管理者のエージェント設定への直アクセスを検証する
+    kind: playwright
+    tag: "@settings-agents-navigation"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.settings.pools-scope-navigation
     category: settings
     description: team設定からPool操作へ移動しても設定サイドバーと選択中のteam scopeを維持する
