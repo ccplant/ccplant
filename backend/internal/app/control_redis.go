@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"github.com/takutakahashi/agentapi-proxy/pkg/metrics"
 )
 
 // Retry connection establishment only. Replaying a pipeline after losing its
@@ -30,7 +31,7 @@ func newControlRedisClient(opts *redis.Options, path string) *redis.Client {
 type controlRedisHealth struct {
 	path     string
 	failures atomic.Uint32
-	degraded atomic.Bool
+	episode  metrics.Episode
 }
 
 // Both the ordinary pool and the dedicated Pub/Sub pool use this hook.
@@ -83,13 +84,13 @@ func (h *controlRedisHealth) observe(err error) {
 		return
 	}
 	if err == nil || errors.Is(err, redis.Nil) {
-		if h.degraded.Swap(false) {
+		if h.episode.Redis(true) {
 			log.Printf("[%s] Redis recovered", h.path)
 		}
 		return
 	}
 	// Script cache misses are expected after a restart.
-	if !redis.HasErrorPrefix(err, "NOSCRIPT") && !h.degraded.Swap(true) {
+	if !redis.HasErrorPrefix(err, "NOSCRIPT") && h.episode.Redis(false) {
 		log.Printf("[%s] Redis degraded: %v", h.path, err)
 	}
 }

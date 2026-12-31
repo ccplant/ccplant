@@ -41,6 +41,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"github.com/takutakahashi/agentapi-proxy/pkg/heartbeat"
 	"github.com/takutakahashi/agentapi-proxy/pkg/logger"
+	"github.com/takutakahashi/agentapi-proxy/pkg/metrics"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 	"github.com/takutakahashi/agentapi-proxy/pkg/utils"
@@ -616,6 +617,7 @@ func managerHeartbeatAttempt(upstream, managerID, token string, cfg *config.Conf
 	client := utils.NewHTTPClient(utils.HTTPClientConfig{Timeout: 10 * time.Second})
 	var observer heartbeat.Observer
 	var scan runnerHeartbeatScan
+	var inventoryHealth metrics.Episode
 	var probes map[string]sessionrunnercore.ResumeProbe
 	return func(ctx context.Context) {
 		started := time.Now()
@@ -638,6 +640,7 @@ func managerHeartbeatAttempt(upstream, managerID, token string, cfg *config.Conf
 			}
 			return entities.ManagerHeartbeatStatus(session.Status()), nil
 		})
+		inventoryHealth.Inventory(ready)
 		inventory.ResumeObservations = observations
 		payload, err := json.Marshal(inventory)
 		if err != nil {

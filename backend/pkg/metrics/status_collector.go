@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"context"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -32,6 +33,10 @@ func (c *StatusCollector) Collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.NewInvalidMetric(c.desc, err)
 		return
 	}
+	c.emit(ch, counts)
+}
+
+func (c *StatusCollector) emit(ch chan<- prometheus.Metric, counts map[string]int) {
 	if counts == nil {
 		counts = make(map[string]int)
 	}
@@ -43,4 +48,34 @@ func (c *StatusCollector) Collect(ch chan<- prometheus.Metric) {
 	for status, count := range counts {
 		ch <- prometheus.MustNewConstMetric(c.desc, prometheus.GaugeValue, float64(count), status)
 	}
+}
+
+type runnerStatusCollector struct {
+	*StatusCollector
+	success *prometheus.Desc
+}
+
+// NewRunnerStatusCollector keeps local heartbeat metrics available when Kubernetes is unavailable.
+func NewRunnerStatusCollector(count StatusCounter) prometheus.Collector {
+	return &runnerStatusCollector{
+		StatusCollector: NewStatusCollector("agentapi_session_manager_runners", "Current number of session-manager runners by status.", []string{"idle", "running", "offline"}, count),
+		success:         prometheus.NewDesc("agentapi_session_manager_runner_snapshot_success", "Whether this scrape obtained runner counts from Kubernetes.", nil, nil),
+	}
+}
+
+func (c *runnerStatusCollector) Describe(ch chan<- *prometheus.Desc) {
+	c.StatusCollector.Describe(ch)
+	ch <- c.success
+}
+
+func (c *runnerStatusCollector) Collect(ch chan<- prometheus.Metric) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	counts, err := c.count(ctx)
+	if err != nil || ctx.Err() != nil {
+		ch <- prometheus.MustNewConstMetric(c.success, prometheus.GaugeValue, 0)
+		return
+	}
+	ch <- prometheus.MustNewConstMetric(c.success, prometheus.GaugeValue, 1)
+	c.emit(ch, counts)
 }

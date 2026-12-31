@@ -10,6 +10,7 @@ import (
 	"github.com/labstack/echo/v4"
 	core "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	repo "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/metrics"
 )
 
 const resumeAction = "Ask the operator to verify the runtime and saved workspace before retrying. Do not resend the initial message."
@@ -102,6 +103,7 @@ func (c *SessionPoolController) recoverTerminatedResume(ctx context.Context, r *
 	if err := c.routes.Save(ctx, &next); err != nil {
 		return
 	}
+	metrics.ResumePodFailure(p.Missing, next.StatusUpdatedAt.Sub(r.StatusUpdatedAt))
 	*r = next
 	c.notifyRouteStatus(r)
 }
