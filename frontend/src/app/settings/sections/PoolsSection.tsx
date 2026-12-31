@@ -248,11 +248,11 @@ function PersonalPoolsSection() {
       {activeTab === 'managers' && (
         <div className="space-y-5">
           <div className="flex items-center justify-between gap-3">
-            <div><h2 className="text-base font-semibold text-gray-950 dark:text-white">Manager</h2><p className="mt-1 text-sm text-gray-500">登録、接続確認、ログ、再起動、バージョンアップを管理します。</p></div>
+            <div><h2 className="text-base font-semibold text-gray-950 dark:text-white">Manager</h2><p className="mt-1 text-sm text-gray-500">Managerの登録、接続状態の確認、接続トークンの再発行ができます。</p></div>
             <button type="button" onClick={() => setShowRegistration((value) => !value)} className="shrink-0 rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700">{showRegistration ? '閉じる' : '追加'}</button>
           </div>
           {showRegistration && <SettingsSubsection title="Managerを登録" description="登録後、割り当て設定タブからPoolへ割り当てます"><ESMRegistrationToken scope={scopeKind === 'personal' ? 'user' : 'team'} teamId={scopeKind === 'team' ? scopeId : undefined} /></SettingsSubsection>}
-          <ExternalSessionManagerList managers={managers} onChange={(changed) => update({ external_session_managers: changed })} revealedTokens={revealedTokens} onRegenerate={regenerateEsmToken} regeneratingEsmId={regeneratingEsmId} scope={scopeKind === 'personal' ? 'user' : 'team'} teamId={scopeKind === 'team' ? scopeId : undefined} />
+          <ExternalSessionManagerList managers={managers} onChange={(changed) => update({ external_session_managers: changed })} revealedTokens={revealedTokens} onRegenerate={regenerateEsmToken} regeneratingEsmId={regeneratingEsmId} />
         </div>
       )}
 

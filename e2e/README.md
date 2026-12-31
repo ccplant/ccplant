@@ -10,7 +10,11 @@
 
 `api.integration.webhook-github-broker-selector` は E2E_PROXY_SERVER_BINARY で指定したローカルサーバーと一時 DB で親プロファイルのテスト用シークレットを継承した署名付き PR 配信、GitHub テスト接続の lease 発行、セッション割り当てを検証します。実際の runner は起動しません。
 
+`api.smoke.manager-runtime-profile-openapi` は `E2E_TARGET_API_URL` の `/public/openapi.json` で旧プロファイル取得パスがなく、Manager 詳細取得が残っていることを確認します。認証やリソース作成は不要です。
+
 `api.auth.session-manager-permissions` は一時チーム、短期トークン、未配備の専用 Manager だけを作成し、登録、越境、接続先、Runner 分離と失効を確認します。既存 Manager の設定は変更しません。
+
+`api.auth.session-manager-admin-logs-scope` は管理者認証で未配備の個人・system Manager を一時登録し、管理者ログが個人には 404、未接続の system には 503 を返すことを確認します。system の登録を完了し、接続トークンによる内部コマンド待機の空応答も確認します。登録は終了時に削除します。
 
 `api.auth.local-user-permissions` と `api.auth.user-state-machine` は管理者認証が必要です。専用 Preview で一時ユーザーと短期トークンを作り、本人・他者・管理者の境界、プロフィール更新、停止・再開、競合と失効を検証します。変更・削除対象はテストが作成した UUID に限定し、削除済み UUID は再認証防止のため残ります。
 
@@ -278,9 +282,13 @@ APIシナリオは、認証済みユーザー・未認証拒否、セッショ�
 
 `frontend.settings.resource-navigation` は PC とモバイルの設定から Usage・Sandbox・Integrations を開けること、チーム設定の対象スコープ、旧URLの転送と OAuth 完了通知を検証します。API応答をブラウザ内で固定します。
 
+`frontend.settings.agents-navigation` は旧 `/agents` からクエリを保持して個人設定へ転送されること、旧一覧 API を呼ばないこと、チーム・管理者設定を直接開けることを検証します。API 応答はブラウザ内で固定し、設定は変更しません。
+
 `frontend.settings.pools-scope-navigation` はteam設定のサイドバーからPool操作画面へ移動し、設定シェル、選択中のteam scope、同一scopeの設定URLが維持されることを検証します。API応答だけをブラウザ内で隔離し、PoolやManagerは作成しません。
 
 `frontend.settings.pools-legacy` は Chromium で /pools の個人・保存済みチーム・team 指定・所属外・履歴復元、未保存変更の保持と /admin/pools の独立性を確認します。API はブラウザ内で模擬し、実データを変更しません。
+
+`frontend.settings.personal-managers` は個人プールの Manager タブで旧「運用管理」が表示されず、Heartbeat、個人用登録トークンの発行、接続トークンの再発行が機能することを確認します。API 応答はブラウザ内で模擬し、実際の Manager やトークンは変更しません。
 
 `frontend.settings.storage-edit` は個人・チーム設定のStorage一覧と名前の更新、チームプロファイルからのStorage作成・更新、マウントとセッション情報の保存先の保存を検証します。API応答をブラウザ内で固定し、実StorageやProfileは作成しません。
 

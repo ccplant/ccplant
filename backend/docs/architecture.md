@@ -110,7 +110,6 @@ graph LR
         subgraph "usecases/"
             UseCasesPorts[ports/]
             AuthUC[auth/]
-            NotificationUC[notification/]
             SessionUC[session/]
             ShareUC[share/]
         end
@@ -307,7 +306,6 @@ graph TB
         UserRepo[UserRepository]
         SettingsRepo[SettingsRepository]
         SessionMgr[SessionManager]
-        NotificationRepo[NotificationRepository]
         WebhookRepo[WebhookRepository]
         ShareRepo[ShareRepository]
     end
@@ -317,7 +315,6 @@ graph TB
         K8sWebhook[KubernetesWebhookRepository]
         K8sShare[KubernetesShareRepository]
         MemUser[MemoryUserRepository]
-        MemNotification[MemoryNotificationRepository]
     end
 
     subgraph "Session Manager Implementations (infrastructure/services/)"
@@ -329,7 +326,6 @@ graph TB
     SettingsRepo -.->|implements| K8sSettings
     SessionMgr -.->|implements| K8sSession
     SessionMgr -.->|implements| LocalSession
-    NotificationRepo -.->|implements| MemNotification
     WebhookRepo -.->|implements| K8sWebhook
     ShareRepo -.->|implements| K8sShare
 
@@ -338,12 +334,10 @@ graph TB
     K8sShare --> K8S
     K8sSession --> K8S
     MemUser --> Memory[(In-Memory)]
-    MemNotification --> Memory
 
     style UserRepo fill:#fff4e1
     style SettingsRepo fill:#fff4e1
     style SessionMgr fill:#fff4e1
-    style NotificationRepo fill:#fff4e1
     style WebhookRepo fill:#fff4e1
     style ShareRepo fill:#fff4e1
 ```
@@ -355,7 +349,6 @@ graph TB
     subgraph "Service Ports (usecases/ports/services/)"
         AuthSvc[AuthService]
         GitHubAuthSvc[GitHubAuthService]
-        NotificationSvc[NotificationService]
         ProxySvc[ProxyService]
         EncryptionSvc[EncryptionService]
         CredSyncer[CredentialsSecretSyncer]
@@ -391,7 +384,6 @@ graph TB
 
     style AuthSvc fill:#fff4e1
     style GitHubAuthSvc fill:#fff4e1
-    style NotificationSvc fill:#fff4e1
     style ProxySvc fill:#fff4e1
     style EncryptionSvc fill:#fff4e1
 ```
@@ -405,8 +397,6 @@ graph TB
         ValidateAPIKeyUC[ValidateAPIKeyUseCase]
         GitHubAuthUC[GitHubAuthenticateUseCase]
         ValidatePermissionUC[ValidatePermissionUseCase]
-        SendNotificationUC[SendNotificationUseCase]
-        ManageSubscriptionUC[ManageSubscriptionUseCase]
         SessionUC[SessionUseCase]
         ShareUC[ShareUseCase]
     end
@@ -414,10 +404,8 @@ graph TB
     subgraph "Ports"
         AuthSvc2[AuthService]
         GitHubAuthSvc2[GitHubAuthService]
-        NotificationSvc2[NotificationService]
         UserRepo2[UserRepository]
         SessionMgr2[SessionManager]
-        NotificationRepo2[NotificationRepository]
         ShareRepo2[ShareRepository]
     end
 
@@ -427,9 +415,6 @@ graph TB
     GitHubAuthUC --> GitHubAuthSvc2
     GitHubAuthUC --> UserRepo2
     ValidatePermissionUC --> UserRepo2
-    SendNotificationUC --> NotificationSvc2
-    SendNotificationUC --> NotificationRepo2
-    ManageSubscriptionUC --> NotificationRepo2
     SessionUC --> SessionMgr2
     ShareUC --> ShareRepo2
     ShareUC --> SessionMgr2
@@ -438,8 +423,6 @@ graph TB
     style ValidateAPIKeyUC fill:#e1f5ff
     style GitHubAuthUC fill:#e1f5ff
     style ValidatePermissionUC fill:#e1f5ff
-    style SendNotificationUC fill:#e1f5ff
-    style ManageSubscriptionUC fill:#e1f5ff
     style SessionUC fill:#e1f5ff
     style ShareUC fill:#e1f5ff
 ```
@@ -477,7 +460,6 @@ graph TB
 
         subgraph "Repositories"
             CUserRepo[UserRepo]
-            CNotificationRepo[NotificationRepo]
             CSettingsRepo[SettingsRepo]
             CWebhookRepo[WebhookRepo]
             CShareRepo[ShareRepo]
@@ -485,7 +467,6 @@ graph TB
 
         subgraph "Services"
             CAuthService[AuthService]
-            CNotificationService[NotificationService]
             CProxyService[ProxyService]
             CGitHubAuthService[GitHubAuthService]
             CEncryptionService[EncryptionService]
@@ -496,13 +477,10 @@ graph TB
             CValidateAPIKeyUC[ValidateAPIKeyUC]
             CGitHubAuthenticateUC[GitHubAuthenticateUC]
             CValidatePermissionUC[ValidatePermissionUC]
-            CSendNotificationUC[SendNotificationUC]
-            CManageSubscriptionUC[ManageSubscriptionUC]
         end
 
         subgraph "Controllers"
             CAuthController[AuthController]
-            CNotificationController[NotificationController]
             CSessionController[SessionController]
             CSettingsController[SettingsController]
             CWebhookController[WebhookController]
@@ -515,9 +493,7 @@ graph TB
     end
 
     Step6 --> CUserRepo
-    Step6 --> CNotificationRepo
     Step6 --> CAuthService
-    Step6 --> CNotificationService
     Step6 --> CAuthenticateUserUC
     Step6 --> CAuthController
     Step6 --> CAuthMiddleware
@@ -526,14 +502,10 @@ graph TB
     CAuthController --> CGitHubAuthenticateUC
     CAuthController --> CValidateAPIKeyUC
     CAuthMiddleware --> CValidatePermissionUC
-    CNotificationController --> CSendNotificationUC
-    CNotificationController --> CManageSubscriptionUC
 
     CAuthenticateUserUC --> CAuthService
     CAuthenticateUserUC --> CUserRepo
     CGitHubAuthenticateUC --> CGitHubAuthService
-    CSendNotificationUC --> CNotificationService
-    CSendNotificationUC --> CNotificationRepo
 
     style Container fill:#f5e1ff
     style Step1 fill:#e1ffe1
@@ -702,44 +674,26 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     participant Client
-    participant Controller as NotificationController
-    participant UseCase as SendNotificationUseCase
-    participant NotificationSvc as NotificationService
-    participant NotificationRepo as NotificationRepository
+    participant Handler as NotificationHandlers
+    participant Service as pkg/notification.Service
     participant PushService as Web Push Service
 
-    Client->>Controller: POST /notifications/send
-    activate Controller
-
-    Controller->>UseCase: SendNotification(ctx, req)
-    activate UseCase
-
-    UseCase->>NotificationRepo: FindSubscriptionsByUserID(ctx, userID)
-    activate NotificationRepo
-    NotificationRepo-->>UseCase: []Subscription
-    deactivate NotificationRepo
-
-    UseCase->>NotificationSvc: SendNotification(ctx, subscription, notification)
-    activate NotificationSvc
-
-    loop For each subscription
-        NotificationSvc->>PushService: Send push notification
-        PushService-->>NotificationSvc: Success/Failure
+    Client->>Handler: POST /notifications/send
+    Handler->>Handler: 送信権限と宛先を確認
+    Handler->>Service: SendNotification(ctx, grant, req, current)
+    loop 配信対象の Web Push 購読ごと
+        Service->>Service: 権限・設定・購読を再確認
+        Service->>PushService: 通知を送信
+        PushService-->>Service: 配信結果
+        Service->>Service: 配信履歴を保存
     end
-
-    NotificationSvc-->>UseCase: Result
-    deactivate NotificationSvc
-
-    UseCase->>NotificationRepo: SaveNotification(ctx, notification)
-    activate NotificationRepo
-    NotificationRepo-->>UseCase: nil
-    deactivate NotificationRepo
-
-    UseCase-->>Controller: nil (success)
-    deactivate UseCase
-
-    Controller-->>Client: 200 OK
-    deactivate Controller
+    alt 送信処理に成功
+        Service-->>Handler: SendNotificationResponse
+        Handler-->>Client: 200 OK
+    else 送信処理でエラー
+        Service-->>Handler: error
+        Handler-->>Client: 500 Internal Server Error
+    end
 ```
 
 ---
