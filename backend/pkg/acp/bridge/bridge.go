@@ -4,12 +4,14 @@
 package bridge
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -91,6 +93,7 @@ type Bridge struct {
 	runDone             chan struct{}
 	outputFile          string // path to append conversation history in acp-posts format
 	historyFile         string // raw JSON-RPC JSONL used to restore GET /messages
+	historyNeedsNewline bool
 
 	subsMu       sync.Mutex
 	subs         []*subscriber
@@ -148,22 +151,36 @@ type Bridge struct {
 // SetHistoryFile restores prior raw bridge events and persists future events.
 func (b *Bridge) SetHistoryFile(path string) error {
 	b.historyFile = path
+	b.historyNeedsNewline = false
 	if path == "" {
 		return nil
 	}
-	data, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if os.IsNotExist(err) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	for _, line := range bytes.Split(data, []byte{'\n'}) {
+	defer func() { _ = file.Close() }()
+	// ReadBytes owns its result. Retain each event once, without a second
+	// full-history buffer or a scanner limit on large tool responses.
+	reader := bufio.NewReader(file)
+	for {
+		line, err := reader.ReadBytes('\n')
+		if err == io.EOF {
+			if len(line) == 0 {
+				break
+			}
+			b.historyNeedsNewline = true
+		} else if err != nil {
+			return err
+		}
 		line = bytes.TrimSpace(line)
 		if len(line) == 0 || !json.Valid(line) {
 			continue
 		}
-		raw := append(json.RawMessage(nil), line...)
+		raw := json.RawMessage(line)
 		// Older runtimes persisted shutdown cancellation as an RPC error. Drop
 		// that known-invalid terminal record when restoring history so sessions
 		// suspended before the fix do not reopen in an error state.
@@ -1328,7 +1345,15 @@ func (b *Bridge) broadcast(msg jsonRPCMsg) {
 	if b.historyFile != "" {
 		if err := os.MkdirAll(filepath.Dir(b.historyFile), 0o700); err == nil {
 			if f, openErr := os.OpenFile(b.historyFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); openErr == nil {
-				_, _ = f.Write(append(append([]byte(nil), raw...), '\n'))
+				// A crash may leave the last JSONL record unterminated. Keep it
+				// separate from the first event after recovery.
+				record := make([]byte, 0, len(raw)+2)
+				if b.historyNeedsNewline {
+					record = append(record, '\n')
+				}
+				record = append(record, raw...)
+				_, err := f.Write(append(record, '\n'))
+				b.historyNeedsNewline = err != nil
 				_ = f.Close()
 			}
 		}

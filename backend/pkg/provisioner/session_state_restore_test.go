@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionstate"
 )
@@ -62,6 +63,115 @@ func TestRestoreSessionStateFromWorkdirVolume(t *testing.T) {
 	}
 	if _, err := os.Stat(staleTemp); !os.IsNotExist(err) {
 		t.Fatalf("stale temporary archive still present after restore: err=%v", err)
+	}
+}
+
+func TestVolumeRecoveryBeforeFirstSave(t *testing.T) {
+	oldHome := runtimeHome
+	runtimeHome = t.TempDir()
+	t.Cleanup(func() { runtimeHome = oldHome })
+	cwd := filepath.Join(runtimeHome, "workdir", "repo")
+	require.NoError(t, os.MkdirAll(cwd, 0o700))
+	t.Setenv("AGENTAPI_SESSION_STATE_VOLUME_PATH", filepath.Join(runtimeHome, "workdir", ".agentapi", "session-state.tar.zst"))
+	found, err := (&Server{}).restoreSessionState(t.Context(), "session-1", cwd, true)
+	require.NoError(t, err)
+	require.False(t, found)
+	for agent, path := range map[string]string{
+		"codex-acp":  ".codex/sessions/2026/01/02/rollout-thread-1.jsonl",
+		"claude-acp": ".claude/projects/project/thread-1.jsonl",
+	} {
+		t.Run(agent, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(filepath.Join(cwd, ".acp-session-id"), []byte("thread-1"), 0o600))
+			resume, err := volumeConversationExists(cwd, agent, found)
+			require.NoError(t, err)
+			require.False(t, resume, "an unprompted thread has no durable transcript")
+			transcript := filepath.Join(runtimeHome, path)
+			require.NoError(t, os.MkdirAll(filepath.Dir(transcript), 0o700))
+			require.NoError(t, os.WriteFile(transcript, []byte("{}\n"), 0o600))
+			resume, err = volumeConversationExists(cwd, agent, found)
+			require.NoError(t, err)
+			require.True(t, resume, "recover the live thread even without a saved archive")
+		})
+	}
+}
+
+func TestVolumeRestoreKeepsLiveThreadAndWorkspace(t *testing.T) {
+	oldHome := runtimeHome
+	t.Cleanup(func() { runtimeHome = oldHome })
+	source := t.TempDir()
+	cwd := filepath.Join(source, "workdir", "repo")
+	volume := filepath.Join(source, "workdir", ".agentapi", "session-state.tar.zst")
+	t.Setenv("AGENTAPI_SESSION_STATE_VOLUME_PATH", volume)
+	for name, data := range map[string]string{
+		"workdir/repo/.acp-session-id":            "thread-1",
+		".session/acp-history.jsonl":              "history\n",
+		".session/acp-history.jsonl.cursors.json": "{}",
+		".session/initial-message-sent-session-1": "sent",
+		".claude/projects/project/thread-1.jsonl": "{}\n",
+	} {
+		path := filepath.Join(source, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
+	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(volume), 0o700))
+	archive, err := os.Create(volume)
+	require.NoError(t, err)
+	require.NoError(t, sessionstate.PackVolumeRecovery(archive, "thread-1", source))
+	require.NoError(t, archive.Close())
+	require.True(t, workspaceAlreadyRestored("session-1"))
+	require.NoError(t, os.WriteFile(filepath.Join(cwd, "notes.txt"), []byte("pending"), 0o600))
+	for _, live := range []string{"thread-2", "thread-1", ""} {
+		t.Run("live="+live, func(t *testing.T) {
+			runtimeHome = t.TempDir()
+			idFile := filepath.Join(cwd, ".acp-session-id")
+			if live == "" {
+				require.NoError(t, os.Remove(idFile))
+			} else {
+				require.NoError(t, os.WriteFile(idFile, []byte(live), 0o600))
+				require.NoError(t, os.MkdirAll(filepath.Join(runtimeHome, ".claude/projects/project"), 0o700))
+				require.NoError(t, os.WriteFile(filepath.Join(runtimeHome, ".claude/projects/project", live+".jsonl"), []byte("newer\n"), 0o600))
+			}
+			found, err := (&Server{}).restoreSessionState(t.Context(), "session-1", cwd, true)
+			require.NoError(t, err)
+			require.True(t, found)
+			require.FileExists(t, initialMessageMarkerPath(runtimeHome, "session-1"))
+			require.FileExists(t, filepath.Join(cwd, "notes.txt"))
+			id, err := sessionstate.ReadSessionID(cwd)
+			require.NoError(t, err)
+			if live == "" {
+				require.Equal(t, "thread-1", id)
+			} else {
+				require.Equal(t, live, id)
+				data, err := os.ReadFile(filepath.Join(runtimeHome, ".claude/projects/project", live+".jsonl"))
+				require.NoError(t, err)
+				require.Equal(t, "newer\n", string(data))
+			}
+			history := filepath.Join(runtimeHome, ".session", "acp-history.jsonl")
+			if id == "thread-1" {
+				require.FileExists(t, history)
+				require.FileExists(t, history+".cursors.json")
+			} else {
+				require.NoFileExists(t, history)
+				require.NoFileExists(t, history+".cursors.json")
+			}
+		})
+	}
+}
+
+func TestVolumeRestoreCannotFallBackToFreshConversation(t *testing.T) {
+	enabled := true
+	archive := filepath.Join(t.TempDir(), "session-state.tar.zst")
+	t.Setenv("AGENTAPI_SESSION_STATE_VOLUME_PATH", archive)
+	require.NoError(t, os.WriteFile(archive, []byte("truncated"), 0o600))
+	found, err := (&Server{}).restoreSessionState(t.Context(), "session-1", t.TempDir(), true)
+	require.Error(t, err)
+	require.False(t, found)
+	for _, agent := range []string{"claude-acp", "codex-acp"} {
+		settings := &sessionsettings.SessionSettings{Session: sessionsettings.SessionMeta{AgentType: agent, AutoSuspendEnabled: &enabled}}
+		require.False(t, ignoreStartupRestoreFailure(settings, err, found, false))
+		settings.Session.ResumeFrom = "session-1"
+		require.False(t, ignoreStartupRestoreFailure(settings, nil, false, true))
+		require.Equal(t, "session-1", settings.Session.ResumeFrom)
 	}
 }
 
@@ -146,6 +256,7 @@ func TestWorkspaceAlreadyRestored(t *testing.T) {
 }
 
 func TestRestoreSessionStateNotFoundIsAnEmptyInitialSnapshot(t *testing.T) {
+	t.Setenv("AGENTAPI_SESSION_STATE_VOLUME_PATH", "")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/internal/session-state/session-1/download-url" {
 			w.WriteHeader(http.StatusNotImplemented)
@@ -203,6 +314,7 @@ func TestVolumeBackedTemplateFallsBackToPortableSnapshot(t *testing.T) {
 }
 
 func TestRestoreSessionStateUnavailableCanBeSkipped(t *testing.T) {
+	t.Setenv("AGENTAPI_SESSION_STATE_VOLUME_PATH", "")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
@@ -221,6 +333,7 @@ func TestRestoreSessionStateUnavailableCanBeSkipped(t *testing.T) {
 }
 
 func TestRestoreSessionStatePrefersDedicatedStateProxy(t *testing.T) {
+	t.Setenv("AGENTAPI_SESSION_STATE_VOLUME_PATH", "")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/internal/session-state/session-1/download-url" {
 			w.WriteHeader(http.StatusNotImplemented)
@@ -259,6 +372,7 @@ func TestKubernetesSessionImplicitlyRestoresPersistentSession(t *testing.T) {
 }
 
 func TestIgnoreStartupRestoreFailure(t *testing.T) {
+	t.Setenv("AGENTAPI_SESSION_STATE_VOLUME_PATH", "")
 	enabled := true
 	disabled := false
 	tests := []struct {
@@ -364,4 +478,33 @@ func TestTemplateRestoreDirectory(t *testing.T) {
 	if sessionRestoreDirectory("tpl_fixture", repo, false) != workdir {
 		t.Fatal("must not follow a workspace symlink")
 	}
+}
+
+func TestVolumeRestoreDirectoryUsesLiveMarker(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	t.Setenv("AGENTAPI_SESSION_STATE_VOLUME_PATH", filepath.Join(root, ".agentapi", "session-state.tar.zst"))
+	require.NoError(t, os.MkdirAll(repo, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".acp-session-id"), []byte("thread"), 0600))
+	require.Equal(t, repo, sessionRestoreDirectory("session", repo, false))
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".acp-session-id"), []byte("other"), 0600))
+	require.Equal(t, root, sessionRestoreDirectory("session", repo, false))
+}
+
+func TestReadyAgentFencesProvisioningAndExit(t *testing.T) {
+	s := NewWithHost("127.0.0.1", 0, "")
+	s.activeSettings = &sessionsettings.SessionSettings{Session: sessionsettings.SessionMeta{AgentType: "codex-acp"}}
+	s.status = StatusProvisioning
+	s.agentExited = make(chan struct{})
+	agent, generation := s.ReadyAgent()
+	require.Empty(t, agent)
+	require.Nil(t, generation)
+	require.True(t, s.publishAgentReady(t.Context()))
+	agent, generation = s.ReadyAgent()
+	require.Equal(t, "codex-acp", agent)
+	require.True(t, generation == s.agentExited)
+	s.recordAgentExit(nil)
+	agent, generation = s.ReadyAgent()
+	require.Empty(t, agent)
+	require.Nil(t, generation)
 }

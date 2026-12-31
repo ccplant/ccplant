@@ -48,7 +48,7 @@ func (w *directRuntimeWorker) lifecycle(ctx context.Context, cmd core.Command) i
 		if status == "paused" {
 			return 204
 		}
-		if status != StatusReady || ref.Operation == "suspend" && w.localStatus(ctx) == "running" {
+		if status != StatusReady || ref.Operation == "suspend" && !w.confirmIdle(ctx) {
 			return 503
 		}
 		if old.Session.AgentType == "claude-acp" || old.Session.AgentType == "codex-acp" {
@@ -66,6 +66,11 @@ func (w *directRuntimeWorker) lifecycle(ctx context.Context, cmd core.Command) i
 		var before os.FileInfo
 		if ref.Operation == "suspend" && old.Session.AgentType == "codex-acp" {
 			before, unprompted = w.unpromptedConversation(ctx, history)
+		}
+		// The checkpoint and thread probe can outlive the idle period.
+		// Explicit pause is also used for a user-requested restart.
+		if ref.Operation == "suspend" && !w.confirmIdle(ctx) {
+			return http.StatusServiceUnavailable
 		}
 		if s.pauseAgent(ctx) != nil {
 			return http.StatusInternalServerError

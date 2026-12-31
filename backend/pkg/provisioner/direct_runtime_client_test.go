@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -793,5 +794,124 @@ func TestDirectRuntimeSandboxDomainRead(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Fatal("expected only current authorized read")
+	}
+}
+
+func TestDirectRuntimeSuspensionRequiresLocalIdle(t *testing.T) {
+	for _, tt := range []struct {
+		name, agent, terminals, query string
+		wantStatus                    int
+		backup, parked                bool
+	}{
+		{name: "agent busy", agent: "running", wantStatus: http.StatusConflict},
+		{name: "agent unknown", wantStatus: http.StatusConflict},
+		{name: "terminal busy", agent: "stable", terminals: `{"result":{"terminals":[{"state":"live","status":{"state":"working"}}]}}`, wantStatus: http.StatusConflict},
+		{name: "terminal status unavailable", agent: "stable", terminals: `{"error":{}}`, wantStatus: http.StatusConflict},
+		{name: "unknown live terminal", agent: "stable", terminals: `{"result":{"terminals":[{"state":"live","status":{"state":"unknown"}}]}}`, wantStatus: http.StatusConflict},
+		{name: "new turn during backup", agent: "change", backup: true, wantStatus: http.StatusConflict},
+		{name: "idle", agent: "stable", backup: true, parked: true, wantStatus: http.StatusNoContent},
+		{name: "template while busy", agent: "running", query: "snapshot_id=tpl_1", backup: true, wantStatus: http.StatusNoContent},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("TMPDIR", dir)
+			t.Setenv("AGENTAPI_AGENT_TYPE", "codex-acp")
+			t.Setenv("AGENTAPI_SESSION_ID", "")
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("CCPLANT_BINARY_PATH", filepath.Join(dir, "backup"))
+			for file, script := range map[string]string{
+				"backup": `touch "$TMPDIR/saved"`,
+				"hc":     `if [ "$1" = "ls" ]; then echo '{"terminals":[]}'; fi`,
+			} {
+				if err := os.WriteFile(filepath.Join(dir, file), []byte("#!/bin/sh\n"+script+"\n"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			saved := filepath.Join(dir, "saved")
+			var status atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/status":
+					_ = json.NewEncoder(w).Encode(StatusResponse{Status: StatusReady})
+				case "/agent/status":
+					current := tt.agent
+					if current == "change" {
+						current = "stable"
+						if _, err := os.Stat(saved); err == nil {
+							current = "running"
+						}
+					}
+					_ = json.NewEncoder(w).Encode(map[string]string{"status": current})
+				case "/herdr/rpc":
+					reply := tt.terminals
+					if reply == "" {
+						reply = `{"result":{"terminals":[]}}`
+					}
+					_, _ = w.Write([]byte(reply))
+				case "/internal/session-runtime/public/frames":
+					var response struct {
+						Frames []core.ResponseFrame `json:"frames"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&response); err != nil || len(response.Frames) != 1 {
+						t.Errorf("invalid frames: %v", err)
+						return
+					}
+					status.Store(int32(response.Frames[0].Status))
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+				}
+			}))
+			defer server.Close()
+			worker := directRuntimeWorker{cfg: &sessionsettings.ParentRuntimeConfig{Endpoint: server.URL, SessionID: "public", Generation: 1}, client: server.Client(), agentURL: server.URL + "/agent", provisionerURL: server.URL}
+			query := tt.query
+			if query == "" {
+				query = "park_herdr=true"
+			}
+			worker.executeRequest(t.Context(), core.Command{ID: "checkpoint", Method: http.MethodPost, Path: "/internal/checkpoint-session-state", RawQuery: query})
+			if got := int(status.Load()); got != tt.wantStatus {
+				t.Fatalf("checkpoint status = %d, want %d", got, tt.wantStatus)
+			}
+			for file, want := range map[string]bool{saved: tt.backup, herdrParkMarkerPath(): tt.parked} {
+				if _, err := os.Stat(file); (err == nil) != want || err != nil && !os.IsNotExist(err) {
+					t.Fatalf("expected %s present=%v, stat error %v", file, want, err)
+				}
+			}
+		})
+	}
+}
+
+func TestSuspendRetryAfterParkRechecksTerminals(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	t.Setenv("PATH", dir)
+	if err := os.WriteFile(herdrParkMarkerPath(), []byte("parked\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/status":
+			_, _ = w.Write([]byte(`{"status":"ready"}`))
+		case "/agent/status":
+			_, _ = w.Write([]byte(`{"status":"stable"}`))
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	defer server.Close()
+	worker := directRuntimeWorker{client: server.Client(), agentURL: server.URL + "/agent", provisionerURL: server.URL}
+	for _, tc := range []struct {
+		list string
+		idle bool
+	}{
+		{`{"terminals":[{"state":"live"}]}`, false},
+		{`{}`, false},
+		{`{"terminals":[]}`, true},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "hc"), []byte("#!/bin/sh\necho '"+tc.list+"'\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if worker.confirmIdle(t.Context()) != tc.idle {
+			t.Errorf("unexpected result for %s", tc.list)
+		}
 	}
 }

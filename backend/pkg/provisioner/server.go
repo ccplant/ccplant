@@ -944,9 +944,24 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// ReadyAgent returns the provisioned agent and a unique exit channel for its
+// generation. An autosave from a replaced process must never commit.
+func (s *Server) ReadyAgent() (string, <-chan struct{}) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.status != StatusReady || s.processExited {
+		return "", nil
+	}
+	return s.currentAgentTypeLocked(), s.agentExited
+}
+
 func (s *Server) currentAgentType() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.currentAgentTypeLocked()
+}
+
+func (s *Server) currentAgentTypeLocked() string {
 	if s.activeSettings != nil && strings.TrimSpace(s.activeSettings.Session.AgentType) != "" {
 		return s.activeSettings.Session.AgentType
 	}

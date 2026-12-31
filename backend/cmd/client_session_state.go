@@ -85,13 +85,23 @@ func runBackupSessionState(_ *cobra.Command, _ []string) error {
 		token = runtime.Token
 	}
 	if volumePath := strings.TrimSpace(os.Getenv("AGENTAPI_SESSION_STATE_VOLUME_PATH")); volumePath != "" {
-		if err := writeSessionStateVolume(volumePath, agentType, readACPSessionID(cwd), home, cwd); err != nil {
+		acpID, err := sessionstate.ReadSessionID(cwd)
+		if err != nil {
 			return err
 		}
 		if snapshotID := strings.TrimSpace(os.Getenv("AGENTAPI_SESSION_TEMPLATE_SNAPSHOT_ID")); snapshotID != "" {
-			return uploadVolumeTemplateSnapshot(proxy, token, id, snapshotID, volumePath, runtime)
+			// Pin the complete snapshot before releasing the volume lock. An
+			// autosave can replace the path while the template is uploading.
+			archive, err := openVolumeArchive(volumePath, func(w io.Writer) error {
+				return sessionstate.Pack(w, agentType, acpID, home, cwd)
+			})
+			if err != nil {
+				return err
+			}
+			defer func() { _ = archive.Close() }()
+			return uploadVolumeTemplateSnapshot(proxy, token, id, snapshotID, archive, runtime)
 		}
-		return nil
+		return writeSessionStateVolume(volumePath, agentType, acpID, home, cwd)
 	}
 	client := sessionStateHTTPClient()
 	strict := os.Getenv("AGENTAPI_REQUIRE_SESSION_STATE_BACKUP") == "1"
@@ -199,15 +209,11 @@ func sessionRestoreCompletedInDir(dir, sessionID string) (bool, error) {
 	return len(matches) == 1, err
 }
 
-func uploadVolumeTemplateSnapshot(proxy, token, runtimeID, snapshotID, path string, runtime ...*sessionsettings.ParentRuntimeConfig) error {
+func uploadVolumeTemplateSnapshot(proxy, token, runtimeID, snapshotID string, archive io.Reader, runtime ...*sessionsettings.ParentRuntimeConfig) error {
 	if !strings.HasPrefix(snapshotID, "tpl_") {
 		return fmt.Errorf("invalid template snapshot ID")
 	}
-	archive, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = archive.Close() }()
+	var err error
 	target := proxy + "/internal/session-state/" + url.PathEscape(runtimeID) + "?snapshot_id=" + url.QueryEscape(snapshotID)
 	if len(runtime) > 0 && runtime[0] != nil {
 		target, err = runtime[0].PersistenceURL(snapshotID)
@@ -234,12 +240,28 @@ func uploadVolumeTemplateSnapshot(proxy, token, runtimeID, snapshotID, path stri
 }
 
 func writeSessionStateVolume(path, agentType, acpSessionID, home, cwd string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	pack := sessionstate.Pack
+	if volumeHoldsWorkspace(path, cwd) && strings.TrimSpace(os.Getenv("AGENTAPI_SESSION_TEMPLATE_SNAPSHOT_ID")) == "" {
+		pack = sessionstate.PackConversation
+	}
+	return publishVolumeArchive(path, func(w io.Writer) error { return pack(w, agentType, acpSessionID, home, cwd) })
+}
+
+func publishVolumeArchive(path string, write func(io.Writer) error) error {
+	archive, err := openVolumeArchive(path, write)
+	if err != nil {
 		return err
+	}
+	return archive.Close()
+}
+
+func openVolumeArchive(path string, write func(io.Writer) error) (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
 	}
 	release, err := sessionstate.LockVolume(filepath.Dir(path))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer release()
 	if err := sessionstate.RemoveStaleVolumeTemps(filepath.Dir(path)); err != nil {
@@ -247,29 +269,28 @@ func writeSessionStateVolume(path, agentType, acpSessionID, home, cwd string) er
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), sessionstate.VolumeTempPattern)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	tmpName := tmp.Name()
 	defer func() { _ = os.Remove(tmpName) }()
-	pack := sessionstate.Pack
-	if volumeHoldsWorkspace(path, cwd) && strings.TrimSpace(os.Getenv("AGENTAPI_SESSION_TEMPLATE_SNAPSHOT_ID")) == "" {
-		pack = sessionstate.PackConversation
-	}
-	if err := pack(tmp, agentType, acpSessionID, home, cwd); err != nil {
+	if err := write(tmp); err != nil {
 		_ = tmp.Close()
-		return err
+		return nil, err
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		return err
+		return nil, err
 	}
 	if err := tmp.Close(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := os.Chmod(tmpName, 0o600); err != nil {
-		return err
+		return nil, err
 	}
-	return os.Rename(tmpName, path)
+	if err := os.Rename(tmpName, path); err != nil {
+		return nil, err
+	}
+	return os.Open(path)
 }
 
 func volumeHoldsWorkspace(archivePath, cwd string) bool {
