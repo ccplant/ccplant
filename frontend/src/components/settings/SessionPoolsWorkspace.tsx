@@ -58,11 +58,10 @@ function LogPanel({ target, result, onClose }: { target: string; result: Session
 interface SessionPoolsWorkspaceProps {
   scope?: 'system' | 'team'
   scopeId?: string
-  showHeader?: boolean
   client?: ReturnType<typeof createCurrentDeploymentAgentAPIProxyClient>
 }
 
-export function SessionPoolsWorkspace({ scope = 'system', scopeId = '', showHeader = true, client: providedClient }: SessionPoolsWorkspaceProps) {
+export function SessionPoolsWorkspace({ scope = 'system', scopeId = '', client: providedClient }: SessionPoolsWorkspaceProps) {
   const defaultClient = useMemo(() => createCurrentDeploymentAgentAPIProxyClient(), [])
   const client = providedClient ?? defaultClient
   const [managers, setManagers] = useState<ClusterSessionManager[]>([])
@@ -285,7 +284,7 @@ export function SessionPoolsWorkspace({ scope = 'system', scopeId = '', showHead
 
   return (
     <>
-      {showHeader && <SettingsPageHeader
+      <SettingsPageHeader
         title={scope === 'team' ? 'チームの Session Pools' : 'Session Pools'}
         description={scope === 'team'
           ? 'このチームが所有する Logical Pool、Session Manager、供給設定、利用権限を管理します。'
@@ -295,7 +294,7 @@ export function SessionPoolsWorkspace({ scope = 'system', scopeId = '', showHead
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> 更新
           </button>
         }
-      />}
+      />
 
       {error && (
         <div role="alert" className="mb-5 rounded-lg border border-red-200 bg-red-50 p-4 dark:border-red-800 dark:bg-red-900/20">

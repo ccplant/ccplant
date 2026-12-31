@@ -2358,6 +2358,13 @@ scenarios:
     tag: "@settings-pools-scope"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.settings.pools-legacy
+    category: settings
+    description: /pools のスコープ復元、所属外の拒否、履歴、未保存変更と管理画面の分離を検証する
+    kind: playwright
+    tag: "@settings-pools-legacy"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.settings.storage-edit
     category: settings
     description: 個人・チーム設定とプロファイルからStorageを管理し、プロファイルでマウントとセッション情報の保存先を設定する
