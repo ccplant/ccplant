@@ -2,11 +2,14 @@ package repositories
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 )
+
+var ErrWorkspaceSnapshotsDisabled = errors.New("workspace snapshots are disabled")
 
 // SessionResumePreparer persists parent-owned settings needed to recreate a
 // suspended workload. Stock runners receive these settings directly from the

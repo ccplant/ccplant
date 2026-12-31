@@ -10,6 +10,7 @@ import { createAgentAPIProxyClientFromStorage, AgentAPIProxyError, ProxySessionS
 import { createACPServerClientFromStorage, ACPServerSession } from '../../lib/acp-server-client'
 import { getACPServerEnabled } from '../../types/settings'
 import { useSessionsStatusStream } from '../hooks/useSessionsStatusStream'
+import { workspaceSaveError } from '../../lib/workspace-save-error'
 import { formatDate, formatRelativeTime } from '../../utils/timeUtils'
 import { truncateText } from '../../utils/textUtils'
 import { useTeamScope } from '../../contexts/TeamScopeContext'
@@ -130,6 +131,7 @@ export default function SessionListView({ tagFilters, onSessionsUpdate, creating
   const [showHiddenSessions, setShowHiddenSessions] = useState(false)
   const [openAnnotationMenuId, setOpenAnnotationMenuId] = useState<string | null>(null)
   const [expandedErrorSessionId, setExpandedErrorSessionId] = useState<string | null>(null)
+  const [templateError, setTemplateError] = useState<string | null>(null)
   const [templateTarget, setTemplateTarget] = useState<Session | null>(null)
   const [templateName, setTemplateName] = useState('')
   const [templateDescription, setTemplateDescription] = useState('')
@@ -406,6 +408,7 @@ export default function SessionListView({ tagFilters, onSessionsUpdate, creating
   const openTemplateDialog = (session: Session) => {
     const suggested = getSessionAnnotations(session).description || session.tags?.repository || `Session ${session.session_id.slice(0, 8)}`
     setOpenAnnotationMenuId(null)
+    setTemplateError(null)
     setTemplateTarget(session)
     setTemplateName(suggested)
     setTemplateDescription('')
@@ -417,13 +420,14 @@ export default function SessionListView({ tagFilters, onSessionsUpdate, creating
     try {
       setSuspendingSession(templateTarget.session_id)
       setError(null)
+      setTemplateError(null)
       await agentAPI.saveSessionAsWorkspace(templateTarget.session_id, templateName.trim(), templateDescription.trim())
       setSessions(current => current.filter(item => item.session_id !== templateTarget.session_id))
       setTemplateTarget(null)
       setSuccess('ワークスペースとして保存しました')
       setTimeout(() => setSuccess(null), 3000)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'ワークスペースの保存に失敗しました')
+      setTemplateError(workspaceSaveError(err))
     } finally {
       setSuspendingSession(null)
     }
@@ -1350,6 +1354,7 @@ export default function SessionListView({ tagFilters, onSessionsUpdate, creating
               <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
                 保存後、このセッションは終了して一覧から消えます。保存したワークスペースは専用画面から何度でも使用できます。
               </div>
+              {templateError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{templateError}</p>}
             </div>
             <div className="flex justify-end gap-2 border-t border-gray-200 bg-gray-50 px-5 py-3 dark:border-gray-700 dark:bg-gray-900">
               <button type="button" onClick={() => setTemplateTarget(null)} disabled={Boolean(suspendingSession)} className="rounded-md px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-200 disabled:opacity-50 dark:text-gray-300 dark:hover:bg-gray-800">キャンセル</button>

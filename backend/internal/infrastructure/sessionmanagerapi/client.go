@@ -411,7 +411,11 @@ func (c *Client) SuspendSession(ctx context.Context, id string) error {
 }
 
 func (c *Client) CreateSessionContextSnapshot(ctx context.Context, sessionID, snapshotID string) error {
-	return c.do(ctx, http.MethodPost, "/sessions/"+url.PathEscape(sessionID)+"/context-snapshots/"+url.PathEscape(snapshotID), nil, nil)
+	err := c.do(ctx, http.MethodPost, "/sessions/"+url.PathEscape(sessionID)+"/context-snapshots/"+url.PathEscape(snapshotID), nil, nil)
+	if isHTTPStatus(err, http.StatusNotImplemented) {
+		return portrepos.ErrWorkspaceSnapshotsDisabled
+	}
+	return err
 }
 
 func (c *Client) DeleteSessionContextSnapshot(ctx context.Context, snapshotID string) error {

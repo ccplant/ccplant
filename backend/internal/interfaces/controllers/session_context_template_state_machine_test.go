@@ -375,3 +375,17 @@ func TestManagerSnapshotGrantBinding(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkspaceSnapshotFailureStatus(t *testing.T) {
+	for _, transport := range []string{"", repositories.SessionRouteTransportDirectRuntime} {
+		for status, want := range map[int]int{501: 422, 500: 503, 503: 503} {
+			tunnel := &contextTemplateTunnel{response: &http.Response{StatusCode: status, Status: http.StatusText(status), Body: http.NoBody}}
+			c := &SessionController{esmControlTunnel: tunnel}
+			err := c.manageTunneledContextSnapshot(context.Background(), &repositories.SessionRoute{Transport: transport}, "tpl_snapshot", http.MethodPost)
+			got := workspaceSnapshotError(err).(*echo.HTTPError)
+			if got.Code != want || (want == 422 && got.Message != "template_unsupported") {
+				t.Errorf("transport=%q upstream=%d: %v", transport, status, got)
+			}
+		}
+	}
+}
