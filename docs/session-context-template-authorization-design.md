@@ -45,7 +45,7 @@
 | 入口と主体 | 移行前の判定 | 発行と消費 | 回帰テスト |
 |---|---|---|---|
 | 個人・チームの両 API での一覧、取得、編集、削除 | 認証と所有範囲 | AuthorizeWorkspaceList → Scope/Allows、AuthorizeWorkspace → Matches、更新・削除時の UID と版の条件 | TestWorkspaceAuthorization、TestUpdateWorkspaceReplacesTags、TestKubernetesSessionContextTemplateRepositoryCRUD |
-| 本人・所属チームの templateize、workspace 保存、復旧 | 元セッションの変更権限 | Create → createWorkspace、finalizeWorkspaceReservation、rollbackWorkspaceReservation | TestRecoverPendingContextTemplatePublishesRouteBeforeReady |
+| 本人・所属チームの templateize、workspace 保存、復旧 | 元セッションの変更権限 | Create → createWorkspace、finalizeWorkspaceReservation、rollbackWorkspaceReservation | TestSaveWorkspaceKeepsSource、TestRecoverPendingContextTemplateForLegacyTombstone |
 | Claude import、src_session_id | セッション作成、所有範囲、元セッションの参照 | Import または Create と Use → 保存、起動 | TestWorkspaceAuthorization、TestResolveStartWorkspaceRejectsConflictingSources |
 | /start と dry-run、委任起動 | セッション作成と復元先 | selector が選んだ Use の版を Get と照合し、LaunchGrant を checkWorkspaceLaunch と recordContextTemplateUse で照合 | TestWorkspaceSelectorRejectsChangedVersion、TestWorkspaceLaunchGrantBindsRequestDestinationAndVersion |
 | Manager の template-snapshots PUT / GET | Manager 認証と runtime route | authorizeManagerSnapshot → saveTemplateSnapshot / loadTemplateSnapshot。PUT は preparing の元セッション、GET は割当済み ready のみ | TestManagerTemplateSnapshotBindsWorkspaceToSessionRoute、TestManagerSnapshotGrantBinding |

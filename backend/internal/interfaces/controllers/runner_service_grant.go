@@ -12,8 +12,9 @@ type registerRunnerOp struct{}
 type retireRunnerOp struct{}
 type pollRunnerOp struct{}
 type heartbeatRunnerOp struct{}
+type recoverRunnerOp struct{}
 type runnerServiceGrant[O interface {
-	registerRunnerOp | retireRunnerOp | pollRunnerOp | heartbeatRunnerOp
+	registerRunnerOp | retireRunnerOp | pollRunnerOp | heartbeatRunnerOp | recoverRunnerOp
 }] struct {
 	op                O
 	request           *http.Request
@@ -42,6 +43,10 @@ func (g runnerServiceGrant[O]) matches(req *http.Request, r *core.Runner) bool {
 		if r.Status != core.RunnerIdle && r.Status != core.RunnerClaiming && r.Status != core.RunnerRunning {
 			return false
 		}
+	case recoverRunnerOp:
+		if req.Method != http.MethodPost || r.Status != core.RunnerRunning {
+			return false
+		}
 	}
 	return r.Pool != "" && len(req.Header.Values("X-Session-Runner-ID")) == 1 && len(req.Header.Values("X-Session-Manager-ID")) == 0 && req.Header.Get("X-Session-Runner-ID") == r.ID && verifySessionRunnerToken(r.TokenHash, bearerToken(req))
 }
@@ -52,24 +57,51 @@ func (c *SessionPoolController) runnerSupply(ctx context.Context, r *core.Runner
 
 func (c *SessionPoolController) runnerSupplyForAllocation(ctx context.Context, r *core.Runner, credential string, poll bool, requirements map[string]string) bool {
 	manager, err := c.store.GetManager(ctx, r.ManagerID)
-	if err != nil || manager.ID != r.ManagerID || !manager.Enabled || manager.Draining || manager.ConnectionTokenHash != credential {
-		return false
+	return err == nil && manager != nil && manager.ConnectionTokenHash == credential &&
+		c.checkRunnerSupply(ctx, r, manager, poll, requirements) == nil
+}
+
+// Recovery distinguishes a temporary control-plane outage from a revoked
+// assignment. Existing registration and claim callers deny either failure.
+func (c *SessionPoolController) checkRunnerSupply(ctx context.Context, r *core.Runner, manager *core.Manager, poll bool, requirements map[string]string) error {
+	if manager.ID != r.ManagerID || !manager.Enabled || manager.Draining {
+		return core.ErrUnauthorized
 	}
 	if poll {
-		available := core.ManagerAvailable(manager, sessionManagerHeartbeatTTL, c.now())
+		// Only recovery accepts a running runner. Its existing assignment
+		// requires a live manager, even when new allocations are blocked.
+		recovering := r.Status == core.RunnerRunning
+		available := core.ManagerHeartbeatFresh(manager, sessionManagerHeartbeatTTL, c.now()) && (recovering || !manager.AllocationBlocked)
 		if c.liveness != nil {
-			available, err = core.AllocationReady(ctx, c.liveness, manager.ID)
+			var err error
+			if recovering {
+				available, err = c.liveness.IsManagerConnected(ctx, manager.ID)
+			} else {
+				available, err = core.AllocationReady(ctx, c.liveness, manager.ID)
+			}
+			if err != nil {
+				return err
+			}
 		}
-		if err != nil || !available {
-			return false
+		if !available {
+			return echo.ErrServiceUnavailable
 		}
 	}
 	pool, err := c.store.GetLogicalPool(ctx, r.Pool)
-	if err != nil || pool.Name != r.Pool || !pool.Enabled || !core.NativeIsolationMatches(pool.Labels, manager) || !core.NativeIsolationMatches(requirements, manager) {
-		return false
+	if err != nil {
+		return err
+	}
+	if pool == nil || pool.Name != r.Pool || !pool.Enabled || !core.NativeIsolationMatches(pool.Labels, manager) || !core.NativeIsolationMatches(requirements, manager) {
+		return core.ErrUnauthorized
 	}
 	supplier, err := c.store.GetPoolSupplier(ctx, r.ManagerID, r.Pool)
-	return err == nil && supplier.Pool == r.Pool && supplier.ManagerID == r.ManagerID && supplier.Enabled && !supplier.Draining
+	if err != nil {
+		return err
+	}
+	if supplier == nil || supplier.Pool != r.Pool || supplier.ManagerID != r.ManagerID || !supplier.Enabled || supplier.Draining {
+		return core.ErrUnauthorized
+	}
+	return nil
 }
 
 func (c *SessionPoolController) withRunnerPool(ctx context.Context, pool string, action func(context.Context) error) error {

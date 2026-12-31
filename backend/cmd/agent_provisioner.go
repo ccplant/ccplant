@@ -147,8 +147,14 @@ func runAgentProvisioner(cmd *cobra.Command, args []string) error {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sigCh)
+	autosaveCtx, stopAutosave := context.WithCancel(ctx)
+	defer stopAutosave()
+	if path := strings.TrimSpace(os.Getenv("AGENTAPI_SESSION_STATE_VOLUME_PATH")); path != "" {
+		go runVolumeAutosave(autosaveCtx, path, srv.ReadyAgent)
+	}
 	go func() {
 		sig := <-sigCh
+		stopAutosave()
 		log.Printf("[PROVISIONER] Received signal %s; preparing persistent session for termination", sig)
 		if strings.TrimSpace(os.Getenv("AGENTAPI_SESSION_STATE_VOLUME_PATH")) != "" {
 			terminationCtx, terminationCancel := context.WithTimeout(context.Background(), 25*time.Second)

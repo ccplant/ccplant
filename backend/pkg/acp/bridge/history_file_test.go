@@ -315,3 +315,36 @@ func TestConfigOptionsRetainBooleanAndRecommendationInHistory(t *testing.T) {
 		t.Fatalf("restored config update = %s, want %s", event.Params.Update, update)
 	}
 }
+
+func TestHistoryRecoveryKeepsNextEventAfterUnterminatedTail(t *testing.T) {
+	large := `{"jsonrpc":"2.0","id":1,"result":"` + strings.Repeat("x", 256*1024) + `"}`
+	for _, tc := range []struct {
+		name, tail string
+		want       int
+	}{
+		{"complete", large, 1},
+		{"interrupted", large + "\n" + `{"result":`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "history.jsonl")
+			if err := os.WriteFile(path, []byte(tc.tail), 0600); err != nil {
+				t.Fatal(err)
+			}
+			b := restoredBridge(t)
+			if err := b.SetHistoryFile(path); err != nil {
+				t.Fatal(err)
+			}
+			if len(b.history) != tc.want || string(b.history[0]) != large {
+				t.Fatal("lost large event on recovery")
+			}
+			b.broadcast(jsonRPCMsg{JSONRPC: "2.0", Method: "after-recovery"})
+			next := restoredBridge(t)
+			if err := next.SetHistoryFile(path); err != nil {
+				t.Fatal(err)
+			}
+			if len(next.history) != tc.want+1 || !strings.Contains(string(next.history[tc.want]), "after-recovery") {
+				t.Fatal("first new event was merged into the interrupted line")
+			}
+		})
+	}
+}

@@ -686,6 +686,49 @@ func TestUnpromptedStatusOnlyForNewUnusedConversation(t *testing.T) {
 	check("")
 }
 
+func TestFirstPromptInvalidatesVolumeMarker(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "marker")
+	b := New(acp.NewClient(strings.NewReader(""), &bytes.Buffer{}, false), "thread", false, "", false)
+	if err := b.TrackUnprompted(path, false); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "thread" {
+		t.Fatalf("initial marker = %q, err = %v", data, err)
+	}
+	prompt := []acp.ContentBlock{{Type: "text", Text: "first"}}
+	// If clearing the marker fails, the prompt must not reach the adapter.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(path, "nonempty"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SendPrompt(json.RawMessage("1"), prompt); err == nil || b.UserPromptCount() != 0 {
+		t.Fatalf("prompt accepted with stale marker: %v", err)
+	}
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("thread"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SendPrompt(json.RawMessage("2"), prompt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("marker survived first prompt: %v", err)
+	}
+	if err := os.WriteFile(path, []byte("thread"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := New(nil, "thread", false, "", false).TrackUnprompted(path, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("marker survived successful session/load: %v", err)
+	}
+}
+
 func TestLatestSnapshotIncludesSubagentsFromEarlierTurns(t *testing.T) {
 	b := New(nil, "session-1", false, "", false)
 	b.broadcast(userPromptUpdate(t, "first prompt"))

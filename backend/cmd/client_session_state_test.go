@@ -21,7 +21,12 @@ func TestUploadVolumeTemplateSnapshotAuthenticatesRuntimeID(t *testing.T) {
 	if err := os.WriteFile(archive, []byte("state"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := uploadVolumeTemplateSnapshot(server.URL, "session-token", "runtime-session", "tpl_snapshot", archive); err != nil {
+	file, err := os.Open(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	if err := uploadVolumeTemplateSnapshot(server.URL, "session-token", "runtime-session", "tpl_snapshot", file); err != nil {
 		t.Fatal(err)
 	}
 	if gotPath != "/internal/session-state/runtime-session" || gotSnapshot != "tpl_snapshot" || gotAuth != "Bearer session-token" {

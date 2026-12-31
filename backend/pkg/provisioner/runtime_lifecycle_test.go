@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -60,7 +61,17 @@ func TestRuntimeSuspendCheckpointFailureKeepsAgentReady(t *testing.T) {
 	child, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	s.agentCancel = cancel
+	var busyAfterFirstCheck atomic.Bool
+	var checks atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/provisioner/herdr/rpc" {
+			if busyAfterFirstCheck.Load() && checks.Add(1) > 1 {
+				_, _ = w.Write([]byte(`{"result":{"terminals":[{"state":"live"}]}}`))
+			} else {
+				_, _ = w.Write([]byte(`{"result":{"terminals":[]}}`))
+			}
+			return
+		}
 		if r.URL.Path == "/provisioner/status" {
 			_, _ = w.Write([]byte(`{"status":"ready"}`))
 			return
@@ -77,9 +88,15 @@ func TestRuntimeSuspendCheckpointFailureKeepsAgentReady(t *testing.T) {
 	require.NoError(t, child.Err())
 	require.Equal(t, StatusReady, s.GetStatus())
 
+	t.Setenv("CCPLANT_BINARY_PATH", "/bin/true")
+	busyAfterFirstCheck.Store(true)
+	require.Equal(t, http.StatusServiceUnavailable, worker.lifecycle(t.Context(), cmd))
+	require.NoError(t, child.Err())
+	require.Equal(t, StatusReady, s.GetStatus())
+	busyAfterFirstCheck.Store(false)
+
 	// Both the successful checkpoint and a concurrent duplicate must yield
 	// the same internal acknowledgement consumed by runnerLifecycle.
-	t.Setenv("CCPLANT_BINARY_PATH", "/bin/true")
 	require.Equal(t, http.StatusNoContent, worker.lifecycle(t.Context(), cmd))
 	require.ErrorIs(t, child.Err(), context.Canceled)
 	require.Equal(t, Status("paused"), s.GetStatus())

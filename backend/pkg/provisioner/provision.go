@@ -294,12 +294,13 @@ func (s *Server) runProvisionWithConversation(parent context.Context, settings *
 	defer close(provisionDone)
 	processStarted := false
 	restoreMarked := false
+	protectVolume := protectedConversationVolume(settings)
 	defer func() {
 		if !processStarted {
 			cancel()
 			close(exited)
 		}
-		if !processStarted && !restoreMarked && !settings.RestartInPlace && !settings.Paused {
+		if (!processStarted || protectVolume) && !restoreMarked && !settings.RestartInPlace && !settings.Paused {
 			if err := os.WriteFile(abortedMarkerPath, []byte(time.Now().UTC().Format(time.RFC3339Nano)), 0o600); err != nil {
 				log.Printf("[PROVISIONER] Failed to record aborted provisioning for session %s: %v", settings.Session.ID, err)
 			}
@@ -386,6 +387,7 @@ func (s *Server) runProvisionWithConversation(parent context.Context, settings *
 
 	restoreSource := settings.Session.ResumeFrom
 	restoreRequired := restoreSource != "" || settings.Restart
+	resumeVolume := false
 	agentCWD := workdirRepoPath
 	restoredConnectionState := false
 	restoreCompleted := true
@@ -419,23 +421,29 @@ func (s *Server) runProvisionWithConversation(parent context.Context, settings *
 		}
 		restoreCWD := sessionRestoreDirectory(restoreSource, workdirRepoPath, settings.Repository != nil && strings.TrimSpace(settings.Repository.FullName) != "")
 		found, err := s.restoreSessionState(ctx, restoreSource, restoreCWD, settings.WorkspaceKept, settings.ParentRuntime)
+		// A replacement pod may have an explicit ResumeFrom or may infer it
+		// from the public session ID. Never substitute a live thread for a
+		// missing template, an unreadable archive, or another session.
+		if err == nil && protectVolume && restoreSource == settings.Session.ID && settings.WorkspaceKept {
+			resumeVolume, unprompted, err = volumeConversationState(restoreCWD, settings, found)
+		}
 		if ignoreStartupRestoreFailure(settings, err, found, restoreRequired) {
 			log.Printf("[PROVISIONER] Session state restore failed while auto-suspend is enabled; continuing with fresh state: %v", sessionRestoreFailure(err, found, restoreSource))
 			restoreRequired = false
-		} else if errors.Is(err, errSessionStateBackendUnavailable) && !settings.Restart {
+		} else if errors.Is(err, errSessionStateBackendUnavailable) && !settings.Restart && !protectVolume {
 			restoreCompleted = false
 			log.Printf("[PROVISIONER] Session state restore skipped; continuing without persisted state: %v", err)
 		} else if err != nil {
 			s.setStatus(StatusError, fmt.Sprintf("session state restore failed: %v", err))
 			return
-		} else if !found && restoreRequired {
+		} else if !found && restoreRequired && !resumeVolume {
 			s.setStatus(StatusError, fmt.Sprintf("session state restore failed: snapshot %s was not found", restoreSource))
 			return
-		} else if found {
+		} else if found || resumeVolume {
 			// A snapshot can contain a repo/ directory even without a configured
 			// repository. Start beside the restored .acp-session-id in that case.
 			agentCWD = restoreCWD
-			restoredConnectionState = true
+			restoredConnectionState = found
 			log.Printf("[PROVISIONER] Restored persisted ACP state for proxy session %s from %s", settings.Session.ID, restoreSource)
 		}
 		if restoreCompleted {
@@ -445,12 +453,18 @@ func (s *Server) runProvisionWithConversation(parent context.Context, settings *
 			}
 		}
 	}
-	if restoreCompleted {
+	markRestored := func() bool {
 		if err := os.WriteFile(markerPath, []byte(time.Now().UTC().Format(time.RFC3339Nano)), 0o600); err != nil {
 			s.setStatus(StatusError, fmt.Sprintf("failed to record session restore completion: %v", err))
-			return
+			return false
 		}
 		restoreMarked = true
+		return true
+	}
+	// A volume restore is not complete until the adapter accepts the saved
+	// conversation. Do not let a failed launch overwrite the recovery point.
+	if restoreCompleted && !protectVolume && !markRestored() {
+		return
 	}
 
 	if settings.Restart {
@@ -528,7 +542,7 @@ func (s *Server) runProvisionWithConversation(parent context.Context, settings *
 		return
 	}
 
-	if err := persistModelConnectionIdentity(settings, compileOpts.OutputDir, restoreRequired || restoredConnectionState); err != nil {
+	if err := prepareConnectionIdentity(settings, compileOpts.OutputDir, restoreRequired || restoredConnectionState, resumeVolume && !restoredConnectionState); err != nil {
 		s.setStatus(StatusError, err.Error())
 		return
 	}
@@ -639,7 +653,7 @@ func (s *Server) runProvisionWithConversation(parent context.Context, settings *
 		agentEnv = mergeEnv(agentEnv, map[string]string{"HC_TERMINAL_ID": parentID})
 		log.Printf("[PROVISIONER] Herdr notifications will be delivered through parent terminal %s", parentID)
 	}
-	if !unprompted && shouldRequireConversationResume(settings) {
+	if !unprompted && (resumeVolume || shouldRequireConversationResume(settings)) {
 		agentArgs = append([]string{agentArgs[0], "--require-resume"}, agentArgs[1:]...)
 	}
 	if settings.Startup.CommandWrapperTemplate != "" {
@@ -733,9 +747,16 @@ func (s *Server) runProvisionWithConversation(parent context.Context, settings *
 		return
 	}
 	log.Printf("[PROVISIONER] agentapi is ready")
+	if restoreCompleted && protectVolume && !markRestored() {
+		cancel()
+		<-agentDone
+		return
+	}
 
 	// ── Step 9: send initial message ─────────────────────────────────────────
-	if settings.InitialMessage != "" && !settings.Restart {
+	// Never replay a potentially side-effecting initial prompt on volume
+	// recovery, even if the old pod died before writing its sent marker.
+	if settings.InitialMessage != "" && !settings.Restart && !resumeVolume {
 		s.setPhase("provision:send-initial-message")
 		log.Printf("[PROVISIONER] Sending initial message")
 		agentType := settings.Session.AgentType
@@ -899,8 +920,32 @@ func shouldImplicitlyRestoreSessionState(settings *sessionsettings.SessionSettin
 	return settings != nil && settings.Session.PersistenceEnabled && strings.TrimSpace(os.Getenv("AGENTAPI_NATIVE_SESSION_ROOT")) == ""
 }
 
+func protectedConversationVolume(settings *sessionsettings.SessionSettings) bool {
+	return settings != nil && (settings.Session.AgentType == "claude-acp" || settings.Session.AgentType == "codex-acp") &&
+		strings.TrimSpace(os.Getenv("AGENTAPI_SESSION_STATE_VOLUME_PATH")) != ""
+}
+
+// An empty Codex shutdown checkpoint still requires connection checks and
+// initial-message suppression. Only the requirement to load a rollout differs.
+func volumeConversationState(cwd string, settings *sessionsettings.SessionSettings, restored bool) (resume, unprompted bool, err error) {
+	agentType := settings.Session.AgentType
+	volume := strings.TrimSpace(os.Getenv("AGENTAPI_SESSION_STATE_VOLUME_PATH"))
+	unprompted = !settings.Restart && agentType == "codex-acp" && sessionstate.UnpromptedCodex(volume, runtimeHome, cwd)
+	if restored || unprompted {
+		return true, unprompted, nil
+	}
+	// Before the first checkpoint both the ID and transcript can survive on
+	// the PVC. An ID alone does not establish that a rollout exists.
+	id, err := sessionstate.ReadSessionID(cwd)
+	if err != nil || id == "" {
+		return false, false, err
+	}
+	resume, err = sessionstate.HasTranscript(runtimeHome, agentType, id)
+	return resume, false, err
+}
+
 func ignoreStartupRestoreFailure(settings *sessionsettings.SessionSettings, restoreErr error, found, required bool) bool {
-	if settings == nil || settings.Restart || settings.Session.AutoSuspendEnabled == nil || !*settings.Session.AutoSuspendEnabled {
+	if settings == nil || settings.Restart || protectedConversationVolume(settings) || settings.Session.AutoSuspendEnabled == nil || !*settings.Session.AutoSuspendEnabled {
 		return false
 	}
 	if restoreErr == nil && (found || !required) {
@@ -959,9 +1004,18 @@ func sessionRestoreDirectory(source, repo string, hasRepository bool) string {
 	if hasRepository {
 		return repo
 	}
-	if strings.HasPrefix(source, "tpl_") {
-		if info, err := os.Lstat(repo); err == nil && info.IsDir() {
+	if info, err := os.Lstat(repo); err == nil && info.IsDir() {
+		if strings.HasPrefix(source, "tpl_") {
 			return repo
+		}
+		// Sessions without a configured repository may still have started
+		// inside repo/. Resume beside the live marker if the root has none.
+		if os.Getenv("AGENTAPI_SESSION_STATE_VOLUME_PATH") != "" {
+			_, rootErr := os.Lstat(filepath.Join(filepath.Dir(repo), ".acp-session-id"))
+			marker, err := os.Lstat(filepath.Join(repo, ".acp-session-id"))
+			if os.IsNotExist(rootErr) && err == nil && marker.Mode().IsRegular() {
+				return repo
+			}
 		}
 	}
 	return filepath.Dir(repo)
@@ -988,7 +1042,12 @@ func (s *Server) restoreSessionState(ctx context.Context, sourceID, cwd string, 
 			return false, err
 		} else {
 			defer func() { _ = archive.Close() }()
-			if err := unpack(archive, runtimeHome, cwd); err != nil {
+			if keepWorkspace {
+				err = sessionstate.UnpackVolume(archive, runtimeHome, cwd)
+			} else {
+				err = unpack(archive, runtimeHome, cwd)
+			}
+			if err != nil {
 				return false, err
 			}
 			return true, nil

@@ -461,10 +461,12 @@ const UnreadyRunnerInstance = "runner-unready"
 // Heartbeat health is derived at scheduling time so a recovered manager becomes
 // eligible again without mutating its configured weight or enabled state.
 func ManagerAvailable(manager *Manager, heartbeatTTL time.Duration, now time.Time) bool {
-	if manager == nil || !manager.Enabled || manager.Draining {
-		return false
-	}
-	if manager.AllocationBlocked {
+	return manager != nil && manager.Enabled && !manager.Draining && !manager.AllocationBlocked && ManagerHeartbeatFresh(manager, heartbeatTTL, now)
+}
+
+// ManagerHeartbeatFresh checks the persisted lease independently of scheduling eligibility.
+func ManagerHeartbeatFresh(manager *Manager, heartbeatTTL time.Duration, now time.Time) bool {
+	if manager == nil {
 		return false
 	}
 	if heartbeatTTL <= 0 {

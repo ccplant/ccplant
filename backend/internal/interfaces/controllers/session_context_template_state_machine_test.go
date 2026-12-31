@@ -92,67 +92,85 @@ func (r *contextTemplateStateRepo) Delete(context.Context, *entities.SessionCont
 }
 
 type contextTemplateRouteRepo struct {
-	saved   *repositories.SessionRoute
-	saveErr error
+	repositories.SessionRouteRepository
+	route *repositories.SessionRoute
 }
 
-func (r *contextTemplateRouteRepo) Save(_ context.Context, route *repositories.SessionRoute) error {
-	if r.saveErr != nil {
-		return r.saveErr
-	}
-	copy := *route
-	r.saved = &copy
+func (r contextTemplateRouteRepo) Get(context.Context, string) (*repositories.SessionRoute, error) {
+	return r.route, nil
+}
+
+type workspaceSnapshotManager struct {
+	repositories.SessionManager
+	source         entities.Session
+	saved, deleted string
+}
+
+func (m *workspaceSnapshotManager) GetSessionManager() repositories.SessionManager { return m }
+func (m *workspaceSnapshotManager) GetSession(string) entities.Session             { return m.source }
+func (m *workspaceSnapshotManager) CreateSessionContextSnapshot(_ context.Context, _, id string) error {
+	m.saved = id
 	return nil
 }
-func (*contextTemplateRouteRepo) Get(context.Context, string) (*repositories.SessionRoute, error) {
-	return nil, nil
+func (m *workspaceSnapshotManager) DeleteSessionContextSnapshot(_ context.Context, id string) error {
+	m.deleted = id
+	return nil
 }
-func (*contextTemplateRouteRepo) List(context.Context, string) ([]*repositories.SessionRoute, error) {
-	return nil, nil
+
+func TestSaveWorkspaceKeepsSourceOnFinalizeFailure(t *testing.T) {
+	manager := &workspaceSnapshotManager{source: entities.NewProxySessionWithStatus("session-one", "alice", entities.ScopeUser, "", nil, time.Now(), "active")}
+	repo := &contextTemplateStateRepo{updateErr: errors.New("update failed")}
+	controller := &SessionController{sessionManagerProvider: manager, contextTemplateRepo: repo}
+	ctx, _ := workspaceSaveRequest(t)
+	var httpErr *echo.HTTPError
+	if err := controller.SaveSessionAsWorkspace(ctx); !errors.As(err, &httpErr) || httpErr.Code != http.StatusInternalServerError {
+		t.Fatalf("expected finalization failure, got %v", err)
+	}
+	if !strings.HasPrefix(manager.saved, "tpl_") || manager.deleted != manager.saved || manager.source.Status() != "active" {
+		t.Fatalf("saved=%q deleted=%q source=%q", manager.saved, manager.deleted, manager.source.Status())
+	}
 }
-func (*contextTemplateRouteRepo) Delete(context.Context, string) error { return nil }
 
-func TestRecoverPendingContextTemplatePublishesRouteBeforeReady(t *testing.T) {
-	template := &entities.SessionContextTemplate{ID: "tpl_one", SourceSessionID: "session-one", OwnerUserID: "alice", Status: entities.SessionContextTemplatePreparing}
-	templates := &contextTemplateStateRepo{templates: []*entities.SessionContextTemplate{template}}
-	routes := &contextTemplateRouteRepo{}
-	controller := &SessionController{contextTemplateRepo: templates, sessionRouteRepo: routes}
-	route := &repositories.SessionRoute{SessionID: "session-one", UserID: "alice", Status: "active", StatusUpdatedAt: time.Now().Add(-time.Minute)}
+func workspaceSaveRequest(t *testing.T) (echo.Context, *httptest.ResponseRecorder) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/sessions/session-one/workspace", strings.NewReader(`{"name":"saved"}`))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	rec := httptest.NewRecorder()
+	ctx := echo.New().NewContext(req, rec)
+	ctx.SetParamNames("sessionId")
+	ctx.SetParamValues("session-one")
+	authenticateWorkspaceTestRequest(t, ctx, nil)
+	return ctx, rec
+}
 
-	recovered, err := controller.recoverPendingContextTemplate(workspaceRecoveryTestContext(t), "session-one", route)
-	if err != nil {
+func TestSaveWorkspaceKeepsSource(t *testing.T) {
+	route := &repositories.SessionRoute{SessionID: "session-one", UserID: "alice", Scope: "user", Status: "active", ManagerID: "manager", RemoteSessionID: "runtime"}
+	pending := &entities.SessionContextTemplate{ID: "tpl_pending", SourceSessionID: route.SessionID, OwnerUserID: route.UserID, Status: entities.SessionContextTemplatePreparing}
+	tunnel := &contextTemplateTunnel{}
+	controller := &SessionController{
+		sessionManagerProvider: sessionTTLDefaultManager{},
+		contextTemplateRepo:    &contextTemplateStateRepo{templates: []*entities.SessionContextTemplate{pending}},
+		sessionRouteRepo:       contextTemplateRouteRepo{route: route},
+		esmControlTunnel:       tunnel,
+	}
+	ctx, rec := workspaceSaveRequest(t)
+	if err := controller.SaveSessionAsWorkspace(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if recovered == nil || recovered.Status != entities.SessionContextTemplateReady {
-		t.Fatalf("recovered=%+v", recovered)
+	if rec.Code != http.StatusCreated || tunnel.request == nil || tunnel.request.Method != http.MethodPost || pending.Status != entities.SessionContextTemplatePreparing {
+		t.Fatalf("expected a fresh snapshot, got %d %s", rec.Code, rec.Body)
 	}
-	if routes.saved == nil || routes.saved.Status != "templated" || routes.saved.ContextTemplateID != template.ID {
-		t.Fatalf("saved route=%+v", routes.saved)
+	if route.Status != "active" || route.ContextTemplateID != "" {
+		t.Fatalf("source changed: %+v", route)
 	}
 }
 
-func TestRecoverPendingContextTemplateKeepsPreparingWhenRouteSaveFails(t *testing.T) {
+func TestRecoverPendingContextTemplateForLegacyTombstone(t *testing.T) {
 	template := &entities.SessionContextTemplate{ID: "tpl_one", SourceSessionID: "session-one", OwnerUserID: "alice", Status: entities.SessionContextTemplatePreparing}
-	controller := &SessionController{
-		contextTemplateRepo: &contextTemplateStateRepo{templates: []*entities.SessionContextTemplate{template}},
-		sessionRouteRepo:    &contextTemplateRouteRepo{saveErr: errors.New("conflict")},
-	}
-	recovered, err := controller.recoverPendingContextTemplate(workspaceRecoveryTestContext(t), "session-one", &repositories.SessionRoute{SessionID: "session-one", UserID: "alice"})
-	if err == nil || recovered != nil {
-		t.Fatalf("recovered=%+v err=%v", recovered, err)
-	}
-	if template.Status != entities.SessionContextTemplatePreparing {
-		t.Fatalf("status=%q", template.Status)
-	}
-}
-
-func TestRecoverPendingContextTemplateRejectsAmbiguousReservation(t *testing.T) {
-	repo := &contextTemplateStateRepo{templates: []*entities.SessionContextTemplate{
-		{ID: "tpl_one", SourceSessionID: "session-one", OwnerUserID: "alice", Status: entities.SessionContextTemplatePreparing},
-		{ID: "tpl_two", SourceSessionID: "session-one", OwnerUserID: "alice", Status: entities.SessionContextTemplatePreparing},
-	}}
-	controller := &SessionController{contextTemplateRepo: repo, sessionRouteRepo: &contextTemplateRouteRepo{}}
-	if recovered, err := controller.recoverPendingContextTemplate(workspaceRecoveryTestContext(t), "session-one", &repositories.SessionRoute{SessionID: "session-one", UserID: "alice"}); err == nil || recovered != nil {
+	controller := &SessionController{contextTemplateRepo: &contextTemplateStateRepo{templates: []*entities.SessionContextTemplate{template}}}
+	route := &repositories.SessionRoute{SessionID: template.SourceSessionID, UserID: "alice", Status: "templated", ContextTemplateID: template.ID}
+	recovered, err := controller.recoverPendingContextTemplate(workspaceRecoveryTestContext(t), route.SessionID, route)
+	if err != nil || recovered == nil || recovered.Status != entities.SessionContextTemplateReady {
 		t.Fatalf("recovered=%+v err=%v", recovered, err)
 	}
 }
