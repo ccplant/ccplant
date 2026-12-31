@@ -34,7 +34,6 @@ internal/
     ports/        # repositories/ (SessionManager, SettingsRepository など Port インターフェース)
     session/      # セッション検証 UseCase
     auth/         # 認証 UseCase
-    notification/ # 通知 UseCase
   infrastructure/ # 実装詳細
     repositories/ # Kubernetes CRD/Secret/ConfigMap や S3 を使った実装
     services/     # KubernetesSessionManager, SimpleAuthService など

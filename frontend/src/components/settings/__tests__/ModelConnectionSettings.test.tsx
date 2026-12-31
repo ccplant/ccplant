@@ -19,6 +19,20 @@ describe('ModelConnectionSettings', () => {
     expect(onSave.mock.calls[0][0]).toMatchObject({ web_search_enabled: expected, has_api_key: true })
     expect(onSave.mock.calls[0][0]).not.toHaveProperty('api_key')
   })
+  it('saves Codex model metadata with a compatible connection', async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    render(<ModelConnectionSettings agent="codex" connection={{ mode: 'openai_compatible', base_url: 'https://gateway.example/v1', authentication: 'none' }} onSave={onSave} />)
+    fireEvent.click(screen.getByText('詳細設定'))
+    fireEvent.change(screen.getByLabelText('コンテキスト長'), { target: { value: '128000' } })
+    fireEvent.change(screen.getByLabelText('自動圧縮開始トークン数'), { target: { value: '64000' } })
+    fireEvent.change(screen.getByLabelText('Reasoning summaries'), { target: { value: 'true' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存して使用' }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+      context_window: 128000,
+      auto_compact_token_limit: 64000,
+      supports_reasoning_summaries: true,
+    })))
+  })
   it('saves a default model without re-sending a stored secret', async () => {
     const onSave = vi.fn().mockResolvedValue(undefined)
     render(<ModelConnectionSettings agent="codex" connection={{ mode: 'openai_compatible', base_url: 'https://gateway.example/v1', model: 'default', authentication: 'api_key', has_api_key: true }} onSave={onSave} />)
@@ -34,6 +48,7 @@ describe('ModelConnectionSettings', () => {
     render(<ModelConnectionSettings agent="claude" defaultBaseURL="https://system-anthropic.example" onSave={onSave} />)
     fireEvent.change(screen.getByLabelText('claude 接続方式'), { target: { value: 'anthropic_compatible' } })
     expect(screen.queryByLabelText('codex Web search tool')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('コンテキスト長')).not.toBeInTheDocument()
     expect(screen.getByLabelText('claude Base URL')).toHaveValue('https://system-anthropic.example')
     expect(screen.queryByRole('option', { name: 'Bearer トークン' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '保存して使用' }))

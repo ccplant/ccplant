@@ -309,6 +309,12 @@ sudo ccplant native logs --daemon --tail 100
 
 親ccplantの画面でSession Managerが接続済みになっていることを確認し、そのManagerまたはPoolを使うセッションを作成してください。Kubernetes版では実行先クラスタにSession Podが、ネイティブ版では対象ホストにセッションプロセスが作成されます。
 
+### OpenAPI から生成したクライアントを移行する
+
+親 API では旧 `GET /internal/external-session-manager/runtime-profile` を提供していません。更新後の OpenAPI からクライアントを再生成すると、`getExternalSessionManagerRuntimeProfile` は生成されなくなります。
+
+Manager 側では、登録済みの有効な Manager の ID を指定して親 API の `GET /internal/session-managers/{id}/runtime-profile` を直接呼び出してください。この内部 API は OpenAPI の生成対象外です。旧設定の共有シークレットや `X-Session-Manager-Token` は使えません。登録時の接続トークンを `Authorization: Bearer <接続トークン>` で送信します。成功時は従来の仕様と同じく `revision` と `profile` を含む JSON が返ります。
+
 ## 更新・再実行する
 
 同じNamespaceとReleaseでコマンドを再実行すると、既存のマネージャーIDと接続トークンを維持したままHelm Releaseを更新します。
