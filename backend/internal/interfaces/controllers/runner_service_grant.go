@@ -58,7 +58,7 @@ func (c *SessionPoolController) runnerSupplyForAllocation(ctx context.Context, r
 	if poll {
 		available := core.ManagerAvailable(manager, sessionManagerHeartbeatTTL, c.now())
 		if c.liveness != nil {
-			available, err = c.liveness.IsManagerConnected(ctx, manager.ID)
+			available, err = core.AllocationReady(ctx, c.liveness, manager.ID)
 		}
 		if err != nil || !available {
 			return false

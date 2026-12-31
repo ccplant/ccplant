@@ -344,10 +344,11 @@ func (s *Store) UpdateManager(ctx context.Context, manager *core.Manager) error 
 	return s.update(ctx, managerName(manager.ID), manager)
 }
 
-func (s *Store) TouchManagerHeartbeat(ctx context.Context, id string, at time.Time) error {
+func (s *Store) TouchManagerHeartbeat(ctx context.Context, id string, at time.Time, ready bool) error {
 	var manager core.Manager
 	return s.mutate(ctx, managerName(id), &manager, func() error {
 		manager.LastHeartbeatAt = at
+		manager.AllocationBlocked = !ready
 		return nil
 	})
 }
@@ -1096,6 +1097,7 @@ func (s *Store) CommitManager(ctx context.Context, expected, next *core.Manager)
 		return err
 	}
 	before := *expected
+	before.AllocationBlocked = current.AllocationBlocked
 	before.LastHeartbeatAt = current.LastHeartbeatAt
 	if !reflect.DeepEqual(before, current) {
 		return core.ErrConflict
@@ -1113,6 +1115,7 @@ func (s *Store) CommitManager(ctx context.Context, expected, next *core.Manager)
 	if before.RegistrationTokenHash != "" && next.RegistrationTokenHash == "" && !s.now().Before(before.RegistrationExpiresAt) {
 		return core.ErrConflict
 	}
+	next.AllocationBlocked = current.AllocationBlocked
 	next.LastHeartbeatAt = current.LastHeartbeatAt
 	next.CreatedAt = current.CreatedAt
 	next.UpdatedAt = s.now()

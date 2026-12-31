@@ -8,6 +8,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 	core "github.com/takutakahashi/agentapi-proxy/internal/core/esmcontrol"
+	"github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 )
 
 const (
@@ -95,6 +96,15 @@ func (s *RedisStore) TouchManager(ctx context.Context, managerID, instanceID str
 		return fmt.Errorf("touch ESM connection: %w", err)
 	}
 	return nil
+}
+
+// Read readiness and expiry atomically from the same lease.
+func (s *RedisStore) IsManagerReady(ctx context.Context, id string) (bool, error) {
+	value, err := s.client.Get(ctx, connectionKey(id)).Result()
+	if err == redis.Nil {
+		return false, nil
+	}
+	return err == nil && value != sessionrunner.UnreadyRunnerInstance, err
 }
 
 func (s *RedisStore) IsManagerConnected(ctx context.Context, managerID string) (bool, error) {
