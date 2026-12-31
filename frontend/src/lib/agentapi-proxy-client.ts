@@ -2427,7 +2427,7 @@ export class AgentAPIProxyClient {
   }
 
   /**
-   * Poll for Codex device auth status
+   * @deprecated Keep attempt_id from startCodexDeviceAuth and use getCodexDeviceAuthAttempt(attempt_id).
    * POST /codex/device-auth/token
    */
   async pollCodexDeviceAuth(): Promise<CodexDeviceAuthStatus> {

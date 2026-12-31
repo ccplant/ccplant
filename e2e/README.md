@@ -462,6 +462,8 @@ ccplant session-manager install \
 
 `frontend.session.source-clone-ui` は active session の操作メニューから「このセッションから新しく開始」を選び、複製元を残す案内が表示され、開始リクエストへ `src_session_id` が設定されることをブラウザUIで確認します。API応答はブラウザ内で固定し、実sessionは作成しません。復元処理とsource保持のlive確認は `api.session.source-clone` が担当します。
 
+`api.auth.codex-legacy-poll` は専用 Preview の管理者認証で一時ユーザーと短期トークンを作り、試行がない場合の旧 POST の pending と ID 指定 GET の 404 を確認します。worker は起動しません。終了時に両リソースを削除し、再認証防止用の削除済み UUID が残ります。
+
 `api.auth.attempt-state-machine` は一時チームと操作別の短期トークンを作り、両プロバイダーの旧汎用権限・チーム専用トークンの拒否、失効、Manager 指定を確認します。Antigravity は入力専用トークンでテスト文字列を送り、取消後に拒否されることも検証します。 `E2E_PARAM_MANAGER_ID` で指定した PR 専用 Kubernetes Session Manager で Codex と Antigravity の認証 worker を起動し、challenge、同一資格情報に対する競合開始の拒否、キャンセル、別 ID での再試行、旧試行を再キャンセルしても新試行が維持されることを確認します。対象 API には worker から到達可能な callback base URL が必要です。テストは外部プロバイダーにログインせず、作成した試行は失敗時もキャンセルします。preview のストアに残る終端試行レコードは環境の後片付けで確認してください。
 `E2E_PARAM_AUTH_CHALLENGE_FIXTURE=true` の場合は `E2E_PARAM_MANAGER_NAMESPACE=ccplant-pr-<PR番号>` を指定し、当該試行の Pod 内でテスト用 challenge を通知します。worker の資格は Pod 外に取り出しません。
 

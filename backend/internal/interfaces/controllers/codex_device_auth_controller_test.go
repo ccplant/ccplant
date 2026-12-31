@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/assert"
@@ -350,4 +351,43 @@ func TestDeviceAuthCallbackURLRejectsInvalidForwardedPrefix(t *testing.T) {
 
 	_, err := requestDerivedCallbackURL(e.NewContext(req, httptest.NewRecorder()))
 	require.Error(t, err)
+}
+
+func TestCodexDeviceAuthLegacyPoll(t *testing.T) {
+	store := newFakeAttemptStore()
+	controller := NewCodexDeviceAuthController(&fakeCodexCredentialsRepository{}).WithAttemptStore(store)
+	e := echo.New()
+	user := entities.NewGitHubUser("alice", "alice", "alice@example.com", nil)
+	now := time.Now()
+	store.attempts["other"] = &codexauth.Attempt{
+		ID: "other", UserID: "bob", CredentialName: "bob", Status: codexauth.StatusAuthorized, ExpiresAt: now.Add(time.Hour),
+	}
+	poll := func(t *testing.T, want string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		ctx := e.NewContext(httptest.NewRequest(http.MethodPost, "/codex/device-auth/token", nil), rec)
+		authenticateShareTest(t, ctx, user)
+		require.NoError(t, controller.PollDeviceAuth(ctx))
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.JSONEq(t, `{"status":"`+want+`"}`, rec.Body.String())
+	}
+	poll(t, "pending")
+	store.attempts["older"] = &codexauth.Attempt{
+		ID: "older", UserID: "alice", CredentialName: "alice", Status: codexauth.StatusDenied, ExpiresAt: now.Add(time.Minute),
+	}
+	for _, tc := range []struct{ state, want string }{
+		{codexauth.StatusStarting, "pending"},
+		{codexauth.StatusWaitingForUser, "pending"},
+		{codexauth.StatusAuthorized, "authorized"},
+		{codexauth.StatusDenied, "denied"},
+		{codexauth.StatusFailed, "denied"},
+		{codexauth.StatusCancelled, "denied"},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			store.attempts["latest"] = &codexauth.Attempt{
+				ID: "latest", UserID: "alice", CredentialName: "alice", Status: tc.state, ExpiresAt: now.Add(5 * time.Minute),
+			}
+			poll(t, tc.want)
+		})
+	}
 }

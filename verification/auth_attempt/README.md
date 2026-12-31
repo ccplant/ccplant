@@ -8,7 +8,7 @@
 |POST /codex/device-auth、旧 credentials:write|本人または所属チーム、許可された Manager|AuthorizeCodex(create) → ResolveCodexManager → ActiveByCredential → BindCodexAttempt → Create。既存試行の置換は同じ本人と Manager の取消も検証|TestCodexAttemptBinding、TestAuthAttemptStateMachine|
 |GET /codex/device-auth/:attemptId、旧 session:create|本人、現在アクセス可能な保存先|AuthorizeCodex(read) → Get → BindCodexAttempt。期限到達時のみ失敗へ遷移|TestCodexDeviceAuthAttemptStateSharedAcrossReplicas|
 |DELETE 同上、旧 session:create|同上|AuthorizeCodex(cancel) → Get → Mutate → Release → CancelBoundCodex|TestAuthAttemptTransitionGuards、TestCodexManagerPinnedAcrossReplicas|
-|POST /codex/device-auth/token、旧 session:create|本人の最新試行|AuthorizeCodex(exchange) → LatestByUser → BindCodexAttempt。状態のみ返す|TestAuthAttemptStateMachine|
+|POST /codex/device-auth/token（非推奨）、旧 session:create|本人の最新試行（終端を含む）|AuthorizeCodex(exchange) → LatestByUser → BindCodexAttempt。未取得・結合不可は 200 pending。ID 指定 GET は未取得・他者で 404|TestCodexDeviceAuthLegacyPoll、TestCodexLegacyPollWithoutAttempt、TestAuthAttemptStateMachine|
 |内部 POST /api/v1/codex-device-auth と DELETE /api/v1/codex-device-auth/:attemptId|制御トンネルの対象 Manager|CodexDispatchAllowed と経路の再解決。取消・結果後の非同期削除は CodexCleanupAllowed と保存済み Manager を照合|TestCodexManagerPinnedAcrossReplicas|
 |POST /internal/codex-device-auth/:attemptId/{challenge,result}|試行専用の worker|CodexWorkerLookup → 行のダイジェスト照合 → BindCodexAttempt → Mutate。result は予約後だけ CredentialAttemptContext で保存し確定・解放|TestAuthAttemptWorkerGuardsAreRechecked、TestAuthAttemptCredentialSaveReservesTransitionAcrossReplicas、TestCodexAuthAttemptMutationRechecksStateAfterConflict|
 

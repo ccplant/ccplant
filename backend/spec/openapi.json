@@ -7072,6 +7072,7 @@
       "get": {
         "summary": "Get a Codex device authorization attempt",
         "operationId": "getCodexDeviceAuthAttempt",
+        "description": "Use codex_auth:read and the attempt_id returned by startCodexDeviceAuth. Stop polling on 404 (missing or inaccessible attempt).",
         "tags": [
           "Codex"
         ],
@@ -7194,7 +7195,8 @@
     "/codex/device-auth/token": {
       "post": {
         "summary": "Poll Codex device auth status",
-        "description": "Returns the current status of the caller's in-progress device auth session. The session is identified by the caller's authentication token.",
+        "deprecated": true,
+        "description": "Compatibility only (codex_auth:exchange). Returns only the latest status for the caller, including terminal outcomes. Missing or unbound attempts and starting/waiting_for_user return pending. Failed and cancelled return denied. Store attempt_id from startCodexDeviceAuth and use getCodexDeviceAuthAttempt instead.",
         "operationId": "pollCodexDeviceAuth",
         "tags": [
           "Codex"
@@ -7231,6 +7233,9 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "Missing codex_auth:exchange permission"
           },
           "401": {
             "description": "Unauthorized"
