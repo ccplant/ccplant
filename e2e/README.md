@@ -14,6 +14,8 @@
 
 `api.auth.session-manager-permissions` は一時チーム、短期トークン、未配備の専用 Manager だけを作成し、登録、越境、接続先、Runner 分離と失効を確認します。既存 Manager の設定は変更しません。
 
+`api.auth.session-manager-admin-logs-scope` は管理者認証で未配備の個人・system Manager を一時登録し、管理者ログが個人には 404、未接続の system には 503 を返すことを確認します。system の登録を完了し、接続トークンによる内部コマンド待機の空応答も確認します。登録は終了時に削除します。
+
 `api.auth.local-user-permissions` と `api.auth.user-state-machine` は管理者認証が必要です。専用 Preview で一時ユーザーと短期トークンを作り、本人・他者・管理者の境界、プロフィール更新、停止・再開、競合と失効を検証します。変更・削除対象はテストが作成した UUID に限定し、削除済み UUID は再認証防止のため残ります。
 
 `api.integration.notification-permissions` は一時利用者間の配信・設定・履歴・購読の隔離、再登録と失効を検証します。
