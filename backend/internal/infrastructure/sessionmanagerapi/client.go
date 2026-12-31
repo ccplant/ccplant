@@ -603,6 +603,9 @@ func (c *Client) doWithStatus(ctx context.Context, method, path string, input, o
 		return 0, fmt.Errorf("create session-manager request: %w", err)
 	}
 	req.Header.Set(echoAuthorizationHeader, "Bearer "+c.token)
+	if deadline, ok := ctx.Deadline(); ok && (strings.HasSuffix(path, "/restart") || strings.HasSuffix(path, "/pause")) {
+		req.Header.Set("X-Restart-Deadline", deadline.UTC().Format(time.RFC3339Nano))
+	}
 	if input != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -613,6 +616,12 @@ func (c *Client) doWithStatus(ctx context.Context, method, path string, input, o
 	defer func() { _ = response.Body.Close() }()
 
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		if response.StatusCode == http.StatusServiceUnavailable && response.Header.Get(restartOutcomeHeader) == "unknown" {
+			return response.StatusCode, portrepos.ErrRestartOutcomeUnknown
+		}
+		if (response.StatusCode == http.StatusBadGateway || response.StatusCode == http.StatusGatewayTimeout) && (strings.HasSuffix(path, "/restart") || strings.HasSuffix(path, "/pause")) {
+			return response.StatusCode, portrepos.ErrRestartOutcomeUnknown
+		}
 		message := readErrorMessage(response.Body)
 		return response.StatusCode, &HTTPError{Method: method, Path: path, StatusCode: response.StatusCode, Message: message}
 	}
@@ -660,11 +669,17 @@ func (c *Client) RestartSession(ctx context.Context, id, requestID string, setti
 func (c *Client) ValidateSessionRestart(ctx context.Context, id string, settings *sessionsettings.SessionSettings) error {
 	return c.do(ctx, http.MethodPost, "/sessions/"+url.PathEscape(id)+"/restart/validate", settings, nil)
 }
+func (c *Client) ReconcileRestart(ctx context.Context, id, request string, pause bool) error {
+	return c.do(ctx, http.MethodPost, "/sessions/"+url.PathEscape(id)+"/restart/reconcile", portrepos.RestartObservation{RequestID: request, Pause: pause}, nil)
+}
 func (c *Client) PauseSession(ctx context.Context, id string) error {
+	return c.PauseRequest(ctx, id, "manual", nil)
+}
+func (c *Client) PauseRequest(ctx context.Context, id, request string, _ *sessionsettings.SessionSettings) error {
 	transport := *c.http
 	transport.Timeout = 10 * time.Minute
 	long := &Client{baseURL: c.baseURL, token: c.token, http: &transport}
-	return long.do(ctx, http.MethodPost, "/sessions/"+url.PathEscape(id)+"/pause", nil, nil)
+	return long.do(ctx, http.MethodPost, "/sessions/"+url.PathEscape(id)+"/pause", portrepos.RestartObservation{RequestID: request, Pause: true}, nil)
 }
 func (c *Client) CurrentSessionSettings(ctx context.Context, id string) (*sessionsettings.SessionSettings, error) {
 	var settings sessionsettings.SessionSettings

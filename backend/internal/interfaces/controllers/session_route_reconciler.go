@@ -551,6 +551,22 @@ func (c *SessionController) reconcileOrphanedConfigurations(ctx context.Context,
 	}
 	deleted := 0
 	for _, ref := range refs {
+		// Recover active operations before filtering out sessions with a live
+		// owner. A manager or API worker can disappear independently of its session.
+		if !ref.OperationExpiresAt.IsZero() {
+			if !opts.DryRun && !ref.OperationExpiresAt.After(now) {
+				if store, ok := c.sessionRunnerStore.(sessionConfigurationStore); ok {
+					cfg, err := store.GetConfiguration(ctx, ref.SessionID)
+					if err == nil {
+						err = c.recoverRestart(ctx, store, cfg)
+					}
+					if err != nil {
+						log.Printf("[SESSION_RESTART] session=%s background recovery failed (%T)", ref.SessionID, err)
+					}
+				}
+			}
+			continue
+		}
 		if ref.HasOwner || known[ref.SessionID] || ref.UpdatedAt.IsZero() || now.Sub(ref.UpdatedAt) < opts.ConfigurationOrphanGrace {
 			continue
 		}

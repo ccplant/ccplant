@@ -1059,6 +1059,14 @@ scenarios:
       agent_type: codex-acp
       postgres_namespace: ""
       postgres_key_id: ""
+  - id: api.session.restart-recovery
+    category: session
+    description: 隔離した実APIで再起動担当の期限切れ後の回復と有効な所有権・一時停止の保持を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionRestartRecovery
+    timeout: 2m
+    capabilities: [local-redis, local-libsql]
   - id: api.session.provisioning-lifecycle-coordination
     category: session
     description: XSM-04としてsession停止・再開・終端、request排他・世代置換、provisioner restart・readiness・exit/retryを同一previewで合成検証する

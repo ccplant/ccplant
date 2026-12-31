@@ -82,16 +82,18 @@ func (s *Store) ListConfigurationRefs(ctx context.Context) ([]core.Configuration
 			continue
 		}
 		var meta struct {
-			SessionID string    `json:"session_id"`
-			UpdatedAt time.Time `json:"updated_at"`
+			OperationExpiresAt time.Time `json:"operation_expires_at"`
+			SessionID          string    `json:"session_id"`
+			UpdatedAt          time.Time `json:"updated_at"`
 		}
 		if err := json.Unmarshal(doc.Data[dataKey], &meta); err != nil || meta.SessionID == "" {
 			continue
 		}
 		refs = append(refs, core.ConfigurationRef{
-			SessionID: meta.SessionID,
-			UpdatedAt: meta.UpdatedAt,
-			HasOwner:  len(doc.Metadata.OwnerReferences) > 0,
+			SessionID:          meta.SessionID,
+			OperationExpiresAt: meta.OperationExpiresAt,
+			UpdatedAt:          meta.UpdatedAt,
+			HasOwner:           len(doc.Metadata.OwnerReferences) > 0,
 		})
 	}
 	return refs, nil

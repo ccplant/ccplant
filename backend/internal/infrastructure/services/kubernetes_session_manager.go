@@ -711,7 +711,8 @@ func (m *KubernetesSessionManager) suspendSessionIf(ctx context.Context, session
 	if running, _ := m.podReportsRunning(ctx, ks); running {
 		return fmt.Errorf("session is busy")
 	}
-	svc, claim, acquired, err := m.acquireSessionSuspendOwnership(ctx, ks.ServiceName(), false)
+	_, restarting := ctx.Value(restartLeaseKey{}).(restartLease)
+	svc, claim, acquired, err := m.acquireSessionSuspendOwnership(ctx, ks.ServiceName(), restarting)
 	if err != nil {
 		return fmt.Errorf("acquire session suspend ownership: %w", err)
 	}
@@ -792,6 +793,9 @@ func (m *KubernetesSessionManager) acquireSessionSuspendOwnership(ctx context.Co
 	svc, err := m.client.CoreV1().Services(m.namespace).Get(ctx, serviceName, metav1.GetOptions{})
 	if err != nil {
 		return nil, "", false, err
+	}
+	if l, ok := ctx.Value(restartLeaseKey{}).(restartLease); ok && !l.owns(svc.Annotations) {
+		return svc, "", false, errRestartLost
 	}
 	if !allowRestart && svc.Annotations[restartHoldAnnotation] == "true" {
 		return svc, "", false, errSessionRestartInProgress
@@ -2831,6 +2835,9 @@ func (m *KubernetesSessionManager) ensureSessionWorkload(ctx context.Context, id
 		return session, false, nil
 	}
 	svc, serviceErr := m.client.CoreV1().Services(m.namespace).Get(ctx, ks.ServiceName(), metav1.GetOptions{})
+	if l, ok := ctx.Value(restartLeaseKey{}).(restartLease); ok && serviceErr == nil && !l.owns(svc.Annotations) {
+		return session, false, errRestartLost
+	}
 	if serviceErr == nil && svc.Annotations[restartHoldAnnotation] == "true" && ctx.Value(restartContextKey{}) != true {
 		return session, false, fmt.Errorf("session is manually paused or restarting")
 	}
@@ -3021,6 +3028,11 @@ func (m *KubernetesSessionManager) PrepareSessionResume(ctx context.Context, id 
 	settings = m.normalizeProvisionSettings(settings)
 	name := strings.TrimSuffix(session.ServiceName(), "-svc") + "-settings"
 	existing, getErr := m.client.CoreV1().Secrets(m.namespace).Get(ctx, name, metav1.GetOptions{})
+	if _, ok := ctx.Value(restartLeaseKey{}).(restartLease); ok {
+		if _, err := m.ownedRestart(ctx, session); err != nil {
+			return err
+		}
+	}
 	if getErr != nil && !errors.IsNotFound(getErr) {
 		return fmt.Errorf("get restart settings secret %s: %w", name, getErr)
 	}

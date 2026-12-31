@@ -34,6 +34,16 @@ func (w *directRuntimeWorker) lifecycle(ctx context.Context, cmd core.Command) i
 		return 403
 	}
 	switch ref.Operation {
+	case "restart/reconcile":
+		if status == StatusReady && previous == ref.RequestID {
+			return http.StatusNoContent
+		}
+		return http.StatusConflict
+	case "pause/reconcile":
+		if status == "paused" && s.pauseRequestID == ref.RequestID {
+			return http.StatusNoContent
+		}
+		return http.StatusConflict
 	case "stop":
 		if err := executeControlCommandAtBase(ctx, w.client, "acp", controlCommand{ID: cmd.ID, Type: "cancel"}, w.agentURL); err != nil {
 			return 503
@@ -46,6 +56,7 @@ func (w *directRuntimeWorker) lifecycle(ctx context.Context, cmd core.Command) i
 		return 204
 	case "suspend", "pause":
 		if status == "paused" {
+			s.pauseRequestID = ref.RequestID
 			return 204
 		}
 		if status != StatusReady || ref.Operation == "suspend" && w.localStatus(ctx) == "running" {
@@ -70,6 +81,7 @@ func (w *directRuntimeWorker) lifecycle(ctx context.Context, cmd core.Command) i
 		if s.pauseAgent(ctx) != nil {
 			return http.StatusInternalServerError
 		}
+		s.pauseRequestID = ref.RequestID
 		s.unpromptedSuspend = nil
 		if unprompted && unchangedHistory(history, before) {
 			s.unpromptedSuspend = old

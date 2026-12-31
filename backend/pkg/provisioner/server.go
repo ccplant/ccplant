@@ -72,6 +72,7 @@ type Server struct {
 	agentWorkers      sync.WaitGroup
 	activeSettings    *sessionsettings.SessionSettings
 	restartID         string
+	pauseRequestID    string // guarded by lifecycleMu
 
 	port                    int
 	host                    string

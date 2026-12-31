@@ -82,13 +82,19 @@ func (c *SessionRuntimeController) prepareLifecycle(ctx context.Context, grant r
 		return err == nil
 	case "suspend", "restart/validate", "stop":
 		return true
-	case "pause", "restart":
+	case "pause", "restart", "pause/reconcile", "restart/reconcile":
 		store, ok := c.runners.(sessionConfigurationStore)
 		if !ok {
 			return false
 		}
 		cfg, err := store.GetConfiguration(ctx, r.SessionID)
 		if err != nil || cfg == nil || cfg.RequestID != ref.RequestID || cfg.UserID != r.UserID || cfg.TeamID != r.TeamID || cfg.SessionID != r.SessionID || cfg.Scope != r.Scope {
+			return false
+		}
+		if ref.Operation == "restart/reconcile" || ref.Operation == "pause/reconcile" {
+			return cfg.Recovering && cfg.OperationExpiresAt.After(time.Now()) && ref.Operation == map[string]string{"pausing": "pause/reconcile", "restarting": "restart/reconcile"}[cfg.Phase]
+		}
+		if cfg.Recovering || (!cfg.OperationExpiresAt.IsZero() && !cfg.OperationExpiresAt.After(time.Now())) {
 			return false
 		}
 		if ref.Operation == "pause" {

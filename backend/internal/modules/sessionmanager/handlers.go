@@ -710,6 +710,12 @@ func (h *Handlers) PauseSession(c echo.Context) error {
 		if err := c.Bind(&current); err != nil {
 			return echo.NewHTTPError(400, "invalid current settings")
 		}
+		if pauser, ok := h.sessionManager.(repositories.RequestPauser); ok {
+			if err := pauser.PauseRequest(c.Request().Context(), c.Param("sessionId"), c.Request().Header.Get("Idempotency-Key"), &current); err != nil {
+				return echo.NewHTTPError(503, "session pause failed").SetInternal(err)
+			}
+			return c.NoContent(204)
+		}
 		if pauser, ok := h.sessionManager.(parentPauser); ok {
 			if err := pauser.PauseSessionWithSettings(c.Request().Context(), c.Param("sessionId"), &current); err != nil {
 				return echo.NewHTTPError(503, "session pause failed").SetInternal(err)
