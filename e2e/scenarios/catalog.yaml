@@ -2330,6 +2330,13 @@ scenarios:
     tag: "@admin-usage"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.settings.web-push
+    category: settings
+    description: 個人設定で Slack DM の選択を保ったまま Web プッシュ通知の操作欄を切り替える
+    kind: playwright
+    tag: "@settings-web-push"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.settings.home-channel-link
     category: settings
     description: Slack連携でmember ID入力を求めず、発行コードをSlack DMへ送るUIを検証する
@@ -2370,6 +2377,13 @@ scenarios:
     description: ACP plan の ID ごとの置換・削除、履歴再読み込み、従来のチェックリスト表示を検証する
     kind: playwright
     tag: "@acp-plan-operations"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.repository-history
+    category: session
+    description: 新規セッション画面でテーマの初期化とリポジトリ履歴の絞り込み・選択を確認する
+    kind: playwright
+    tag: "@repository-history"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.session.list
