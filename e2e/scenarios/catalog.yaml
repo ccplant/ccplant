@@ -60,6 +60,13 @@ scenarios:
     package: ./scenarios/api
     test: TestSessionManagerHeartbeatRecovery
     timeout: 3m
+  - id: api.integration.redis-control-startup-recovery
+    category: integration
+    description: Redis 停止中に起動した API が再起動なしで Manager heartbeat と制御コマンド待機を再開することを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestRedisControlStartupRecovery
+    timeout: 2m
   - id: api.integration.worker-control-startup-backoff
     category: integration
     description: control API の障害中に worker が再起動せず間隔を広げて再試行し、復旧後に lease 取得を再開することを検証する
