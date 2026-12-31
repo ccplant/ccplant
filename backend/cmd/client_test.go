@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -558,4 +559,43 @@ func TestSendNotificationNeverReplaysAmbiguousFailure(t *testing.T) {
 		return nil, &client.HTTPStatusError{StatusCode: http.StatusServiceUnavailable, Body: "unavailable"}
 	}, func(context.Context, time.Duration) error { t.Fatal("ambiguous send replayed"); return nil })
 	assert.Error(t, err)
+}
+
+func TestSendNotificationRetryBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   int
+	}{
+		{401, "private", 1}, {403, "private", 1}, {500, "private", 1},
+		{503, `{"message":"private Session lookup is temporarily unavailable"}`, 1},
+		{503, `{"message":"Session lookup is temporarily unavailable"}`, 2},
+		{308, "private", 1},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) > 1 {
+					_, _ = w.Write([]byte(`{"success":true}`))
+					return
+				}
+				if tc.status == 308 {
+					w.Header().Set("Location", "/replay")
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			c := client.NewClient(server.URL)
+			_, err := sendNotificationWithRetry(t.Context(), func(ctx context.Context) (*client.SendNotificationResponse, error) {
+				return c.SendNotification(ctx, &client.SendNotificationRequest{SessionID: "fixture", Title: "test", Body: "test"})
+			}, func(context.Context, time.Duration) error { return nil })
+			assert.EqualValues(t, tc.want, calls.Load())
+			if tc.want == 2 {
+				assert.NoError(t, err)
+			} else if assert.Error(t, err) {
+				assert.NotContains(t, err.Error(), "private")
+			}
+		})
+	}
 }

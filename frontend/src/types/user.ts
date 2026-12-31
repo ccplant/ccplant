@@ -1,3 +1,5 @@
+export interface UsageFeatures { model: boolean; runtime: boolean }
+
 // agentapi-proxy /user/info から取得するユーザー情報
 // teams は "org/team-slug" 形式の文字列配列
 // repositories は "owner/repo" 形式の文字列配列
@@ -8,6 +10,7 @@ export interface ProxyUserInfo {
   team_principals?: Array<{ team_id: string; principal_id: string; name: string }>
   repositories?: string[]
   is_admin?: boolean
+  usage?: UsageFeatures
 }
 
 // 統合されたユーザー情報

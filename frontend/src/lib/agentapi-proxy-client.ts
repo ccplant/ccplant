@@ -73,7 +73,7 @@ import {
   UpdateSandboxPolicyRequest
 } from '../types/sandbox_policy';
 import { SessionAccess, SessionShareSettings, ShareStatus } from '../types/share';
-import { loadFullGlobalSettings, getDefaultProxySettings, addRepositoryToHistory, SettingsData, GoogleOAuthStatus, SciaAuthorizationURLResponse, SciaIntegrationsResponse, SciaRevokeResponse, ExternalSessionManagerConfig, ExternalSessionManagerRegistrationToken } from '../types/settings';
+import { loadFullGlobalSettings, getDefaultProxySettings, addRepositoryToHistory, SettingsData, SciaAuthorizationURLResponse, SciaIntegrationsResponse, SciaRevokeResponse, ExternalSessionManagerConfig, ExternalSessionManagerRegistrationToken } from '../types/settings';
 import { ProxyUserInfo } from '../types/user';
 import { TeamConfig, TeamMembershipState, TeamMembershipSyncResult } from '../types/team-config';
 import { AdminSettingsDocument, AdminSettingsVersionsResponse, UpdateAdminSettingsRequest } from '../types/admin-settings';
@@ -2226,13 +2226,6 @@ export class AgentAPIProxyClient {
       method: 'POST',
     });
 	return { id: managerId, name: managerId, connection_token: result.registration_token } as ExternalSessionManagerConfig
-  }
-
-  /**
-   * Get scia Google OAuth integration status for the current user.
-   */
-  async getGoogleOAuthStatus(): Promise<GoogleOAuthStatus> {
-    return await this.makeRequest<GoogleOAuthStatus>('/integrations/google-oauth/status');
   }
 
   /**

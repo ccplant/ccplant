@@ -3,62 +3,47 @@
 import { Suspense, useEffect } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useTeamScope } from '@/contexts/TeamScopeContext'
-import TopBar from '../components/TopBar'
-import { SaveBar } from '../settings/SaveBar'
-import { SettingsScopeProvider } from '../settings/SettingsScopeContext'
-import { PoolsSection } from '../settings/sections/PoolsSection'
-import { ScopeGate } from '../settings/sections/ScopeGate'
-
-function PoolsWorkspace() {
-  return (
-    <ScopeGate>
-      <PoolsSection showHeader={false} />
-      <SaveBar />
-    </ScopeGate>
-  )
-}
+import { createAgentAPIProxyClientFromStorage } from '@/lib/agentapi-proxy-client'
+import { settingsHref } from '../settings/navConfig'
 
 function PoolsPageContent() {
-  const searchParams = useSearchParams()
+  const requestedTeam = useSearchParams().get('team')
   const router = useRouter()
-  const requestedTeam = searchParams.get('team')
-  const { selectedTeam, availableTeams, selectTeam, isLoading } = useTeamScope()
+  const { selectedTeam, selectTeam, isLoading } = useTeamScope()
+  const team = requestedTeam || selectedTeam
+  const invalidTeam = team === '.' || team === '..'
 
   useEffect(() => {
-    if (!requestedTeam || isLoading) return
-    if (availableTeams.length === 0 || availableTeams.includes(requestedTeam)) {
-      selectTeam(requestedTeam)
-      router.replace('/pools')
+    if (isLoading || invalidTeam) return
+    if (!team) {
+      router.replace(settingsHref('personal', 'pools'))
+      return
     }
-  }, [requestedTeam, availableTeams, isLoading, router, selectTeam])
 
-  const team = requestedTeam || selectedTeam
-  const scopeKind = team ? 'team' : 'personal'
+    let cancelled = false
+    async function openTeamPools(teamId: string) {
+      // 初回アクセス時の availableTeams は未取得でも空配列になる。
+      if (requestedTeam) {
+        try {
+          const info = await createAgentAPIProxyClientFromStorage().getUserInfo()
+          if (!cancelled && info.teams?.includes(teamId)) selectTeam(teamId)
+        } catch {
+          // 選択は変更せず、アクセス可否とエラー表示は設定画面に委ねる。
+        }
+      }
+      if (!cancelled) router.replace(settingsHref('team', 'pools', teamId))
+    }
+    void openTeamPools(team)
+    return () => { cancelled = true }
+  }, [isLoading, invalidTeam, team, requestedTeam, router, selectTeam])
 
-  return (
-    <main className="min-h-dvh bg-gray-50 dark:bg-gray-950">
-      <TopBar
-        title=""
-      >
-      </TopBar>
-      <div className="flex">
-        <div className="min-w-0 flex-1 px-4 py-6 md:px-6 md:py-8 lg:px-8">
-          <SettingsScopeProvider
-            key={`${scopeKind}:${team ?? ''}`}
-            scopeKind={scopeKind}
-            teamId={team ?? undefined}
-          >
-            <PoolsWorkspace />
-          </SettingsScopeProvider>
-        </div>
-      </div>
-    </main>
-  )
+  if (invalidTeam) return <p role="alert">チームの指定が無効です。</p>
+  return <p role="status" className="p-6">プール設定を開いています…</p>
 }
 
 export default function PoolsPage() {
   return (
-    <Suspense fallback={<div className="min-h-dvh bg-gray-50 dark:bg-gray-950" />}>
+    <Suspense fallback={null}>
       <PoolsPageContent />
     </Suspense>
   )

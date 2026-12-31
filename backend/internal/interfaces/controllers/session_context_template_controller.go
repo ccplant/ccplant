@@ -139,11 +139,11 @@ func (c *SessionController) TemplateizeSession(ctx echo.Context) error {
 	}()
 	if tunneledSnapshot {
 		if err := c.manageTunneledContextSnapshot(ctx.Request().Context(), remoteRoute, templateID, http.MethodPost); err != nil {
-			return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to preserve template snapshot").SetInternal(err)
+			return workspaceSnapshotError(err)
 		}
 	} else if remoteSnapshot {
 		if err := snapshotManager.CreateSessionContextSnapshot(ctx.Request().Context(), sessionID, templateID); err != nil {
-			return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to preserve template snapshot").SetInternal(err)
+			return workspaceSnapshotError(err)
 		}
 	} else {
 		if err := checkpointer.CheckpointSessionState(ctx.Request().Context(), sessionID); err != nil {
@@ -158,7 +158,7 @@ func (c *SessionController) TemplateizeSession(ctx echo.Context) error {
 		}
 		defer func() { _ = snapshot.Close() }()
 		if err := c.sessionStateStore.Save(ctx.Request().Context(), templateID, snapshot); err != nil {
-			return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to preserve template snapshot").SetInternal(err)
+			return workspaceSnapshotError(err)
 		}
 	}
 	if forkID != "" {
@@ -239,6 +239,13 @@ func (c *SessionController) recoverPendingContextTemplate(ctx context.Context, s
 		return nil, err
 	}
 	return pending, nil
+}
+
+func workspaceSnapshotError(err error) error {
+	if errors.Is(err, repositories.ErrWorkspaceSnapshotsDisabled) {
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, "template_unsupported").SetInternal(err)
+	}
+	return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to preserve template snapshot").SetInternal(err)
 }
 
 // SaveSessionAsWorkspace is the canonical workspace API. TemplateizeSession is
@@ -430,6 +437,9 @@ func (c *SessionController) checkpointTunneledRuntimeSnapshot(ctx context.Contex
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotImplemented {
+		return repositories.ErrWorkspaceSnapshotsDisabled
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		detail := strings.TrimSpace(string(body))
@@ -645,6 +655,9 @@ func (c *SessionController) manageTunneledContextSnapshot(ctx context.Context, r
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if method == http.MethodPost && resp.StatusCode == http.StatusNotImplemented {
+			return repositories.ErrWorkspaceSnapshotsDisabled
+		}
 		return errors.New(resp.Status)
 	}
 	return nil

@@ -1,5 +1,6 @@
 'use client'
 
+import { legacyUsage, UsageFeaturesContext } from '@/app/usage/UsageFeaturesContext'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { useEffect, useState } from 'react'
@@ -8,7 +9,7 @@ import { createCurrentDeploymentAgentAPIProxyClient } from '@/lib/agentapi-proxy
 import { SideNav, SideNavGroup } from '@/components/settings/ui/SideNav'
 import { adminNavExtras, adminSections } from './config'
 
-const buildGroups = (): SideNavGroup[] => {
+const buildGroups = (showUsage: boolean): SideNavGroup[] => {
   const groups: SideNavGroup[] = []
   const push = (title: string, item: SideNavGroup['items'][number]) => {
     const existing = groups.find((group) => group.title === title)
@@ -24,6 +25,7 @@ const buildGroups = (): SideNavGroup[] => {
     })
   }
   for (const extra of adminNavExtras) {
+    if (!showUsage && extra.href === '/admin/usage') continue
     push(extra.group, { href: extra.href, label: extra.title, icon: extra.icon })
   }
   return groups
@@ -32,13 +34,17 @@ const buildGroups = (): SideNavGroup[] => {
 export function AdminShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
   const router = useRouter()
+  const [usage, setUsage] = useState(legacyUsage)
   const [allowed, setAllowed] = useState<boolean | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
 
   useEffect(() => {
     createCurrentDeploymentAgentAPIProxyClient()
       .getUserInfo()
-      .then((user) => setAllowed(user?.is_admin === true))
+      .then((user) => {
+        setUsage(user?.usage ?? legacyUsage)
+        setAllowed(user?.is_admin === true)
+      })
       .catch(() => setAllowed(false))
   }, [])
 
@@ -76,7 +82,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
     )
   }
 
-  const groups = buildGroups()
+  const groups = buildGroups(usage.model || usage.runtime)
   const activeLabel = groups
     .flatMap((group) => group.items)
     .find((item) => item.href === pathname)?.label
@@ -131,7 +137,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
               ariaLabel="システム設定"
             />
           </div>
-          <div className="min-w-0 flex-1">{children}</div>
+          <div className="min-w-0 flex-1"><UsageFeaturesContext.Provider value={usage}>{children}</UsageFeaturesContext.Provider></div>
         </div>
       </div>
 

@@ -436,11 +436,16 @@ func (s *Server) handleCLIBroker(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/notifications/send" {
 		var notification map[string]any
-		if err := json.Unmarshal(body, &notification); err != nil {
+		if err := json.Unmarshal(body, &notification); err != nil || notification == nil {
 			http.Error(w, "invalid notification request", http.StatusBadRequest)
 			return
 		}
-		delete(notification, "user_id")
+		// encoding/json also accepts case-insensitive field names upstream.
+		for key := range notification {
+			if strings.EqualFold(key, "user_id") || strings.EqualFold(key, "session_id") {
+				delete(notification, key)
+			}
+		}
 		notification["session_id"] = sessionID
 		body, _ = json.Marshal(notification)
 	}
@@ -448,6 +453,9 @@ func (s *Server) handleCLIBroker(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, "invalid broker request", http.StatusBadRequest)
 		return
+	}
+	if r.URL.Path == "/notifications/send" {
+		upstream.GetBody = nil // Never replay this POST on 307/308.
 	}
 	upstream.Header.Set("Authorization", "Bearer "+apiKey)
 	if controlToken != "" {

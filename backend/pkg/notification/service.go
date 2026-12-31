@@ -167,6 +167,11 @@ func (s *Service) NotifyCodex(owner, title, body, purpose string, data map[strin
 	return s.deliver(deliveryGrant{ctx: context.Background(), issuer: "system:codex", owner: owner}, title, body, purpose, data)
 }
 
+var (
+	ErrDelivery     = errors.New("notification delivery failed")
+	ErrHistoryWrite = errors.New("notification history write failed")
+)
+
 func (s *Service) deliver(g deliveryGrant, title, body, notificationType string, data map[string]any) error {
 	if g.issuer == "" || g.owner == "" || g.ctx == nil || g.ctx.Err() != nil {
 		return ErrStale
@@ -210,7 +215,9 @@ func (s *Service) deliver(g deliveryGrant, title, body, notificationType string,
 		sendErr := errs[i]
 		userID := g.owner
 		if errors.Is(sendErr, ErrStale) {
-			lastError = sendErr
+			if lastError == nil {
+				lastError = sendErr
+			}
 			continue
 		}
 		history := NotificationHistory{ID: uuid.NewString(), Issuer: g.issuer, DestinationHash: digest(sub.Endpoint), ConfigVersion: digest([]string{g.version, g.preferences.Revision}),
@@ -221,7 +228,7 @@ func (s *Service) deliver(g deliveryGrant, title, body, notificationType string,
 		if sendErr != nil {
 			errMsg := "delivery failed"
 			history.ErrorMessage = &errMsg
-			lastError = sendErr
+			lastError = fmt.Errorf("%w: %w", ErrDelivery, sendErr)
 		} else {
 			successCount++
 		}
@@ -233,7 +240,7 @@ func (s *Service) deliver(g deliveryGrant, title, body, notificationType string,
 			return rows, nil
 		})
 		if histErr != nil {
-			return histErr
+			return fmt.Errorf("%w: %w", ErrHistoryWrite, histErr)
 		}
 	}
 	if successCount == 0 && lastError != nil {

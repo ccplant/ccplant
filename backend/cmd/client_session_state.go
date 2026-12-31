@@ -144,6 +144,9 @@ func runBackupSessionState(_ *cobra.Command, _ []string) error {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusNoContent {
+		if snapshotID != "" {
+			return fmt.Errorf("template snapshot upload failed: HTTP %d", resp.StatusCode)
+		}
 		if resp.StatusCode == http.StatusServiceUnavailable {
 			if strict {
 				return fmt.Errorf("session state backup required before suspend: persistence backend is unavailable")

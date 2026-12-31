@@ -18,6 +18,13 @@ scenarios:
     package: ./scenarios/api
     test: TestRunnerPollRevocation
     timeout: 1m
+  - id: frontend.session.workspace-save-errors
+    category: session
+    description: Workspace 保存ダイアログで未対応と保存障害を区別し入力を保持する
+    kind: playwright
+    tag: "@workspace-save-errors"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.session.force-delete
     category: session
     description: 削除失敗時のみ強制削除を表示し、確認と再取得を検証する
@@ -317,7 +324,7 @@ scenarios:
     timeout: 1m
   - id: api.auth.current-user
     category: auth
-    description: 認証済みユーザー情報を取得できる
+    description: 認証済みユーザー情報とモデル利用量・稼働統計の有効状態を取得できる
     kind: go-test
     package: ./scenarios/api
     test: TestAuthenticatedUser
@@ -373,6 +380,13 @@ scenarios:
     package: ./scenarios/api
     test: TestSandboxDomainPolicyTransferAndDelete
     timeout: 1m
+  - id: api.auth.scia-google-status
+    category: auth
+    description: SCIA の Google 個別照会の互換性、一覧との整合と操作権限を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSciaGoogleStatus
+    timeout: 2m
   - id: api.auth.google-connection-permissions
     category: auth
     description: 一時 Google 接続の操作権限、管理者境界、設定変更と state 再利用、失効を検証する
@@ -895,6 +909,13 @@ scenarios:
     test: TestServerBinarySplit
     timeout: 3m
     capabilities: [kubernetes-provisioner-server-fixture]
+  - id: api.auth.session-manager-control-frames
+    category: auth
+    description: 現行と旧 Manager の応答フレーム送信で本文検証、所有権、接続先と失効を確認
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionManagerControlFrames
+    timeout: 2m
   - id: api.auth.session-manager-admin-logs-scope
     category: auth
     description: 管理者ログで個人 Manager を隠し、system Manager の接続状態と登録後の内部コマンド待機を確認する
@@ -1433,6 +1454,13 @@ scenarios:
     capabilities: [external-session-manager, billable-agent]
     parameters:
       live_session: true
+  - id: api.session.share-expiry
+    category: session
+    description: 定期処理が期限切れの共有とその索引だけを削除し、有効期限内と無期限の共有を保持することを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionShareExpiry
+    timeout: 18m
   - id: api.session.share-grant
     category: session
     description: 共有の発行・置換・取消、チーム閲覧と送信制限、トークン失効を確認する
@@ -1489,6 +1517,18 @@ scenarios:
     test: TestSessionContextTemplateStateMachine
     timeout: 12m
     capabilities: [external-session-manager, volume-session-persistence]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: codex-acp
+  - id: api.session.workspace-save-restore
+    category: session
+    description: 実セッションを workspace API で保存し一覧の snapshot と旧 context_template_id による会話復元を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestWorkspaceSaveRestore
+    timeout: 12m
+    capabilities: [external-session-manager]
     parameters:
       live_session: true
       pool: ""
@@ -2242,6 +2282,14 @@ scenarios:
     package: ./scenarios/api
     test: TestNotificationPermissions
     timeout: 2m
+  - id: api.integration.notification-send
+    category: integration
+    description: 通知送信の権限不足・失効・購読なしの成功・配送失敗と履歴件数を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestNotificationSendFailures
+    timeout: 2m
+    capabilities: [web-push]
   - id: api.integration.notification-state-machine
     category: integration
     description: 通知の失敗がdelivered/clickedと排他的に記録され、retryが別attemptになることを検証する
@@ -2348,6 +2396,13 @@ scenarios:
     tag: "@admin-audit-events"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.settings.admin-settings-history
+    category: settings
+    description: 管理設定の保存と復元で履歴だけが更新される旨の表示と送信内容を検証する
+    kind: playwright
+    tag: "@admin-settings-history"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.settings.admin-usage
     category: settings
     description: 管理者Usage画面がplatform集計だけを表示しteam・session filterを送信しない
@@ -2369,6 +2424,13 @@ scenarios:
     tag: "@settings-home-channel"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.settings.scia-google-status
+    category: settings
+    description: SCIA の無効・未接続・接続済みの表示と個別照会への非依存を検証する
+    kind: playwright
+    tag: "@scia-google-status"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.settings.resource-navigation
     category: settings
     description: Usage・Sandbox・Integrations の設定への移動、チーム設定の対象スコープ、旧URLとOAuth完了通知を検証する
@@ -2383,6 +2445,13 @@ scenarios:
     tag: "@settings-agents-navigation"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.settings.usage-availability
+    category: settings
+    description: 個人・管理者の利用統計でモデルのみ、稼働のみ、両方無効の表示と要求先を検証する
+    kind: playwright
+    tag: "@usage-availability"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.settings.pools-scope-navigation
     category: settings
     description: team設定からPool操作へ移動しても設定サイドバーと選択中のteam scopeを維持する
@@ -2395,6 +2464,13 @@ scenarios:
     description: 個人プールで旧運用管理を表示せず接続状態とトークンの登録・再発行を確認する
     kind: playwright
     tag: "@settings-personal-managers"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.settings.pools-legacy
+    category: settings
+    description: /pools のスコープ復元、所属外の拒否、履歴、未保存変更と管理画面の分離を検証する
+    kind: playwright
+    tag: "@settings-pools-legacy"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.settings.storage-edit
@@ -2430,6 +2506,13 @@ scenarios:
     description: チャット一覧のタグ絞り込み、注釈、並び順と SSE 再接続後の状態更新を検証する
     kind: playwright
     tag: "@session-list"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.repository-chats
+    category: session
+    description: 旧リポジトリ URL からの一覧絞り込みと取得失敗時にデモ会話が表示されないことを検証する
+    kind: playwright
+    tag: "@repository-chats"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.session.opening

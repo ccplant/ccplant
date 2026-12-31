@@ -930,7 +930,7 @@ func (m *KubernetesSessionManager) CheckpointSessionState(ctx context.Context, s
 	// has already restricted this operation to ACP sessions, so a missing
 	// request must not make an otherwise persistent session look unsupported.
 	if !m.config.Workspace.Enabled {
-		return fmt.Errorf("workspace snapshots are disabled")
+		return portrepos.ErrWorkspaceSnapshotsDisabled
 	}
 	if req := session.Request(); req != nil && req.AgentType != "" && req.AgentType != "claude-acp" && req.AgentType != "codex-acp" {
 		return fmt.Errorf("session context templates require a persistent ACP session")
@@ -940,7 +940,7 @@ func (m *KubernetesSessionManager) CheckpointSessionState(ctx context.Context, s
 
 func (m *KubernetesSessionManager) CreateSessionContextSnapshot(ctx context.Context, sessionID, snapshotID string) error {
 	if !m.config.Workspace.Enabled {
-		return fmt.Errorf("workspace snapshots are disabled")
+		return portrepos.ErrWorkspaceSnapshotsDisabled
 	}
 	if !isTemplateSnapshotID(snapshotID) {
 		return fmt.Errorf("invalid template snapshot ID")
@@ -8310,7 +8310,7 @@ fi`,
 	if grant, ok := auth.AuthorizeUserFileUse(ctx, session.id, req); ok && m.userFileRepo != nil {
 		userFiles, userFilesErr := m.userFileRepo.ForSession(ctx, session.id, req.UserID, grant)
 		if userFilesErr != nil {
-			log.Printf("[K8S_SESSION] Warning: failed to load user files for %s: %v", req.UserID, userFilesErr)
+			log.Print("[K8S_SESSION] Warning: user_files_load_failed")
 		} else {
 			userManagedFiles := make([]sessionsettings.ManagedFile, 0, len(userFiles))
 			for _, file := range userFiles {
@@ -8323,11 +8323,8 @@ fi`,
 					Permissions: file.Permissions(),
 				})
 			}
-			if len(userManagedFiles) > 0 {
-				settings.Files = append(settings.Files, userManagedFiles...)
-				log.Printf("[K8S_SESSION] Embedded %d user file(s) from application KV store for session %s",
-					len(userManagedFiles), session.id)
-			}
+			settings.Files = append(settings.Files, userManagedFiles...)
+			log.Printf("[K8S_SESSION] user_files_embedded=%d", len(userManagedFiles))
 		}
 	}
 	// Profile files are profile-owned and are included even for team sessions.

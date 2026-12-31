@@ -415,6 +415,11 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 		sessionUsageController = controllers.NewSessionUsageController(repository, server.teamConfigRepo)
 	}
 
+	usageFeatures := controllers.UsageFeatures{
+		Model:   usageController != nil,
+		Runtime: sessionUsageController != nil,
+	}
+
 	teamAddonRepository := addonmodule.NewKVTeamAddonRepository(server.GetApplicationKVStore(), server.namespace)
 	systemAddonRepository := addonmodule.NewKVSystemAddonRepository(server.GetApplicationKVStore(), server.namespace)
 	addonManifestResolver := addonmodule.NewHTTPManifestResolver()
@@ -439,7 +444,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 			credentialsController:          credentialsController,
 			codexDeviceAuthController:      codexDeviceAuthController,
 			antigravityAuthController:      antigravityAuthController,
-			userController:                 controllers.NewUserController(server.teamConfigRepo),
+			userController:                 controllers.NewUserController(server.teamConfigRepo, usageFeatures),
 			shareController:                shareController,
 			apiTokenController:             apiTokenController,
 			adminLocalUserController:       adminLocalUserController,
@@ -696,6 +701,7 @@ func (r *Router) registerCoreRoutes() error {
 		r.echo.GET("/internal/external-session-manager/control/commands", r.handlers.esmControlController.WaitCommands)
 		r.echo.POST("/internal/external-session-manager/control/frames", r.handlers.esmControlController.AppendFrames)
 		r.echo.GET("/internal/external-session-managers/:managerId/control/commands", r.handlers.esmControlController.WaitCommands)
+		// Deprecated: older Managers post here. New workers use the singular frames route (#1193).
 		r.echo.POST("/internal/external-session-managers/:managerId/control/frames", r.handlers.esmControlController.AppendFrames)
 		log.Printf("[ROUTES] Internal outbound ESM control endpoints registered")
 	}

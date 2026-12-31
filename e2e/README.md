@@ -2,6 +2,8 @@
 
 `api.integration.manual-schedule-profile-roles` は専用 Preview の `E2E_PARAM_POOL` と `E2E_PARAM_LIVE_SESSION=true` を使い、手動起動時のロール委譲拒否と所有者の起動成功を検証します。テスト用のトークン、セッション、スケジュール、プロファイルを終了時に削除します。
 
+`frontend.session.workspace-save-errors` はブラウザー内で Workspace 保存の 422 と 503 を模擬し、ダイアログ内の理由表示と入力保持を確認します。実セッションは使用しません。
+
 `frontend.session.force-delete` はブラウザー内で削除失敗と実行中のセッションを模擬し、チャット一覧の強制削除の表示条件、キャンセル、確認後の削除リクエストと再取得を検証します。実際のセッションにはアクセスしません。
 
 `api.integration.webhook-team-profile-secrets` は `E2E_PROXY_SERVER_BINARY` のローカル API と一時 DB にチーム、シークレット、プロファイル、Webhook を作り、署名付き PR 配信から割り当てまでを検証します。実ランナーは起動せず、終了時に一時 DB を破棄します。
@@ -9,6 +11,8 @@
 `api.auth.unified-token-api` は `E2E_PROXY_SERVER_BINARY` に指定した実 API の絶対パスと PATH 上の `redis-server` を使います。ローカルの GitHub fixture、一時 SQLite と Redis で旧キー経路の廃止、個人・チームのトークン権限、失効、期限切れを検証します。作成したチームとトークンはテスト終了時に削除します。
 
 `api.integration.webhook-github-broker-selector` は E2E_PROXY_SERVER_BINARY で指定したローカルサーバーと一時 DB で親プロファイルのテスト用シークレットを継承した署名付き PR 配信、GitHub テスト接続の lease 発行、セッション割り当てを検証します。実際の runner は起動しません。
+
+`api.auth.session-manager-control-frames` は Redis の Manager 制御キューを有効にした Preview API と、本人の Manager を登録・再発行・削除できる Bearer を使います。一時 Manager を登録して単数形・複数形の frames で空配列、未所有の要求、別 ID、資格失効の拒否を確認し、終了時に削除します。実セッションや配備済み Manager は使いません。
 
 `api.smoke.manager-runtime-profile-openapi` は `E2E_TARGET_API_URL` の `/public/openapi.json` で旧プロファイル取得パスがなく、Manager 詳細取得が残っていることを確認します。認証やリソース作成は不要です。
 
@@ -19,6 +23,9 @@
 `api.auth.local-user-permissions` と `api.auth.user-state-machine` は管理者認証が必要です。専用 Preview で一時ユーザーと短期トークンを作り、本人・他者・管理者の境界、プロフィール更新、停止・再開、競合と失効を検証します。変更・削除対象はテストが作成した UUID に限定し、削除済み UUID は再認証防止のため残ります。
 
 `api.integration.notification-permissions` は一時利用者間の配信・設定・履歴・購読の隔離、再登録と失効を検証します。
+
+`api.integration.notification-send` は管理者資格で一時ユーザーとトークンを作成し、送信 API の 403・失効後の 401・購読なしの成功・無効な Web Push 鍵による 500 と履歴 1 件を確認します。実端末は使わず、購読と一時リソースを削除します。
+
 `api.settings.user-file-permissions` は一時ファイル、チーム、トークンを作成し、個人 CRUD、チームからの越境拒否、値の非開示、版競合、失効を検証します。
 
 `api.session.user-file-use` は `E2E_PARAM_LIVE_SESSION=true` と専用 Preview の `E2E_PARAM_POOL` が必要です。個人プロファイルと codex-acp セッションを2組起動し、利用権限がある場合のみファイル内容が一致することを一時 Secret の消費で確認します。両シナリオとも作成したリソースを終了時に削除します。
@@ -28,6 +35,8 @@
 `api.auth.github-user-admin` は `E2E_PROXY_SERVER_BINARY` に指定した実 API を一時 SQLite、Redis、ローカルの GitHub API fixture で起動します。PATH に `redis-server` が必要です。preview の検証では対象 PR の preview image に含まれる `ccplant-server` の絶対パスを指定します。指定された数値 ID のユーザーはチーム所属なしで管理者専用 API を利用でき、通常のチームメンバーと設定外のユーザーには管理者権限が付かないことを確認します。GitHub への接続や実アカウントの認証は不要です。
 
 `api.session.runner-go-bin` は専用 preview の起動済み runner Pod で、`GOPATH` と `GOBIN` の既定値、および `GOBIN` が `PATH` に含まれることを確認します。`E2E_PARAM_MANAGER_NAMESPACE` と `E2E_PARAM_RUNNER_POD` を指定します。`E2E_KUBECTL` には pods/exec が可能なコマンドを指定できます。Pod 内の設定やファイルは変更しません。
+
+`api.session.share-expiry` は対象 Preview の API image から取り出した `ccplant-server` の絶対パスを `E2E_PROXY_SERVER_BINARY` に指定し、PATH 上の `redis-server` と一時 SQLite で起動します。3 種類の共有を一時 DB に入れ、約 15 分後に期限切れの共有とその索引だけが消えることを確認します。外部認証は不要で、終了時にプロセスと一時 DB を破棄します。
 
 `api.session.share-grant` は `E2E_PARAM_LIVE_SESSION=true` と専用の `E2E_PARAM_POOL` を指定して実セッションを作成し、共有先チームの閲覧、読み取り専用時の送信拒否、設定更新と取消、API トークン失効を確認します。セッション、共有、チーム、一時トークンは終了時に削除します。
 
@@ -83,6 +92,8 @@
 
 `frontend.settings.admin-audit-events` は管理画面の監査ログ一覧でカーソル付きの次ページ、前ページへの復帰、Bash 引数の遅延取得を検証します。API の応答はブラウザー内で固定し、実環境の監査ログにはアクセスしません。
 
+`frontend.settings.admin-settings-history` はブラウザー内で管理者と設定 API を模擬し、保存・復元時の送信内容と稼働設定が変わらない旨の表示を確認します。実際の履歴は変更しません。
+
 `api.session.internal-poll-audit` は一時 Session Manager の内部コマンド待機で、空応答に監査イベント ID が付かず、認証なしの応答は管理 API から監査イベントを取得できることを確認します。管理者認証には既定の認証または `E2E_AUDIT_ADMIN_BEARER` を使います。一時登録は終了時に削除し、セッションや Pod は起動しません。
 
 `api.session.audit-events` は管理者認証で API の監査イベント ID から KV 上のメソッド・ルート・ステータス・IP を確認し、実 Session Pod の Bash を executor 経由で起動してセッション ID・引数・作業ディレクトリの保存を確認します。`E2E_PARAM_LIVE_SESSION=true`、executor を有効にした `E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。`E2E_KUBECTL` には Pod の読み取りと pods/exec ができるコマンドを指定できます。実行ユーザーに管理権限がない場合、preview 専用管理者の Bearer トークンを `E2E_AUDIT_ADMIN_BEARER` として実行プロセスに渡します。作成したセッションは削除し、監査イベントは KV に残ります。
@@ -113,6 +124,8 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 `frontend.session.repository-history` は新規セッション画面でテーマ色の初期化と保存済みリポジトリの絞り込み・選択を確認します。ブラウザー内で API 応答と履歴を用意し、セッションは作成しません。
 
 `frontend.session.list` は `/chats` でタグによる絞り込み、注釈の表示、更新日時の昇順・降順、SSE 切断後の再接続と状態反映を確認します。ブラウザー内で API と SSE の応答を差し替え、実セッションは作成しません。
+
+`frontend.session.repository-chats` は旧 `/chats/orgs%2Fexample-repo` から現行一覧に移動し、同名の別所有者のセッションを除外することと、検索失敗時にデモ会話を表示しないことを確認します。ブラウザー内で API を差し替え、実セッションは作成しません。
 
 `frontend.session.opening` はセッション一覧からチャットを開き、アクセス権の応答が届く前にチャットの見出しと一覧に戻るリンクが表示されることを確認します。API の応答をブラウザー内で差し替えます。
 
@@ -274,6 +287,10 @@ APIシナリオは、認証済みユーザー・未認証拒否、セッショ�
 
 `frontend.settings.secret-values-edit` は Secrets 設定画面を実frontendで開き、保存済み値がDOMへ現れないこと、既存値の空欄保持、値の上書き、keyの追加・削除が単一の差分PATCHとして送信されることを検証します。API応答だけをブラウザ内で隔離して、画面操作とrequest payloadを決定的に確認します。
 
+`api.auth.current-user` は実際の `GET /user/info` で `usage.model` と `usage.runtime` がともに boolean であることも確認します。有効・無効の組み合わせは問いません。
+
+`frontend.settings.usage-availability` は個人・管理者の利用統計をモデルのみ、稼働のみ、両方無効の構成で直接開き、表示・リンクと API 要求先を検証します。ブラウザー内で API 応答を固定し、実データは変更しません。
+
 `api.settings.admin-usage-privacy` は管理者用 Usage API が全 principal の session runtime を合算し、レスポンスを総量と日別集計だけに制限して team、user、pool、session の次元を公開しないことを確認します。さらに `session:read` だけの一時 personal API token ではこの API を利用できないことを検証し、token は成功・失敗時とも削除します。`frontend.settings.admin-usage` は実 frontend 上で同じ管理画面を開き、team/session filter を送信せず全体集計だけを表示することをブラウザ内の固定 API 応答で確認します。
 
 `frontend.settings.web-push` は個人設定で Web プッシュ通知の操作欄を切り替え、Slack DM の選択が維持されることを確認します。API はブラウザー内で差し替え、通知の購読や配信は行いません。
@@ -285,6 +302,8 @@ APIシナリオは、認証済みユーザー・未認証拒否、セッショ�
 `frontend.settings.agents-navigation` は旧 `/agents` からクエリを保持して個人設定へ転送されること、旧一覧 API を呼ばないこと、チーム・管理者設定を直接開けることを検証します。API 応答はブラウザ内で固定し、設定は変更しません。
 
 `frontend.settings.pools-scope-navigation` はteam設定のサイドバーからPool操作画面へ移動し、設定シェル、選択中のteam scope、同一scopeの設定URLが維持されることを検証します。API応答だけをブラウザ内で隔離し、PoolやManagerは作成しません。
+
+`frontend.settings.pools-legacy` は Chromium で /pools の個人・保存済みチーム・team 指定・所属外・履歴復元、未保存変更の保持と /admin/pools の独立性を確認します。API はブラウザ内で模擬し、実データを変更しません。
 
 `frontend.settings.personal-managers` は個人プールの Manager タブで旧「運用管理」が表示されず、Heartbeat、個人用登録トークンの発行、接続トークンの再発行が機能することを確認します。API 応答はブラウザ内で模擬し、実際の Manager やトークンは変更しません。
 
@@ -476,6 +495,8 @@ ccplant session-manager install \
 
 `api.session.context-template-state-machine` はKubernetes Session Manager上の実ACPセッションをsnapshot化し、templateが`ready`になった時点でsource routeが`templated`であることと、同じsnapshotから新しいsessionへ会話履歴を復元できることを確認します。previewでは `E2E_PARAM_POOL` にPR専用の永続化対応pool、`E2E_PARAM_LIVE_SESSION=true` を指定してください。`E2E_PARAM_AGENT_TYPE` の既定値は `codex-acp` です。課金されるチャットを1回送信し、source session、復元session、context templateは成功・失敗にかかわらず削除を試みます。
 
+`api.session.workspace-save-restore` は Workspace 用 S3 が有効な Preview 専用 pool（#1212 の再現条件は session persistence 無効・volume なし）を `E2E_PARAM_POOL` に指定し、`E2E_PARAM_LIVE_SESSION=true` で実行します。`E2E_PARAM_AGENT_TYPE`（既定 codex-acp）で会話し、POST /sessions/:id/workspace の初回成功、一覧と旧 API での取得、元セッションの終了、context_template_id での会話復元を検証します。課金対象のプロンプトを2回送り、両セッションと Workspace の削除を試みます。
+
 `api.session.source-clone` はKubernetes Session Manager上の実ACPセッションを `src_session_id` に指定して新しいsessionを起動し、自動作成されたworkspaceから会話履歴が復元されることと、source sessionが削除・template化されず稼働状態と会話を維持することを確認します。previewでは `E2E_PARAM_POOL` にPR専用の永続化対応pool、`E2E_PARAM_LIVE_SESSION=true` を指定してください。`E2E_PARAM_AGENT_TYPE` の既定値は `codex-acp` です。課金されるチャットを1回送信し、source session、clone session、workspaceは成功・失敗にかかわらず削除を試みます。
 
 `frontend.session.source-clone-ui` は active session の操作メニューから「このセッションから新しく開始」を選び、複製元を残す案内が表示され、開始リクエストへ `src_session_id` が設定されることをブラウザUIで確認します。API応答はブラウザ内で固定し、実sessionは作成しません。復元処理とsource保持のlive確認は `api.session.source-clone` が担当します。
@@ -557,6 +578,10 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 `api.auth.slack-identity-permissions` は未連携の専用 Preview 主体で一時カスタム連携を作成し、操作別トークンの許可・拒否、Settings の非開示、ワークスペース・メンバー・接続の変更競合、解除と失効を確認します。既存連携があれば中断し、自分で作成した連携とトークンを削除します。実 Slack への送信、Worker 資格情報、セッション起動は不要です。
 
 `api.session.one-time-secret` は専用 Preview の pool と live_session=true で実行します。使い捨ての個人セッションで自動生成した値だけを消費し、v19 の権限分離、越境拒否、再認可時の有効期限上限と二重更新、トークン失効を確認します。
+
+`api.auth.scia-google-status` は個人トークンを発行できる GitHub 認証で短期トークンを2つ作成し、SCIA の新旧照会と認可 URL 発行・解除の権限拒否を確認して削除する。SCIA 無効でも実行可能。
+
+`frontend.settings.scia-google-status` はブラウザー内で一覧 API を差し替え、無効・未接続・接続済みの表示を確認する。Google への接続や設定変更は行わない。
 
 ### api.auth.google-connection-permissions
 

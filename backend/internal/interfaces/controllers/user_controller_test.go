@@ -57,13 +57,16 @@ func TestGetUserInfoIncludesPrincipalID(t *testing.T) {
 	)
 	ctx.Set("internal_user", user)
 
-	require.NoError(t, NewUserController().GetUserInfo(ctx))
+	require.NoError(t, NewUserController(nil, UsageFeatures{Model: true}).GetUserInfo(ctx))
 	require.Equal(t, http.StatusOK, rec.Code)
 
 	var response UserInfoResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
 	require.Equal(t, string(user.ID()), response.PrincipalID)
 	require.Equal(t, "alice", response.Username)
+	var fields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &fields))
+	require.JSONEq(t, `{"model":true,"runtime":false}`, string(fields["usage"]))
 }
 
 func TestGetUserInfoLoadsTeamPrincipalsConcurrentlyInStableOrder(t *testing.T) {
@@ -76,7 +79,7 @@ func TestGetUserInfoLoadsTeamPrincipalsConcurrentlyInStableOrder(t *testing.T) {
 	ctx.Set("internal_user", user)
 	repo := &concurrentTeamConfigRepo{}
 
-	require.NoError(t, NewUserController(repo).GetUserInfo(ctx))
+	require.NoError(t, NewUserController(repo, UsageFeatures{}).GetUserInfo(ctx))
 	require.Greater(t, repo.max.Load(), int32(1))
 	var response UserInfoResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))

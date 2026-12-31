@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { UsageFeaturesContext } from '@/app/usage/UsageFeaturesContext'
+import { useContext, useEffect, useMemo, useState } from 'react'
 import { Activity, RefreshCw, Timer, Zap } from 'lucide-react'
 import { SettingsPageHeader } from '@/components/settings'
 import { formatCompactNumber, formatDuration } from '../../usage/format'
@@ -22,6 +23,7 @@ const totalTokens = (usage: Pick<UsageBreakdown, 'input_tokens' | 'output_tokens
   usage.input_tokens + usage.output_tokens + usage.cached_input_tokens + usage.cache_creation_tokens
 
 export default function AdminUsagePage() {
+  const features = useContext(UsageFeaturesContext)
   const [range, setRange] = useState<Range>('30d')
   const [runtime, setRuntime] = useState<RuntimeDashboard | null>(null)
   const [tokens, setTokens] = useState<TokenUsage | null>(null)
@@ -35,23 +37,31 @@ export default function AdminUsagePage() {
   }, [range, refreshedAt])
 
   useEffect(() => {
+    if (!features.model && !features.runtime) return
     let active = true
     const controller = new AbortController()
     setLoading(true); setError('')
-    const load = async () => {
-      const runtimeResponse = await fetch(`/api/v1/admin/session-usage/dashboard?${params}`, { cache: 'no-store', signal: controller.signal })
-      if (!runtimeResponse.ok) throw new Error('Usage 統計を取得できませんでした。')
-      const runtimeResult = await runtimeResponse.json() as RuntimeDashboard
-      const tokenParams = new URLSearchParams({ from: params.get('from') ?? '', to: params.get('to') ?? '' })
-      const tokenResponse = await fetch(`/api/v1/admin/usage?${tokenParams}`, { cache: 'no-store', signal: controller.signal })
-      const tokenResult = tokenResponse.ok ? await tokenResponse.json() as TokenUsage : null
-      if (active) { setRuntime(runtimeResult); setTokens(tokenResult) }
+    const read = async <T,>(url: string): Promise<T> => {
+      const response = await fetch(url, { cache: 'no-store', signal: controller.signal })
+      if (!response.ok) throw new Error('Usage 統計を取得できませんでした。')
+      return response.json()
     }
-    void load().catch((reason) => {
-      if (active && !(reason instanceof DOMException && reason.name === 'AbortError')) setError(reason instanceof Error ? reason.message : 'Usage 統計を取得できませんでした。')
-    }).finally(() => { if (active) setLoading(false) })
+    const tokenParams = new URLSearchParams(params)
+    tokenParams.delete('timezone')
+    void Promise.allSettled([
+      features.runtime ? read<RuntimeDashboard>(`/api/v1/admin/session-usage/dashboard?${params}`) : null,
+      features.model ? read<TokenUsage>(`/api/v1/admin/usage?${tokenParams}`) : null,
+    ]).then(([daily, models]) => {
+      if (!active) return
+      setRuntime(daily.status === 'fulfilled' ? daily.value : null)
+      setTokens(models.status === 'fulfilled' ? models.value : null)
+      if (daily.status === 'rejected' || models.status === 'rejected') setError('Usage 統計を取得できませんでした。')
+      setLoading(false)
+    })
     return () => { active = false; controller.abort() }
-  }, [params])
+  }, [params, features])
+
+  if (!features.model && !features.runtime) return <p role="status">利用統計は無効です。</p>
 
   const maxDailySessions = runtime?.trend.reduce((max, bucket) => Math.max(max, bucket.sessions), 0) ?? 0
   const tokenTotal = tokens ? totalTokens(tokens) : 0
@@ -66,7 +76,8 @@ export default function AdminUsagePage() {
     <div className="mb-5 border-l-4 border-blue-500 bg-blue-50 px-4 py-3 text-sm text-blue-900 dark:bg-blue-950/30 dark:text-blue-100">この画面と API は、チーム名・チーム ID・ユーザー・セッション・実行プール別の情報を返しません。</div>
     {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">{error}</div>}
     {loading && !runtime && <div aria-label="Usage 統計を読み込み中" className="h-80 animate-pulse rounded-xl bg-gray-200 dark:bg-gray-800" />}
-    {runtime && <div className={loading ? 'pointer-events-none space-y-7 opacity-50' : 'space-y-7'}>
+    {(runtime || tokens) && <div className={loading ? 'pointer-events-none space-y-7 opacity-50' : 'space-y-7'}>
+      {runtime && <>
       <section className="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900">
         <div className="border-b border-gray-200 p-6 dark:border-gray-800 md:p-8"><div className="flex items-center gap-2 text-sm font-medium text-gray-500 dark:text-gray-400"><Activity className="h-4 w-4 text-blue-600 dark:text-blue-400" />期間内に起動したセッション</div><div className="mt-4 text-5xl font-semibold tracking-tight tabular-nums text-gray-950 dark:text-white">{runtime.summary.sessions.toLocaleString()}</div></div>
         <div className="grid divide-y divide-gray-200 dark:divide-gray-800 sm:grid-cols-3 sm:divide-x sm:divide-y-0"><RuntimeMetric icon={<Timer className="h-4 w-4" />} label="総起動時間" value={formatDuration(runtime.summary.runtime_seconds)} /><RuntimeMetric icon={<Zap className="h-4 w-4" />} label="総動作時間" value={formatDuration(runtime.summary.running_seconds)} /><RuntimeMetric label="最大同時実行" value={runtime.summary.peak_concurrent.toLocaleString()} /></div>
@@ -74,6 +85,7 @@ export default function AdminUsagePage() {
 
       <section><div className="mb-3 flex items-baseline justify-between"><h2 className="text-base font-semibold text-gray-900 dark:text-white">日別の起動数</h2>{runtime.is_partial && <span className="text-xs text-gray-500">{new Date(runtime.as_of).toLocaleString()} 時点</span>}</div><div className="divide-y divide-gray-200 border-y border-gray-200 dark:divide-gray-800 dark:border-gray-800">{runtime.trend.map((bucket) => <div key={bucket.start} className="grid grid-cols-[5rem_minmax(8rem,1fr)_auto] items-center gap-4 py-3 text-sm"><span className="text-gray-600 dark:text-gray-300">{new Date(bucket.start).toLocaleDateString('ja-JP', { month: 'numeric', day: 'numeric' })}</span><div className="h-2 overflow-hidden rounded-full bg-gray-200 dark:bg-gray-800"><div className="h-full rounded-full bg-blue-600 dark:bg-blue-400" style={{ width: `${maxDailySessions ? Math.max(2, bucket.sessions / maxDailySessions * 100) : 0}%` }} /></div><span className="tabular-nums text-gray-800 dark:text-gray-200">{bucket.sessions.toLocaleString()}</span></div>)}</div></section>
 
+      </>}
       {tokens && <section><div className="mb-3 flex items-baseline justify-between"><h2 className="text-base font-semibold text-gray-900 dark:text-white">モデル利用量</h2><span className="text-sm font-medium tabular-nums text-gray-700 dark:text-gray-300">合計 {formatCompactNumber(tokenTotal)} tokens</span></div><div className="divide-y divide-gray-200 border-y border-gray-200 dark:divide-gray-800 dark:border-gray-800">{tokens.by_model.map((model) => { const total = totalTokens(model); return <div key={model.key || 'unknown'} className="grid gap-2 py-3 sm:grid-cols-[minmax(8rem,0.8fr)_minmax(12rem,1.2fr)_auto] sm:items-center sm:gap-5"><span className="truncate text-sm font-medium" title={model.key}>{model.key || 'Unknown model'}</span><div className="h-2 overflow-hidden rounded-full bg-gray-200 dark:bg-gray-800"><div className="h-full rounded-full bg-blue-600 dark:bg-blue-400" style={{ width: `${largestModel ? Math.max(2, total / largestModel * 100) : 0}%` }} /></div><span className="text-right text-sm tabular-nums">{formatCompactNumber(total)}</span></div> })}</div></section>}
     </div>}
   </>

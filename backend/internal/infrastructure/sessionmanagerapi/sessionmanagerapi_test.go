@@ -713,3 +713,22 @@ func TestSandboxDomainManagerReadBinding(t *testing.T) {
 	read(testBearerToken, http.StatusConflict)
 	require.Equal(t, 2, calls)
 }
+
+type workspaceDisabledManager struct{ *fakeManager }
+
+func (workspaceDisabledManager) CreateSessionContextSnapshot(context.Context, string, string) error {
+	return portrepos.ErrWorkspaceSnapshotsDisabled
+}
+
+func TestClientRecognizesDisabledWorkspaceSnapshots(t *testing.T) {
+	handler, err := NewHandler(workspaceDisabledManager{newFakeManager()}, testBearerToken)
+	require.NoError(t, err)
+	e := echo.New()
+	handler.RegisterRoutes(e)
+	server := httptest.NewServer(e)
+	defer server.Close()
+	client, err := NewClient(server.URL, testBearerToken)
+	require.NoError(t, err)
+	err = client.CreateSessionContextSnapshot(t.Context(), "session-1", "tpl_snapshot")
+	require.ErrorIs(t, err, portrepos.ErrWorkspaceSnapshotsDisabled)
+}

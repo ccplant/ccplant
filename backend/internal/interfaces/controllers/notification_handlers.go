@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -324,7 +325,7 @@ func (h *NotificationHandlers) SendNotification(c echo.Context) error {
 
 		session, err := h.resolveNotificationSendSession(c.Request().Context(), req.SessionID)
 		if err != nil {
-			return echo.NewHTTPError(http.StatusServiceUnavailable, "Session lookup is temporarily unavailable").SetInternal(err)
+			return echo.NewHTTPError(http.StatusServiceUnavailable, "Session lookup is temporarily unavailable")
 		}
 		if session == nil {
 			return echo.NewHTTPError(http.StatusNotFound, "session not found")
@@ -378,7 +379,17 @@ func (h *NotificationHandlers) SendNotification(c echo.Context) error {
 	}
 	resp, err := h.service.SendNotification(ctx, grant, req, current)
 	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to send notification")
+		// Only expose fixed stages. Provider and storage errors can contain private data.
+		message := "Notification destination lookup failed"
+		switch {
+		case errors.Is(err, notification.ErrHistoryWrite):
+			message = "Notification history write failed"
+		case errors.Is(err, notification.ErrDelivery):
+			message = "Notification delivery failed"
+		case errors.Is(err, notification.ErrStale):
+			message = "Notification target revalidation failed"
+		}
+		return echo.NewHTTPError(http.StatusInternalServerError, message)
 	}
 
 	return c.JSON(http.StatusOK, resp)

@@ -1,5 +1,7 @@
 'use client'
 
+import { createCurrentDeploymentAgentAPIProxyClient } from '@/lib/agentapi-proxy-client'
+import { legacyUsage, UsageFeaturesContext } from '@/app/usage/UsageFeaturesContext'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { useEffect, useMemo, useState } from 'react'
@@ -41,12 +43,13 @@ const resolveScope = (pathname: string): ResolvedScope | null => {
 
 const buildGroups = (
   scope: ResolvedScope,
-  dirtyFields: string[]
+  dirtyFields: string[],
+  items: ReturnType<typeof navItemsForScope>
 ): SideNavGroup[] => {
   const dirty = new Set(dirtyFields)
   const groups: SideNavGroup[] = []
 
-  for (const item of navItemsForScope(scope.scopeKind)) {
+  for (const item of items) {
     const existing = groups.find((group) => group.title === item.group)
     const entry = {
       href: settingsHref(scope.scopeKind, item.slug, scope.teamId),
@@ -74,13 +77,24 @@ function ScopedShell({ scope, children }: { scope: ResolvedScope; children: Reac
     setDrawerOpen(false)
   }, [pathname])
 
-  const groups = buildGroups(scope, dirtyFields as string[])
+  // Usage always targets this deployment. Identical concurrent /user/info GETs
+  // from SettingsScopeProvider are coalesced by the client.
+  const [usage, setUsage] = useState<typeof legacyUsage | null | undefined>(undefined)
+  useEffect(() => {
+    let active = true
+    createCurrentDeploymentAgentAPIProxyClient().getUserInfo()
+      .then(info => { if (active) setUsage(info.usage ?? legacyUsage) })
+      .catch(() => { if (active) setUsage(null) })
+    return () => { active = false }
+  }, [])
+  const showUsage = !!(usage?.model || usage?.runtime)
+  const items = useMemo(() => navItemsForScope(scope.scopeKind).filter(
+    item => item.slug !== 'usage' || showUsage
+  ), [scope.scopeKind, showUsage])
+  const groups = buildGroups(scope, dirtyFields as string[], items)
   const navHrefs = useMemo(
-    () =>
-      navItemsForScope(scope.scopeKind).map((item) =>
-        settingsHref(scope.scopeKind, item.slug, scope.teamId)
-      ),
-    [scope.scopeKind, scope.teamId]
+    () => items.map(item => settingsHref(scope.scopeKind, item.slug, scope.teamId)),
+    [items, scope.scopeKind, scope.teamId]
   )
   const activeLabel = groups
     .flatMap((group) => group.items)
@@ -116,7 +130,7 @@ function ScopedShell({ scope, children }: { scope: ResolvedScope; children: Reac
       userName={userName}
       userTeams={userTeams}
       userTeamNames={userTeamNames}
-      currentSlug={scope.slug}
+      currentSlug={items.some(item => item.slug === scope.slug) ? scope.slug : DEFAULT_SETTINGS_SLUG}
       confirmLeave={confirmLeave}
     />
   )
@@ -154,7 +168,9 @@ function ScopedShell({ scope, children }: { scope: ResolvedScope; children: Reac
           <SideNav groups={groups} activeHref={pathname} header={sidebarHeader} />
         </div>
         <div className="min-w-0 flex-1">
-          {children}
+          {scope.slug === 'usage' && !usage
+            ? <p role="status">{usage === null ? '利用統計の設定を取得できませんでした。' : '読み込み中…'}</p>
+            : <UsageFeaturesContext.Provider value={usage ?? legacyUsage}>{children}</UsageFeaturesContext.Provider>}
           <SaveBar />
         </div>
       </div>

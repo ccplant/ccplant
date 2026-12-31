@@ -663,7 +663,7 @@ func sendNotificationWithRetry(ctx context.Context, send func(context.Context) (
 		}
 		lastErr = err
 		var statusErr *client.HTTPStatusError
-		if !errors.As(err, &statusErr) || statusErr.StatusCode != http.StatusServiceUnavailable || !strings.Contains(statusErr.Body, "Session lookup is temporarily unavailable") || attempt == notifyMaxAttempts {
+		if !errors.As(err, &statusErr) || !statusErr.NotificationLookupUnavailable() || attempt == notifyMaxAttempts {
 			break
 		}
 		if err := wait(ctx, time.Duration(attempt)*time.Second); err != nil {

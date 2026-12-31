@@ -13,6 +13,12 @@ import (
 // UserController handles user-related endpoints
 type UserController struct {
 	teamConfigRepo repositories.TeamConfigRepository
+	usage          UsageFeatures
+}
+
+type UsageFeatures struct {
+	Model   bool `json:"model"`
+	Runtime bool `json:"runtime"`
 }
 
 type UserTeamResponse struct {
@@ -23,6 +29,7 @@ type UserTeamResponse struct {
 
 // UserInfoResponse represents the response for /user/info endpoint
 type UserInfoResponse struct {
+	Usage          UsageFeatures      `json:"usage"`
 	PrincipalID    string             `json:"principal_id"`
 	Username       string             `json:"username"`
 	Teams          []string           `json:"teams"`
@@ -31,12 +38,8 @@ type UserInfoResponse struct {
 }
 
 // NewUserController creates a new UserController instance
-func NewUserController(teamConfigRepo ...repositories.TeamConfigRepository) *UserController {
-	controller := &UserController{}
-	if len(teamConfigRepo) > 0 {
-		controller.teamConfigRepo = teamConfigRepo[0]
-	}
-	return controller
+func NewUserController(repo repositories.TeamConfigRepository, usage UsageFeatures) *UserController {
+	return &UserController{teamConfigRepo: repo, usage: usage}
 }
 
 // GetName returns the name of this controller for logging
@@ -52,6 +55,7 @@ func (c *UserController) GetUserInfo(ctx echo.Context) error {
 	}
 
 	response := UserInfoResponse{
+		Usage:       c.usage,
 		PrincipalID: string(user.ID()),
 		Teams:       []string{},
 		IsAdmin:     user.IsAdmin(),
