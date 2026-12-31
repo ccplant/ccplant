@@ -1525,7 +1525,7 @@ scenarios:
       session_manager_persistence_backend: volume
   - id: api.session.context-template-state-machine
     category: session
-    description: snapshot完了後だけcontext templateをready公開し、sourceをtemplated化して新sessionへ復元する
+    description: snapshot完了後だけcontext templateをready公開し、sourceを維持して新sessionへ復元する
     kind: go-test
     package: ./scenarios/api
     test: TestSessionContextTemplateStateMachine

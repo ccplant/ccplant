@@ -2,14 +2,8 @@
 
 ## 1. 結論
 
-特定のセッションの状態を別セッションへ引き継ぐ機能は、「元を残したまま fork」ではなく
-**セッションを再利用可能なワークスペースへ変換する操作**として提供する。
+セッションの会話と作業ファイルをワークスペースとして保存する。元セッションは一覧に残り、同じ ID で作業を続けられる。
 
-テンプレート化が完了した元セッションは実行可能な session ではなくなる。
-
-- workload を停止・削除する
-- prompt、resume、restart、設定変更を禁止する
-- 通常の active session 一覧から除外し、template 一覧へ移す
 - 会話状態と workspace の snapshot を固定する
 - template から何度でも別 ID の新規 session を作成できる
 
@@ -27,7 +21,7 @@ manifest を管理し、template ID で参照する。利用者向けに manifes
 
 - Workspace が無効な Manager や snapshot 非対応の実行先は422（template_unsupported）、テンプレートリポジトリ未設定は501。ローカルの checkpoint 方式には読み書き可能な状態ストアも必要。
 - Kubernetes では Workspace 用ストアを有効にする。volume なしでも tpl_* への PUT が可能で、通常の session persistence は不要。ログに begin upload HTTP 503 が出る場合は、実行中の CLI が旧版か snapshot_id が欠落して通常の multipart 経路に入っていないかを確認する。
-- 503 の場合は Manager と実行先のログで、復元未完了・ACP ID 不在などの生成失敗、snapshot PUT の失敗、制御トンネルの通信障害を切り分ける。保存失敗時は元セッションを終了しない。終了後の確定書き込み失敗（500）では preparing の予約を保持し、再試行で確定する。
+- 503 の場合は Manager と実行先のログで、復元未完了・ACP ID 不在などの生成失敗、snapshot PUT の失敗、制御トンネルの通信障害を切り分ける。確定書き込み失敗（500）では preparing の予約を取り消す。
 
 ## 2. ライフサイクル
 
@@ -37,19 +31,8 @@ manifest を管理し、template ID で参照する。利用者向けに manifes
 | suspended session | resume 後に可 | なし | resume で同じ session を継続 | 一時停止 |
 | context template | 不可 | なし | immutable | 新規 session の雛形 |
 
-テンプレート化は suspend とは異なる不可逆のドメイン遷移とする。
+保存時点の snapshot は独立しており、元セッションで作業を続けても内容は変わらない。
 
-```text
-active/stable session --templateize--> preparing --> context template
-                              |              |
-                              +----failed----+--> original session remains usable
-
-context template --instantiate--> new active session
-                 --instantiate--> another new active session
-```
-
-template を session に「戻す」APIは提供しない。続きを作業したい場合も template から新しい session を
-作成する。これにより template の再現性を保つ。
 
 ## 3. 現状の再利用箇所
 
@@ -61,7 +44,7 @@ template を session に「戻す」APIは提供しない。続きを作業し�
 - Claude ACP / Codex ACP の checkpoint と volume / S3 session state store
 - suspend 前の checkpoint、および restart 時の同一 session ID からの復元
 
-不足しているのは、session から template への所有権移動、immutable な snapshot key、変換中の排他、
+不足しているのは、immutable な snapshot key、変換中の排他、
 template repository、派生 session の lineage、削除・quota、および UI である。現在の snapshot は session ID
 で上書きされるため、そのまま template key に使ってはならない。
 
@@ -118,18 +101,13 @@ Content-Type: application/json
 }
 ```
 
-これは元 session を利用不能にするため、UI は確認ダイアログを必須にする。API client は操作名そのものを
-明示的な意思表示として扱い、`DELETE` のような追加確認 token は要求しない。
-
 処理は次の順で行う。
 
 1. `CanModifyResource`、agent capability、storage capability、quota を検証する。
-2. session ID 単位の排他 lock を取り、status を `templating` にする。この時点から新規 prompt を拒否する。
-3. running の場合は `wait_for_idle=true` なら turn 完了を最大 30 秒待つ。timeout なら変換を中止する。
-4. immutable `SnapshotID` へ checkpoint する。
-5. object の存在、size、checksum と secret 非包含を検証する。
-6. DB transaction で template を `ready` にし、元 session route を `templated` tombstone にする。
-7. workload と session 専用の実行 resource を削除する。template snapshot と監査 metadata は残す。
+2. running の場合は `wait_for_idle=true` なら turn 完了を最大 30 秒待つ。timeout なら変換を中止する。
+3. immutable `SnapshotID` へ checkpoint する。
+4. object の存在、size、checksum と secret 非包含を検証する。
+5. template を `ready` にする。元 session の route、workload、設定と認証情報はそのまま維持する。
 
 成功レスポンス:
 
@@ -219,7 +197,7 @@ manifest export は `schema_version`, `template_id`, source metadata のみを�
 - user scope の template は owner のみ利用・変更・削除できる。
 - team scope は作成時、instantiate 時、変更・削除時に team への権限を検証する。
 - user/team scope 間で移動しない。template と異なる scope の session 作成も禁止する。
-- tombstone は監査と古い URL の説明表示のため保持するが、runtime route として解決しない。
+- 旧版の tombstone は監査と古い URL の説明表示のため保持するが、runtime route として解決しない。
 - snapshot archive から credential、managed secret、runtime token、GitHub token を除外する。pack 対象を
   allowlist 化し、会話状態、workspace、必要な ACP metadata だけにする。
 - 新 session の credential、profile、MCP、model connection は新しい起動要求から解決する。
@@ -246,22 +224,20 @@ manifest export は `schema_version`, `template_id`, source metadata のみを�
 - DB が `ready` なのに object がない状態を作らない。orphan object は background GC で回収する。
 - 同じ idempotency key の再送は同じ template を返す。別 payload なら `409` とする。
 - template の instantiate と delete は repository lease/reference count で調停する。
-- 変換完了後の `/sessions/{oldId}` は `410 Gone` と template ID を返す。runtime access で自動 resume しない。
+- 保存完了後も元 session の status API は通常どおり応答する。
 
 ## 9. UI / CLI
 
-セッションの操作メニューに「テンプレートとして保存」を追加する。
+セッションの操作メニューに「ワークスペースとして保存」を追加する。
 
 確認画面には次を表示する。
 
-- 「変換後、このセッションでは作業を続けられません」
+- 「保存後もこのセッションで作業を続けられます」
 - 「会話と作業中のファイルは固定され、テンプレートから新しいセッションを何度でも作れます」
 - template の名前と説明
 - repository、agent type、scope、概算 snapshot size
 
-完了後は session 画面を template 詳細画面へ遷移する。通常の session 一覧からは消え、
-「テンプレート」タブに表示する。template 詳細には「このテンプレートからセッションを作成」、利用回数、
-作成元 metadata、削除を表示する。
+保存後も元セッションを一覧に表示する。保存したワークスペースは専用画面から利用できる。
 
 CLI:
 
@@ -281,7 +257,7 @@ ccplant client template delete TEMPLATE_ID
 ### Phase 1: template 化と復元
 
 1. snapshot key を session ID から独立させる。
-2. `SessionContextTemplateRepository`、session tombstone、lineage と DB migration を追加する。
+2. `SessionContextTemplateRepository`、lineage と DB migration を追加する。
 3. checkpoint command に destination snapshot ID を渡せるようにする。
 4. `templating` の排他、template 化 API、認可、quota、idempotency を実装する。
 5. `/start.context_template_id` を追加し、内部で既存 `ResumeFrom` に変換する。
@@ -291,7 +267,7 @@ ccplant client template delete TEMPLATE_ID
 ### Phase 2: 管理導線
 
 1. template 一覧・詳細・削除 API、CLI、UI を追加する。
-2. source tombstone と派生 session の lineage 表示を追加する。
+2. 派生 session の lineage 表示を追加する。
 3. quota、orphan GC、利用数 metrics を追加する。
 
 ### Phase 3: portable template
@@ -302,20 +278,20 @@ envelope encryption、署名 manifest、サイズ制限、malware/path traversal
 
 ## 11. テスト計画
 
-- domain/repository: session から template への一方向遷移、再利用、idempotency、quota、削除、GC
+- domain/repository: 元 session の維持、再利用、idempotency、quota、削除、GC
 - authorization: user/team、非 member、scope 越境、削除権限
 - checkpoint: idle、busy、timeout、suspended、backend failure、checksum mismatch
 - concurrency: prompt/suspend/restart/delete との競合、同時 template 化、instantiate 中の template 削除
 - start: 同じ template から複数作成、二重送信、allocation failure からの retry
 - security: archive の credential 非包含、path traversal、推測した ID、署名 URL 非露出
 - compatibility: template を使わない `/start` と既存 restart/suspend/resume が不変
-- E2E: 会話と未 commit 変更を作る → template 化 → 元が 410 → 複数 child で同じ初期状態を確認
+- E2E: 会話と未 commit 変更を作る → template 化 → 元の status が 200 → 複数 child で同じ初期状態を確認
 - ESM: manager が異なっても共有 S3 backend なら復元でき、session 専用 volume backend では
   `422 template_not_portable` を返す
 
 ## 12. 受け入れ条件
 
-- stable session を template 化すると workload が削除され、元 session では操作を続けられない。
+- stable session を保存すると、同じ session ID で操作を続けられる。
 - 変換失敗時は元 session が利用可能な状態に戻る。
 - template は immutable な同じ会話状態と workspace から何度でも新 session を作成できる。
 - template から作成した各 session は互いに独立し、一方の変更が template や他方へ影響しない。

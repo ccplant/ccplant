@@ -35,11 +35,11 @@ CFG
   fi
 }
 
-check none 'SnapshotBeforeReady RouteBeforeReady ReadyOnlyStart FailedFinalizationRecoverable'
+check none 'SnapshotBeforeReady SourcePreserved RoutePreserved ReadyOnlyStart'
 check early-ready SnapshotBeforeReady SnapshotBeforeReady
-check route-order RouteBeforeReady RouteBeforeReady
+check hide RoutePreserved RoutePreserved
 check accept-preparing ReadyOnlyStart ReadyOnlyStart
-check drop-recovery FailedFinalizationRecoverable FailedFinalizationRecoverable
+check retire SourcePreserved SourcePreserved
 
 model=WorkspaceGrant
 check none GrantBinding
@@ -48,6 +48,6 @@ for field in request operation target status generation scope version destinatio
 done
 
 cd "$root/backend"
-mise x go@1.26.11 -- go test ./internal/interfaces/controllers -run '^TestRecoverPendingContextTemplate' -count=1 -timeout 1m
+mise x go@1.26.11 -- go test ./internal/interfaces/controllers -run '^(TestRecoverPendingContextTemplate|TestSaveWorkspaceKeepsSource)' -count=1 -timeout 1m
 
 mise x go@1.26.11 -- go test ./pkg/auth -run '^TestWorkspaceLaunchGrant' -count=1 -timeout 1m
