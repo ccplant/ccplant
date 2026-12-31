@@ -194,6 +194,15 @@ func runRunnerClaimClient(ctx context.Context, srv *Server, client *http.Client,
 	if cfg.RunnerID == "" || cfg.RunnerToken == "" {
 		return fmt.Errorf("runner claim requires runner ID and token")
 	}
+	if srv != nil && srv.settingsFile != "" {
+		mounted, err := sessionsettings.LoadSettings(srv.settingsFile)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return errors.New("cannot read mounted runner settings")
+		}
+		if stockMetadataOnly(mounted) && protectedConversationVolume(mounted) {
+			return recoverStockRunner(ctx, srv, client, cfg, mounted)
+		}
+	}
 	var observer heartbeat.Observer
 	for ctx.Err() == nil {
 		claim, status, err := pollRunnerClaim(ctx, client, cfg, &observer)
@@ -232,6 +241,17 @@ func runRunnerClaimClient(ctx context.Context, srv *Server, client *http.Client,
 			if err := markPoolStockClaimedWithRetry(ctx, client, cfg, claim.Settings); err != nil {
 				return fmt.Errorf("mark pool stock claimed: %w", err)
 			}
+		}
+		if protectedConversationVolume(claim.Settings) {
+			path, release, err := lockRunnerVolume()
+			if err != nil {
+				return fmt.Errorf("lock runner volume: %w", err)
+			}
+			defer release()
+			if err := saveRunnerRecovery(path, cfg.RunnerID, claim); err != nil {
+				return fmt.Errorf("save runner recovery: %w", err)
+			}
+			claim.Settings.Session.PersistenceEnabled = true
 		}
 		if !srv.claimProvisioning() {
 			return fmt.Errorf("runner provisioning is already %s", srv.GetStatus())

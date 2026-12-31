@@ -26,6 +26,7 @@ import (
 var (
 	errSessionSetupInProgress = errors.New("session state checkpoint rejected: session setup has not completed")
 	errSessionSetupFailed     = errors.New("session state checkpoint rejected: session setup failed before session state was restored")
+	errSessionNotIdle         = errors.New("session suspension rejected: runtime is busy or idle status is unavailable")
 )
 
 func herdrParkMarkerPath() string {
@@ -66,11 +67,12 @@ func sessionSetupCheckpointReason(err error) string {
 }
 
 type controlCommand struct {
-	runtime  *sessionsettings.ParentRuntimeConfig
-	ID       string          `json:"id"`
-	StreamID string          `json:"stream_id"`
-	Type     string          `json:"type"`
-	Payload  json.RawMessage `json:"payload"`
+	runtime     *sessionsettings.ParentRuntimeConfig
+	confirmIdle func(context.Context) bool
+	ID          string          `json:"id"`
+	StreamID    string          `json:"stream_id"`
+	Type        string          `json:"type"`
+	Payload     json.RawMessage `json:"payload"`
 }
 
 type controlCommandResponse struct {
@@ -216,6 +218,9 @@ func executeControlCommandAtBase(ctx context.Context, client *http.Client, agent
 		if err := sessionSetupCheckpointError(os.Getenv("AGENTAPI_SESSION_ID")); err != nil {
 			return err
 		}
+		if checkpoint.ParkHerdr && command.confirmIdle != nil && !command.confirmIdle(ctx) {
+			return errSessionNotIdle
+		}
 		if checkpoint.SnapshotID != "" {
 			cmd.Env = append(cmd.Env, "AGENTAPI_SESSION_TEMPLATE_SNAPSHOT_ID="+checkpoint.SnapshotID)
 			if command.runtime != nil && command.runtime.Enabled {
@@ -232,6 +237,11 @@ func executeControlCommandAtBase(ctx context.Context, client *http.Client, agent
 			return fmt.Errorf("backup session state: %w: %s", err, strings.TrimSpace(string(output)))
 		}
 		if checkpoint.ParkHerdr {
+			// A new turn or terminal may have started during the backup. The
+			// park marker itself disables the local terminal list endpoint.
+			if command.confirmIdle != nil && !command.confirmIdle(ctx) {
+				return errSessionNotIdle
+			}
 			marker := herdrParkMarkerPath()
 			if err := os.WriteFile(marker, []byte("parked\n"), 0o600); err != nil {
 				return fmt.Errorf("mark herdr terminals parked: %w", err)

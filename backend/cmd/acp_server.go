@@ -21,6 +21,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp/bridge"
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp/jsonrpc"
+	"github.com/takutakahashi/agentapi-proxy/pkg/sessionstate"
 )
 
 var (
@@ -211,6 +212,11 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 	}
 	if err := b.SetCursorFile(cursorFile); err != nil {
 		return fmt.Errorf("initialize ACP cursor state: %w", err)
+	}
+	if volume := strings.TrimSpace(os.Getenv("AGENTAPI_SESSION_STATE_VOLUME_PATH")); volume != "" && agentProfile == acp.AgentProfileCodex {
+		if err := b.TrackUnprompted(sessionstate.UnpromptedCodexPath(volume), restored); err != nil {
+			log.Printf("[acp-server] cannot record unprompted Codex thread: %v", err)
+		}
 	}
 	go b.Run(ctx)
 	<-b.Ready()

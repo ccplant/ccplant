@@ -53,6 +53,18 @@ scenarios:
     package: ./scenarios/api
     test: TestKVBackfillSecret
     timeout: 1m
+  - id: api.integration.session-manager-lease-loss
+    category: integration
+    description: 専用 PR 環境で Manager のリーダー Pod を削除し、Lease の交代、heartbeat 再開、全レプリカの復旧を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionManagerLeaseLoss
+    timeout: 10m
+    capabilities: [kubernetes-session-manager]
+    parameters:
+      live_session: true
+      manager_namespace: ""
+      manager_id: ""
   - id: api.integration.session-manager-heartbeat-recovery
     category: integration
     description: Session Manager が起動時の 503、無応答、継続する heartbeat エラーから同一プロセスで復旧することを確認する
@@ -60,6 +72,13 @@ scenarios:
     package: ./scenarios/api
     test: TestSessionManagerHeartbeatRecovery
     timeout: 3m
+  - id: api.integration.redis-control-startup-recovery
+    category: integration
+    description: Redis 停止中に起動した API が再起動なしで Manager heartbeat と制御コマンド待機を再開することを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestRedisControlStartupRecovery
+    timeout: 2m
   - id: api.integration.worker-control-startup-backoff
     category: integration
     description: control API の障害中に worker が再起動せず間隔を広げて再試行し、復旧後に lease 取得を再開することを検証する
@@ -158,6 +177,13 @@ scenarios:
     package: ./scenarios/api
     test: TestHeartbeatAdmission
     timeout: 2m
+  - id: api.integration.manager-heartbeat-slow-inventory
+    category: integration
+    description: Manager 実行ファイルで Kubernetes 一覧取得の連続遅延中の生存通知、割当抑止と復旧を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestManagerHeartbeatSlowInventory
+    timeout: 3m
   - id: api.integration.runner-liveness-writes
     category: integration
     description: 待機 runner の連続ポーリングで生存時刻の保存を間引き、1 分後には更新することを確認する
@@ -524,6 +550,13 @@ scenarios:
     parameters:
       live_session: true
       pool: fly-dev
+  - id: api.session.runtime-lease
+    category: session
+    description: Redis の接続照会失敗で TTL セッションを削除せず、照会復旧後の連続切断で回収する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionRuntimeLease
+    timeout: 10m
   - id: api.session.ttl-deletion
     category: session
     description: active観測後にTTL削除期限が開始される
@@ -1066,6 +1099,14 @@ scenarios:
       agent_type: codex-acp
       postgres_namespace: ""
       postgres_key_id: ""
+  - id: api.session.restart-recovery
+    category: session
+    description: 隔離した実APIで再起動担当の期限切れ後の回復と有効な所有権・一時停止の保持を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionRestartRecovery
+    timeout: 2m
+    capabilities: [local-redis, local-libsql]
   - id: api.session.provisioning-lifecycle-coordination
     category: session
     description: XSM-04としてsession停止・再開・終端、request排他・世代置換、provisioner restart・readiness・exit/retryを同一previewで合成検証する
@@ -1532,7 +1573,7 @@ scenarios:
       session_manager_persistence_backend: volume
   - id: api.session.context-template-state-machine
     category: session
-    description: snapshot完了後だけcontext templateをready公開し、sourceをtemplated化して新sessionへ復元する
+    description: snapshot完了後だけcontext templateをready公開し、sourceを維持して新sessionへ復元する
     kind: go-test
     package: ./scenarios/api
     test: TestSessionContextTemplateStateMachine
@@ -1725,6 +1766,47 @@ scenarios:
     parameters:
       pool: ""
       live_session: true
+  - id: api.session.volume-autosave-replacement
+    category: session
+    description: Codex の自動保存後に Pod を強制交換し、同じ PVC と会話で追加入力できることを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestVolumeAutosavePodReplacement
+    timeout: 18m
+    capabilities: [external-session-manager, volume-session-persistence, kubernetes-session-inspection, preview-pod-replacement]
+    parameters:
+      live_session: false
+      allow_pod_replacement: false
+      pool: ""
+      manager_namespace: ""
+      expected_version: ""
+  - id: api.session.unprompted-replacement
+    category: session
+    description: Codex の初回入力とアーカイブ作成の前に Pod を強制交換し、元のセッションで初回入力できることを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestUnpromptedPodReplacement
+    timeout: 18m
+    capabilities: [external-session-manager, volume-session-persistence, kubernetes-session-inspection, preview-pod-replacement]
+    parameters:
+      live_session: false
+      allow_pod_replacement: false
+      pool: ""
+      manager_namespace: ""
+      expected_version: ""
+  - id: api.session.prompted-volume-suspend
+    category: session
+    description: 応答済みの Codex を同じ Pod で休止・再開し、元の会話で追加入力できることを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPromptedVolumeSuspendResume
+    timeout: 18m
+    capabilities: [external-session-manager, volume-session-persistence, kubernetes-session-inspection]
+    parameters:
+      live_session: false
+      pool: ""
+      manager_namespace: ""
+      expected_version: ""
   - id: api.session.persistence-suspend-resume
     category: session
     description: 複数Session Manager replicaで同時suspendしてもresume後に会話を復元できる

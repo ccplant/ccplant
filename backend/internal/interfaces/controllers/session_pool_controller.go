@@ -1404,7 +1404,7 @@ func (c *SessionPoolController) claimRunnerAllocation(ctx echo.Context, stage *s
 	*stage = "check_manager_liveness"
 	available := core.ManagerAvailable(manager, sessionManagerHeartbeatTTL, c.now())
 	if c.liveness != nil {
-		available, err = c.liveness.IsManagerConnected(ctx.Request().Context(), manager.ID)
+		available, err = core.AllocationReady(ctx.Request().Context(), c.liveness, manager.ID)
 	}
 	if err == nil && !available {
 		*stage = "manager_heartbeat_stale"
@@ -1563,6 +1563,19 @@ func (c *SessionPoolController) HeartbeatManager(ctx echo.Context) error {
 	defer cancel()
 	ctx.SetRequest(ctx.Request().WithContext(requestCtx))
 	return observeHeartbeat(ctx, "controllers.SessionPoolController.HeartbeatManager", heartbeat.Manager, id, func(stage *string) error {
+		// New managers advertise Kubernetes readiness independently of inventory.
+		// Even a previous reconciliation stuck in a store must not block this lease.
+		if value := ctx.Request().Header.Get(heartbeat.ReadyHeader); value != "" && ctx.Request().Header.Get(heartbeat.SnapshotHeader) != "true" {
+			*stage = "authenticate_manager"
+			manager, err := c.authenticateManager(ctx)
+			if err != nil {
+				return err
+			}
+			*stage = "persist_manager_liveness"
+			if err = c.recordManagerHeartbeat(ctx.Request().Context(), manager, value == "true"); err != nil {
+				return err
+			}
+		}
 		*stage = "admit_heartbeat"
 		if !c.admitManagerHeartbeat(id) {
 			return echo.NewHTTPError(http.StatusServiceUnavailable, "session manager heartbeat is busy")
@@ -1634,13 +1647,14 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context, stage *string
 	if err := requestCtx.Err(); err != nil {
 		return err
 	}
+	snapshot := ctx.Request().Header.Get(heartbeat.SnapshotHeader) == "true"
 	*stage = "decode_inventory"
 	var inventory struct {
 		ResumeObservations map[string]core.ResumeProbe `json:"resume_observations"`
 		LocalRunnerIDs     *[]string                   `json:"local_runner_ids"`
 		SessionStatuses    map[string]string           `json:"session_statuses"`
 	}
-	if ctx.Request().Body != nil && ctx.Request().Body != http.NoBody {
+	if !snapshot && ctx.Request().Body != nil && ctx.Request().Body != http.NoBody {
 		if err := ctx.Bind(&inventory); err != nil {
 			return echo.NewHTTPError(http.StatusBadRequest, "invalid heartbeat request")
 		}
@@ -1740,7 +1754,14 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context, stage *string
 			return sessionRunnerStoreError(err)
 		}
 	}
-	resumeProbes := c.reconcileResumes(requestCtx, manager.ID, managerRoutes, managerAllocations, localRunners, inventory.ResumeObservations)
+	var resumeProbes map[string]core.ResumeProbe
+	if !snapshot && len(localRunners) > 0 {
+		// Keep optional checkpoint and control lookups inside a small shared
+		// budget. The next heartbeat can retry an incomplete observation.
+		probeCtx, cancel := context.WithTimeout(requestCtx, time.Second)
+		resumeProbes = c.reconcileResumes(probeCtx, manager.ID, managerRoutes, managerAllocations, localRunners, inventory.ResumeObservations)
+		cancel()
+	}
 	orphanedSessionIDs, err := c.orphanedManagerSessionIDsWithRoutes(requestCtx, manager.ID, inventory.SessionStatuses, managerRoutes, managerAllocations)
 	if err != nil {
 		return sessionRunnerStoreError(err)
@@ -1763,11 +1784,14 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context, stage *string
 		allocationsByPool[allocation.Pool] = append(allocationsByPool[allocation.Pool], allocation)
 	}
 	*stage = "repair_manager_routes"
-	if err := telemetry.LoggedOperationErr(requestCtx, "session_pool.heartbeat.repair_manager_routes", func(operationCtx context.Context) error {
-		return c.repairManagerRoutes(operationCtx, manager.ID, managerAllocations)
-	}, telemetry.String("session_manager.id", manager.ID)); err != nil {
-		return sessionRunnerStoreError(err)
+	if !snapshot {
+		if err := telemetry.LoggedOperationErr(requestCtx, "session_pool.heartbeat.repair_manager_routes", func(operationCtx context.Context) error {
+			return c.repairManagerRoutes(operationCtx, manager.ID, managerAllocations)
+		}, telemetry.String("session_manager.id", manager.ID)); err != nil {
+			return sessionRunnerStoreError(err)
+		}
 	}
+	canRetire := !snapshot && (inventory.LocalRunnerIDs != nil || ctx.Request().Header.Get(heartbeat.ReadyHeader) == "")
 	*stage = "reconcile_pool_capacity"
 	for _, pool := range pools {
 		if pool.ManagerID == manager.ID {
@@ -1813,7 +1837,7 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context, stage *string
 			copy.Enabled = copy.Enabled && logicalPoolEnabled[pool.Pool]
 			for _, runner := range runnersByPool[pool.Pool] {
 				age := c.now().Sub(runner.LastSeen)
-				if runner.Status == core.RunnerIdle && !protectedRunners[runner.ID] && age > sessionRunnerHeartbeatTTL {
+				if canRetire && runner.Status == core.RunnerIdle && !protectedRunners[runner.ID] && age > sessionRunnerHeartbeatTTL {
 					err := telemetry.LoggedOperationErr(requestCtx, "session_pool.heartbeat.retire_stale_runner", func(operationCtx context.Context) error {
 						return c.store.RetireRunner(core.WithStaleRunnerFence(operationCtx, runner), manager.ID, runner.ID)
 					}, telemetry.String("session_manager.id", manager.ID), telemetry.String("session_runner.id", runner.ID))
@@ -1864,38 +1888,49 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context, stage *string
 	if err := requestCtx.Err(); err != nil {
 		return err
 	}
-	if err := c.recordManagerHeartbeat(requestCtx, manager); err != nil {
-		return err
+	if !snapshot && ctx.Request().Header.Get(heartbeat.ReadyHeader) == "" {
+		if err := c.recordManagerHeartbeat(requestCtx, manager, true); err != nil {
+			return err
+		}
+	}
+	if inventory.LocalRunnerIDs != nil && len(inventory.SessionStatuses) == len(*inventory.LocalRunnerIDs) {
+		heartbeat.LastFullSync.WithLabelValues(manager.ID).Set(float64(c.now().Unix()))
 	}
 	if err := requestCtx.Err(); err != nil {
 		return err
 	}
 	*stage = "write_response"
-	return ctx.JSON(http.StatusOK, map[string]any{
+	response := map[string]any{
 		"ok": true, "at": c.now(), "manager_id": manager.ID, "pools": owned,
 		"registered_runner_ids":     registeredRunnerIDs,
 		"allocated_runner_ids":      allocatedRunnerIDs,
 		"allocated_runner_policies": allocatedRunnerPolicies,
-		"resume_probes":             resumeProbes,
 		"orphaned_session_ids":      orphanedSessionIDs,
 		"upstream_version":          buildinfo.Version,
-	})
+	}
+	if len(resumeProbes) > 0 {
+		response["resume_probes"] = resumeProbes
+	}
+	return ctx.JSON(http.StatusOK, response)
 }
 
-func (c *SessionPoolController) recordManagerHeartbeat(ctx context.Context, manager *core.Manager) error {
+func (c *SessionPoolController) recordManagerHeartbeat(ctx context.Context, manager *core.Manager, ready bool) error {
+	instance := "runner"
+	if !ready {
+		instance = core.UnreadyRunnerInstance
+	}
 	if c.liveness != nil {
 		if err := telemetry.LoggedOperationErr(ctx, "session_pool.heartbeat.touch_manager_liveness", func(operationCtx context.Context) error {
-			return c.liveness.TouchManager(operationCtx, manager.ID, "runner")
+			return c.liveness.TouchManager(operationCtx, manager.ID, instance)
 		}, telemetry.String("session_manager.id", manager.ID)); err != nil {
 			return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to refresh session manager liveness").SetInternal(err)
 		}
-		return nil
-	}
-	if err := telemetry.LoggedOperationErr(ctx, "session_pool.heartbeat.update_manager_liveness", func(operationCtx context.Context) error {
-		return c.store.TouchManagerHeartbeat(operationCtx, manager.ID, c.now())
+	} else if err := telemetry.LoggedOperationErr(ctx, "session_pool.heartbeat.update_manager_liveness", func(operationCtx context.Context) error {
+		return c.store.TouchManagerHeartbeat(operationCtx, manager.ID, c.now(), ready)
 	}, telemetry.String("session_manager.id", manager.ID)); err != nil {
 		return sessionRunnerStoreError(err)
 	}
+	heartbeat.LastAccepted.WithLabelValues(manager.ID).Set(float64(c.now().Unix()))
 	return nil
 }
 

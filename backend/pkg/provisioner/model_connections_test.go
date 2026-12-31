@@ -70,3 +70,18 @@ func TestImportedClaudeTranscriptEstablishesConnectionIdentityOnce(t *testing.T)
 	settings.ClaudeConnection.Model = "opus"
 	require.Error(t, persistModelConnectionIdentity(settings, home, true))
 }
+
+func TestVolumeConnectionBeforeFirstArchive(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AGENTAPI_SESSION_STATE_VOLUME_PATH", filepath.Join(dir, "session-state.tar.zst"))
+	settings := &sessionsettings.SessionSettings{CodexConnection: &modelprovider.Connection{Mode: "openai_compatible", Model: "original", APIKey: "private"}}
+	settings.Session.AgentType = "codex-acp"
+	require.NoError(t, prepareConnectionIdentity(settings, t.TempDir(), false, false))
+	data, err := os.ReadFile(filepath.Join(dir, "persistent-home", ".session", "model-connection.json"))
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "private")
+	require.NoError(t, prepareConnectionIdentity(settings, t.TempDir(), true, true))
+	require.Error(t, prepareConnectionIdentity(settings, t.TempDir(), true, false), "archive is missing its identity")
+	settings.CodexConnection.Model = "other"
+	require.Error(t, prepareConnectionIdentity(settings, t.TempDir(), true, true))
+}

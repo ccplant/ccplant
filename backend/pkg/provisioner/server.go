@@ -72,6 +72,7 @@ type Server struct {
 	agentWorkers      sync.WaitGroup
 	activeSettings    *sessionsettings.SessionSettings
 	restartID         string
+	pauseRequestID    string // guarded by lifecycleMu
 
 	port                    int
 	host                    string
@@ -236,11 +237,13 @@ func (s *Server) Start(ctx context.Context) error {
 	// normal initial-provisioning path.
 	if s.settingsFile != "" {
 		if _, err := os.Stat(s.settingsFile); err == nil {
-			log.Printf("[PROVISIONER] Settings file found at %s – scheduling restart auto-provisioning", s.settingsFile)
 			settings, err := sessionsettings.LoadSettings(s.settingsFile)
 			if err != nil {
 				log.Printf("[PROVISIONER] Failed to load settings for auto-provisioning: %v", err)
+			} else if stockMetadataOnly(settings) {
+				log.Printf("[PROVISIONER] Deferring stock runner recovery to the runner client")
 			} else {
+				log.Printf("[PROVISIONER] Settings file found at %s – scheduling restart auto-provisioning", s.settingsFile)
 				go func() {
 					if !s.waitForRestartAutoProvision(ctx, restartAutoProvisionDelay) {
 						return
@@ -952,9 +955,24 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// ReadyAgent returns the provisioned agent and a unique exit channel for its
+// generation. An autosave from a replaced process must never commit.
+func (s *Server) ReadyAgent() (string, <-chan struct{}) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.status != StatusReady || s.processExited {
+		return "", nil
+	}
+	return s.currentAgentTypeLocked(), s.agentExited
+}
+
 func (s *Server) currentAgentType() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.currentAgentTypeLocked()
+}
+
+func (s *Server) currentAgentTypeLocked() string {
 	if s.activeSettings != nil && strings.TrimSpace(s.activeSettings.Session.AgentType) != "" {
 		return s.activeSettings.Session.AgentType
 	}

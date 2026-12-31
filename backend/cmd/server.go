@@ -22,6 +22,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/slackbot"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/webhook"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
+	"github.com/takutakahashi/agentapi-proxy/pkg/heartbeat"
 	prommetrics "github.com/takutakahashi/agentapi-proxy/pkg/metrics"
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 )
@@ -122,7 +123,7 @@ func runProxy(cmd *cobra.Command, args []string) {
 	configData = proxyServer.GetConfig()
 	serverCtx, cancelServer := context.WithCancel(context.Background())
 	defer cancelServer()
-	startMetricsServer(serverCtx, metricsPort, prommetrics.NewStatusCollector(
+	startMetricsServer(serverCtx, metricsPort, heartbeat.LastAccepted, heartbeat.LastFullSync, prommetrics.NewStatusCollector(
 		"agentapi_sessions",
 		"Current number of AgentAPI sessions by status.",
 		[]string{"creating", "starting", "running", "active", "stable", "suspending", "suspended", "resuming", "restoring", "unhealthy", "stopped", "error", "timeout", "unknown"},

@@ -34,6 +34,16 @@ func (w *directRuntimeWorker) lifecycle(ctx context.Context, cmd core.Command) i
 		return 403
 	}
 	switch ref.Operation {
+	case "restart/reconcile":
+		if status == StatusReady && previous == ref.RequestID {
+			return http.StatusNoContent
+		}
+		return http.StatusConflict
+	case "pause/reconcile":
+		if status == "paused" && s.pauseRequestID == ref.RequestID {
+			return http.StatusNoContent
+		}
+		return http.StatusConflict
 	case "stop":
 		if err := executeControlCommandAtBase(ctx, w.client, "acp", controlCommand{ID: cmd.ID, Type: "cancel"}, w.agentURL); err != nil {
 			return 503
@@ -46,9 +56,10 @@ func (w *directRuntimeWorker) lifecycle(ctx context.Context, cmd core.Command) i
 		return 204
 	case "suspend", "pause":
 		if status == "paused" {
+			s.pauseRequestID = ref.RequestID
 			return 204
 		}
-		if status != StatusReady || ref.Operation == "suspend" && w.localStatus(ctx) == "running" {
+		if status != StatusReady || ref.Operation == "suspend" && !w.confirmIdle(ctx) {
 			return 503
 		}
 		if old.Session.AgentType == "claude-acp" || old.Session.AgentType == "codex-acp" {
@@ -67,9 +78,15 @@ func (w *directRuntimeWorker) lifecycle(ctx context.Context, cmd core.Command) i
 		if ref.Operation == "suspend" && old.Session.AgentType == "codex-acp" {
 			before, unprompted = w.unpromptedConversation(ctx, history)
 		}
+		// The checkpoint and thread probe can outlive the idle period.
+		// Explicit pause is also used for a user-requested restart.
+		if ref.Operation == "suspend" && !w.confirmIdle(ctx) {
+			return http.StatusServiceUnavailable
+		}
 		if s.pauseAgent(ctx) != nil {
 			return http.StatusInternalServerError
 		}
+		s.pauseRequestID = ref.RequestID
 		s.unpromptedSuspend = nil
 		if unprompted && unchangedHistory(history, before) {
 			s.unpromptedSuspend = old

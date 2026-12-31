@@ -81,6 +81,8 @@
 `api.settings.team-creator-access` はチーム、Session Profile、Credentials の操作権限を明示した一時個人トークンを発行し、同じ非管理者トークンでチーム作成直後の所属と admin ロール、チーム名の変更、チームの Session Profile の作成・削除、Settings と Credentials の保存・取得・削除、チーム削除後の所属解除と Settings・Credentials の読み書き拒否を確認します。検証用のリソースは終了時に削除します。
 `api.integration.heartbeat-admission` は、認証済みの Manager heartbeat が本文を待つ間、同じ Manager の重複要求が 503 になり、切断後に再送できることを確認します。`E2E_TARGET_API_URL` には、本文をストリーミングできる単一の preview API インスタンスの URL を指定します。GitHub Bearer 認証で一時 Manager を作成し、終了時に削除します。
 
+`api.integration.manager-heartbeat-slow-inventory` は `E2E_MANAGER_BINARY` に指定した Preview の ccplant をローカルで起動します。Kubernetes と親 API の fixture を使い、一覧取得の遅延中も生存通知が続き、新規割当の可否が復旧後に戻ることを検証します。
+
 `api.integration.runner-liveness-writes` は管理者認証で一時 Manager、Pool、runner 登録を作成します。Manager をオフラインのままにし、runner がポーリングで認証された後に割り当てを拒まれる場合も、連続ポーリングで生存時刻が変わらず、1 分後には更新されることを確認します。作成したリソースは終了時に削除します。セッションや Pod は起動しません。
 
 `api.integration.heartbeat-observability` は preview の API に直接接続し、Manager heartbeat、待機 runner の割り当てポーリング、実行中 runtime のポーリングが認証を拒否した際に相関 UUID を返すことを確認します。不正な形式の相関 ID は返しません。テストは認証情報を送信せず、リソースは作成しません。
@@ -193,7 +195,11 @@ ACP v2 runtime のブラウザーは `/messages?view=browser` と `/sse?view=bro
 
 `api.integration.kv-secondary-best-effort-startup` は `E2E_KV_SERVER_BINARY` に指定した `ccplant-server`（preview 検証では preview image から取り出したバイナリ）を起動し、secondary の libSQL が 503 を返すときも `best_effort` で API の `/health` が 200 になることを確認します。primary は一時ディレクトリの libSQL DB を使い、API、Redis、障害注入用 HTTP サーバーは終了時に停止します。PATH に `redis-server` が必要です。
 
+`api.integration.session-manager-lease-loss` は ccplant-session-dev 向けの `E2E_KUBECTL`、専用の `E2E_PARAM_MANAGER_NAMESPACE=ccplant-pr-<番号>`、`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_MANAGER_ID`、プレビュー API と管理者認証が必要です。現在の Manager リーダー Pod だけを UID 条件付きで削除し、Lease 交代、heartbeat 受理、オンライン状態、全レプリカの復旧を確認します。単独で実行してください。
+
 `api.integration.session-manager-heartbeat-recovery` は対象 preview image から取り出した `ccplant` の絶対パスを `E2E_MANAGER_BINARY` に指定します。Kubernetes Lease と親 API はループバックの fixture を使い、起動時の 503、heartbeat の無応答と 503、複数 pool を返した後の再送、liveness および進行時刻メトリクスを検証します。プロセスと fixture は終了時に停止し、クラスタ資源や認証情報は使いません。
+
+`api.integration.redis-control-startup-recovery` は対象 Preview の ccplant-server の絶対パスを `E2E_PROXY_SERVER_BINARY` に指定し、一時 DB を共有する API を2つ起動します。片方の Redis を遅れて起動し、API を再起動せずに Manager の生存通知と制御コマンド待機が回復することを検証します。PATH 上に `redis-server` が必要です。
 
 `api.integration.worker-control-startup-backoff` は `E2E_WORKER_BINARY` に指定した `ccplant`（preview 検証では preview image のバイナリ）を `worker` コマンドで起動します。隔離した control API が最初の 2 回に 502 を返し、同一プロセスが間隔を広げて再試行し、API 復旧後に lease 取得を開始することを確認します。
 
@@ -349,6 +355,24 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.integration.webhook-config-state-machine` は一時 custom Webhook を paused で作成し、有効署名のイベントでもsessionが作られないこと、resume後だけPi sessionが1件永続化されること、再pause完了後のイベントが新しいsessionを作らないことを検証します。Webhook設定の検証をSession lifecycleから分離するためruntimeのactive到達は待ちません。`E2E_PARAM_LIVE_SESSION=true` と専用Session Manager poolを指す `E2E_PARAM_POOL` が必要です。Webhookとタグ付きsessionは成功・失敗を問わず削除します。
 
+**PR 専用 Preview での Codex セッション復旧**
+
+次の3件は `sessionPersistence.backend: volume` とワークスペース用 PVC がある専用 Preview で実行します。各シナリオは個人用プロファイル、ダミーの互換 API 用 Secret、実セッションを1件ずつ作成し、終了時に API から削除します。Codex の接続先は Pod 内のループバックに限定し、モデル API の応答を模擬します。
+
+| シナリオ | 検証内容 |
+| --- | --- |
+| `api.session.volume-autosave-replacement` | 初回応答後に定期保存を待ち、Pod を強制交換します。保存済みアーカイブ、同一スレッド、元の応答、入力の重複がないこと、追加入力への応答を確認します。 |
+| `api.session.unprompted-replacement` | 初回入力とアーカイブ作成の前に Pod を強制交換します。公開セッション ID と作業ファイルを引き継ぎ、初回入力できることを確認します。未入力の場合は Codex の内部スレッド ID の変更を許容します。 |
+| `api.session.prompted-volume-suspend` | 初回応答後に同じ Pod で休止・再開し、元の会話と追加入力への応答を確認します。Pod の削除権限は不要です。 |
+
+以下の値の `N` はすべて同じ PR 番号を指定します。実行前に `/health` のバージョンと配置先を照合します。
+
+- `E2E_TARGET_API_URL` は `https://ccplant-pr-N.<subdomain>.workers.dev/api/v1` または `https://ccplant-api-pr-N.fly.dev` を使います。Runner 一覧を参照できる認証情報が必要です。
+- `E2E_PARAM_EXPECTED_VERSION=preview.pr-N.<40桁のコミットSHA>`、`E2E_PARAM_POOL=ccplant-pr-N`、`E2E_PARAM_MANAGER_NAMESPACE=ccplant-pr-N`、`E2E_PARAM_LIVE_SESSION=true` を指定します。
+- `E2E_KUBECTL` は引数と標準入力をそのまま転送する実行ファイルを指定できます。既定は `kubectl` です。対象 namespace で Pod の一覧取得と exec、PVC の参照が必要です。
+
+**Pod 交換の2件だけ** `E2E_PARAM_ALLOW_POD_REPLACEMENT=true` と Pod の削除権限が必要です。`preview-pod-replacement` は実行ごとのタグ、Runner の所有関係、Pod、ワークスペース内の目印を照合し、対象の provisioner を一時停止して終了時の保存を抑止します。元の Pod だけを UID 条件付きで待ち時間ゼロで削除し、同じ ReplicaSet の別 Pod が同じ PVC に接続したことを検証します。PVC や namespace は直接削除しません。
+
 `api.session.persistence-suspend-resume`も実セッションを起動する永続化E2Eです。Session Managerが2 replica以上、`sessionPersistence.backend: volume`、指定したACP agentが利用可能な環境を対象にします。実セッションを起動して課金されるチャットを1回行い、同時suspend、resume、会話履歴の復元を検証します。E2Eコンソールから単独実行すると自動的に有効になります。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定してください。`agent_type`の既定値は`claude-acp`です。
 
 `api.session.suspend-restore-failure`は、suspendが有効な永続化対応Session Managerへ存在しないsnapshotを指定して実セッションを起動し、restore失敗をfresh stateとして受け入れてruntimeがactiveになることを確認します。`E2E_PARAM_LIVE_SESSION=true`とpreview専用の`E2E_PARAM_POOL`が必要です。既定agentは`pi`で、作成したsessionは失敗時も削除します。
@@ -378,6 +402,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 `api.session.secret-authorized-routing` は XSM-06 専用シナリオです。一時profileが選択した settings Secret だけを実runtimeがroute capability経由で取得し、env/fileへ投影されることをone-time Secretとの照合で証明します。同じシナリオ内の独立したplain routeをsuspendして通常転送が拒否されること、resume後に同じ公開IDへ収束すること、delete後に検索とproxyから消えることを確認します。agent credentialの有無がroute guardの判定へ混ざらないよう2つのsessionを分離します。`E2E_PARAM_LIVE_SESSION=true` とpreview専用の `E2E_PARAM_POOL` が必要です。profile、settings Secret、sessionは成功・失敗を問わず削除します。
 
 `api.session.oneshot-lifecycle`はFly開発pool上で隔離profileを使い、開始後のTTLを超えてagentが`running`でも削除されないこと、期待応答で`active`へ戻った後にTTLが開始され、その期限後に自動削除されることを検証します。health、認証、検索、dry-runは既存の個別シナリオを組み合わせてください。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_SESSION_PROFILE_ID`が必須で、`E2E_PARAM_POOL`の既定値は`fly-dev`です。
+
+`api.session.runtime-lease` は `E2E_PROXY_SERVER_BINARY` に指定した Preview の ccplant-server と一時 SQLite・Redis で、接続確認だけが失敗する間は TTL セッションが残り、確認の復旧後に連続した切断を検出すると回収されることを検証します。ACL の変更はテスト用 Redis に限ります。
 
 `api.session.ttl-deletion`はpreview専用poolに通常セッションを作成し、`active`観測後に1分の削除期限が開始されて自動削除されることを検証します。`E2E_PARAM_LIVE_SESSION=true`とpreview専用の`E2E_PARAM_POOL`が必要です。失敗時も作成したセッションを削除します。
 
@@ -501,9 +527,9 @@ ccplant session-manager install \
   --registration-token-file /path/to/token
 ```
 
-`api.session.context-template-state-machine` はKubernetes Session Manager上の実ACPセッションをsnapshot化し、templateが`ready`になった時点でsource routeが`templated`であることと、同じsnapshotから新しいsessionへ会話履歴を復元できることを確認します。previewでは `E2E_PARAM_POOL` にPR専用の永続化対応pool、`E2E_PARAM_LIVE_SESSION=true` を指定してください。`E2E_PARAM_AGENT_TYPE` の既定値は `codex-acp` です。課金されるチャットを1回送信し、source session、復元session、context templateは成功・失敗にかかわらず削除を試みます。
+`api.session.context-template-state-machine` はKubernetes Session Manager上の実ACPセッションをsnapshot化し、templateが`ready`になった時点でsourceのstatus APIが200を返すことと、同じsnapshotから新しいsessionへ会話履歴を復元できることを確認します。previewでは `E2E_PARAM_POOL` にPR専用の永続化対応pool、`E2E_PARAM_LIVE_SESSION=true` を指定してください。`E2E_PARAM_AGENT_TYPE` の既定値は `codex-acp` です。課金されるチャットを1回送信し、source session、復元session、context templateは成功・失敗にかかわらず削除を試みます。
 
-`api.session.workspace-save-restore` は Workspace 用 S3 が有効な Preview 専用 pool（#1212 の再現条件は session persistence 無効・volume なし）を `E2E_PARAM_POOL` に指定し、`E2E_PARAM_LIVE_SESSION=true` で実行します。`E2E_PARAM_AGENT_TYPE`（既定 codex-acp）で会話し、POST /sessions/:id/workspace の初回成功、一覧と旧 API での取得、元セッションの終了、context_template_id での会話復元を検証します。課金対象のプロンプトを2回送り、両セッションと Workspace の削除を試みます。
+`api.session.workspace-save-restore` は Workspace 用 S3 が有効な Preview 専用 pool（#1212 の再現条件は session persistence 無効・volume なし）を `E2E_PARAM_POOL` に指定し、`E2E_PARAM_LIVE_SESSION=true` で実行します。`E2E_PARAM_AGENT_TYPE`（既定 codex-acp）で会話し、POST /sessions/:id/workspace の初回成功、一覧と旧 API での取得、元セッションの継続、context_template_id での会話復元を検証します。課金対象のプロンプトを2回送り、両セッションと Workspace の削除を試みます。
 
 `api.session.source-clone` はKubernetes Session Manager上の実ACPセッションを `src_session_id` に指定して新しいsessionを起動し、自動作成されたworkspaceから会話履歴が復元されることと、source sessionが削除・template化されず稼働状態と会話を維持することを確認します。previewでは `E2E_PARAM_POOL` にPR専用の永続化対応pool、`E2E_PARAM_LIVE_SESSION=true` を指定してください。`E2E_PARAM_AGENT_TYPE` の既定値は `codex-acp` です。課金されるチャットを1回送信し、source session、clone session、workspaceは成功・失敗にかかわらず削除を試みます。
 
@@ -555,6 +581,8 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 `api.integration.postgres-database-migration` は一時 PostgreSQL と preview API image で database モードの COPY、異なる鍵での KV 照合、利用量とセッション統計の移行を検証します。環境変数と fixture の cleanup は encrypted migration シナリオと同じです。
 
 `api.integration.postgres-encrypted-session` は Fly preview API が `postgres-encrypted` を primary、`libsql-encrypted` を rollback secondary として稼働する環境を対象にします。API経由で作成した一時Settings Secretの raw PostgreSQL行が指定key IDの暗号化envelopeで平文を含まないことを確認し、そのSecretを選択したprofileからPR専用poolへ実Sessionを起動して、env、相対pathのfile、`ccplant client get-secret` の3経路で同じ値を利用できることを検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_POSTGRES_NAMESPACE`、`E2E_PARAM_POSTGRES_KEY_ID` と、Fly private networkへproxyされた接続URLをsecret環境変数 `E2E_POSTGRES_DATABASE_URL` で指定します。Session、profile、Secretは成功・失敗時とも削除します。
+
+`api.session.restart-recovery` は対象 Preview の ccplant-server を `E2E_PROXY_SERVER_BINARY` に指定します。ローカルの GitHub fixture と一時 SQLite・Redis を使い、担当が停止した一時停止・再起動処理の復旧を実 API で検証します。
 
 `api.session.provisioning-lifecycle-coordination` は XSM-04 専用シナリオです。同じ PR preview と同じ digest の Kubernetes Session Manager / provisioner image に対し、session の suspend/resume/delete、provision request の競合 claim・owner/generation・replacement・stale completion、provisioner の restart ID・AgentAPI probe・process exit/retryを一つの catalog run で検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、private manager API/token、namespace、provisioner master token、digest 付き `E2E_PROVISIONER_IMAGE` が必要です。外部agent認証と会話応答を検証対象から分離するため既定agentは`pi`で、各 subtest は固有 fixture を作り、成功・失敗時とも独立して cleanup します。
 

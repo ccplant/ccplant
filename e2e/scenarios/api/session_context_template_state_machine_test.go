@@ -120,7 +120,7 @@ func runWorkspaceRoundTrip(t *testing.T, action, restoreKey string) {
 	if workspace.Status != "ready" {
 		t.Fatalf("persisted template status=%q", workspace.Status)
 	}
-	request(t, c, http.MethodGet, "/"+url.PathEscape(sourceID)+"/status", nil, nil, http.StatusGone)
+	request(t, c, http.MethodGet, "/"+url.PathEscape(sourceID)+"/status", nil, nil, http.StatusOK)
 
 	restoredID := start(workspace.ID)
 	t.Cleanup(func() { deleteSession(restoredID) })
@@ -130,5 +130,5 @@ func runWorkspaceRoundTrip(t *testing.T, action, restoreKey string) {
 	// follow-up that can only succeed when the prior turn was restored.
 	sendPrompt(restoredID, "Reply with exactly the token I asked you to repeat in our previous turn. Do not add any other text.")
 	waitForConversationMarker(t, c, restoredID, marker, 4*time.Minute)
-	t.Logf("ready template %s restored snapshot into session %s after source %s became templated", workspace.ID, restoredID, sourceID)
+	t.Logf("ready template %s restored snapshot into session %s while source %s remained active", workspace.ID, restoredID, sourceID)
 }

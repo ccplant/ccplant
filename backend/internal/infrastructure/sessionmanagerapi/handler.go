@@ -97,6 +97,7 @@ func (h *Handler) RegisterRoutes(e *echo.Echo) {
 	g.GET("/sessions/:sessionId/messages", h.getMessages)
 	g.POST("/sessions/:sessionId/stop", h.stopAgent)
 	g.POST("/sessions/:sessionId/restart", h.restartSession)
+	g.POST("/sessions/:sessionId/restart/reconcile", h.reconcileRestart)
 	g.POST("/sessions/:sessionId/restart/validate", h.validateRestart)
 	g.POST("/sessions/:sessionId/pause", h.pauseSession)
 	g.GET("/sessions/:sessionId/settings", h.currentSettings)
@@ -622,6 +623,41 @@ func unsupported(c echo.Context, message string) error {
 	return c.JSON(http.StatusNotImplemented, errorResponse{Error: message})
 }
 
+const restartOutcomeHeader = "X-Restart-Outcome"
+
+func restartError(c echo.Context, err error) error {
+	if errors.Is(err, portrepos.ErrRestartOutcomeUnknown) {
+		c.Response().Header().Set(restartOutcomeHeader, "unknown")
+		return c.JSON(http.StatusServiceUnavailable, errorResponse{Error: portrepos.ErrRestartOutcomeUnknown.Error()})
+	}
+	return internalError(c, err)
+}
+
+func (h *Handler) reconcileRestart(c echo.Context) error {
+	manager, ok := h.manager.(portrepos.RestartReconciler)
+	if !ok {
+		return echo.ErrNotImplemented
+	}
+	var observation portrepos.RestartObservation
+	if err := json.NewDecoder(c.Request().Body).Decode(&observation); err != nil || observation.RequestID == "" {
+		return echo.ErrBadRequest
+	}
+	if err := manager.ReconcileRestart(c.Request().Context(), c.Param("sessionId"), observation.RequestID, observation.Pause); err != nil {
+		if errors.Is(err, portrepos.ErrRestartOutcomeUnknown) {
+			return restartError(c, err)
+		}
+		return echo.ErrConflict
+	}
+	return c.NoContent(http.StatusNoContent)
+}
+
+func restartRequestContext(req *http.Request) (context.Context, context.CancelFunc) {
+	if deadline, err := time.Parse(time.RFC3339Nano, req.Header.Get("X-Restart-Deadline")); err == nil {
+		return context.WithDeadline(req.Context(), deadline)
+	}
+	return context.WithCancel(req.Context())
+}
+
 func (h *Handler) restartSession(c echo.Context) error {
 	m, ok := h.manager.(portrepos.SessionRestarter)
 	if !ok {
@@ -634,8 +670,10 @@ func (h *Handler) restartSession(c echo.Context) error {
 	if err := json.NewDecoder(c.Request().Body).Decode(&req); err != nil || req.ID == "" || req.Settings == nil {
 		return echo.NewHTTPError(400, "invalid restart request")
 	}
-	if err := m.RestartSession(c.Request().Context(), c.Param("sessionId"), req.ID, req.Settings); err != nil {
-		return internalError(c, err)
+	ctx, cancel := restartRequestContext(c.Request())
+	defer cancel()
+	if err := m.RestartSession(ctx, c.Param("sessionId"), req.ID, req.Settings); err != nil {
+		return restartError(c, err)
 	}
 	return c.NoContent(204)
 }
@@ -673,8 +711,20 @@ func (h *Handler) pauseSession(c echo.Context) error {
 	if !ok {
 		return unsupported(c, "pause unavailable")
 	}
+	if pauser, ok := h.manager.(portrepos.RequestPauser); ok && c.Request().ContentLength > 0 {
+		var observation portrepos.RestartObservation
+		if err := json.NewDecoder(c.Request().Body).Decode(&observation); err != nil {
+			return echo.ErrBadRequest
+		}
+		ctx, cancel := restartRequestContext(c.Request())
+		defer cancel()
+		if err := pauser.PauseRequest(ctx, c.Param("sessionId"), observation.RequestID, nil); err != nil {
+			return restartError(c, err)
+		}
+		return c.NoContent(204)
+	}
 	if err := m.PauseSession(c.Request().Context(), c.Param("sessionId")); err != nil {
-		return internalError(c, err)
+		return restartError(c, err)
 	}
 	return c.NoContent(204)
 }

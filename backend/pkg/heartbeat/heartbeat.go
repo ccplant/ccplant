@@ -19,6 +19,8 @@ import (
 )
 
 const (
+	SnapshotHeader  = "X-Manager-Allocation-Snapshot"
+	ReadyHeader     = "X-Manager-Allocation-Ready"
 	RequestIDHeader = "X-Heartbeat-Request-ID"
 	Manager         = "manager"
 	RunnerPoll      = "runner_poll"

@@ -15,6 +15,16 @@ A session-based proxy server for [coder/agentapi](https://github.com/coder/agent
 - **Graceful Shutdown**: Proper cleanup of all running sessions on server shutdown
 - **Client Library**: Go client for programmatic interaction with the proxy server
 
+### Conversation recovery on persistent volumes
+
+On Kubernetes with the volume backend, Claude ACP and Codex ACP keep their workspace and adapter data on the session PVC. Once the agent is ready, the provisioner checks bridge history, forks, cursors and delivery markers every minute. It verifies the adapter mount and the active transcript before writing a changed snapshot. A failed write leaves the previous archive in place for the next attempt. This avoids copying live Codex SQLite files during autosave.
+
+When the same session starts again with its PVC, the provisioner keeps live files and restores missing state. A saved thread must load successfully. An unreadable archive stops startup so it can be inspected. Before the first snapshot, a matching live thread ID and transcript can still allow recovery. The initial prompt is skipped during same-session recovery to avoid repeating external actions.
+
+Codex can issue a thread ID before the first prompt creates a durable transcript. The bridge marks this state on the PVC and clears the marker before sending the first prompt. On pod replacement, the provisioner permits a fresh thread only for a matching unused ID with no transcript and at most startup metadata in the history. Older checkpoints without this marker still require a successful load.
+
+The last minute of bridge events or more can be missing after an abrupt stop, especially if saves fail. Look for `Conversation autosave failed` in provisioner logs. Recovery requires an intact PVC and a valid runtime allocation. It does not restore running processes or replace lost credentials. Object storage checkpoints are unchanged.
+
 ## Architecture
 
 The proxy acts as a reverse proxy and process manager:

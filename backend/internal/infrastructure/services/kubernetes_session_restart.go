@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"gopkg.in/yaml.v3"
 	"io"
 	"net/http"
 	"reflect"
@@ -13,10 +13,10 @@ import (
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
+	"gopkg.in/yaml.v3"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/types"
 )
 
 const restartHoldAnnotation = "agentapi.proxy/restart-hold"
@@ -27,14 +27,19 @@ type restartContextKey struct{}
 
 // PauseSession persists a hold before checkpointing, so ordinary reads cannot wake it.
 func (m *KubernetesSessionManager) PauseSession(ctx context.Context, id string) error {
-	return m.pauseSession(ctx, id, nil)
+	return m.PauseRequest(ctx, id, "manual", nil)
 }
 
 func (m *KubernetesSessionManager) PauseSessionWithSettings(ctx context.Context, id string, current *sessionsettings.SessionSettings) error {
-	return m.pauseSession(ctx, id, current)
+	return m.PauseRequest(ctx, id, "manual", current)
 }
 
-func (m *KubernetesSessionManager) pauseSession(ctx context.Context, id string, current *sessionsettings.SessionSettings) error {
+func (m *KubernetesSessionManager) PauseRequest(ctx context.Context, id, request string, current *sessionsettings.SessionSettings) (retErr error) {
+	if request == "" {
+		request = "manual"
+	}
+	ctx, cancel := context.WithTimeout(ctx, restartLeaseDuration)
+	defer cancel()
 	ks, err := m.restartableSessionWith(id, current)
 	if err != nil {
 		return err
@@ -46,11 +51,19 @@ func (m *KubernetesSessionManager) pauseSession(ctx context.Context, id string, 
 	if svc.Annotations[restartHoldAnnotation] == "true" && (svc.Annotations[restartPhaseAnnotation] == "process_paused" || svc.Annotations[restartPhaseAnnotation] == "paused") {
 		return nil
 	}
-	if err := m.setRestartPhase(ctx, ks, "manual", "pausing"); err != nil {
+	ctx, err = m.claimRestart(ctx, svc, request, "pausing")
+	if err != nil {
 		return err
 	}
+	completed := false
+	defer func() {
+		if retErr != nil && !completed {
+			retErr = errors.Join(retErr, m.setRestartPhase(context.WithoutCancel(ctx), ks, request, "failed"))
+		}
+	}()
 	if ks.Status() == "suspended" {
-		return m.setRestartPhase(ctx, ks, "manual", "paused")
+		completed = true
+		return m.setRestartPhase(context.WithoutCancel(ctx), ks, request, "paused")
 	}
 	if err := m.provisionerLifecycle(ctx, ks, "pause", nil); err != nil {
 		return err
@@ -72,7 +85,8 @@ func (m *KubernetesSessionManager) pauseSession(ctx context.Context, id string, 
 	if err := m.PrepareSessionResume(ctx, id, &paused); err != nil {
 		return err
 	}
-	return m.setRestartPhase(ctx, ks, "manual", "process_paused")
+	completed = true
+	return m.setRestartPhase(context.WithoutCancel(ctx), ks, request, "process_paused")
 }
 func (m *KubernetesSessionManager) restartableSession(id string) (*KubernetesSession, error) {
 	return m.restartableSessionWith(id, nil)
@@ -100,30 +114,15 @@ func (m *KubernetesSessionManager) restartableSessionWith(id string, current *se
 	}
 	return ks, nil
 }
-func (m *KubernetesSessionManager) setRestartPhase(ctx context.Context, ks *KubernetesSession, id, phase string) error {
-	svc, err := m.client.CoreV1().Services(m.namespace).Get(ctx, ks.ServiceName(), metav1.GetOptions{})
-	if err != nil {
-		return err
-	}
-	if owner := svc.Annotations[sessionSuspendOwnerAnnotation]; owner != "" {
-		expiresAt, parseErr := time.Parse(time.RFC3339Nano, svc.Annotations[sessionSuspendOwnerExpiresAtAnnotation])
-		if parseErr == nil && expiresAt.After(time.Now()) {
-			return fmt.Errorf("session suspend is in progress")
-		}
-	}
-	if svc.Annotations == nil {
-		svc.Annotations = map[string]string{}
-	}
-	svc.Annotations[restartHoldAnnotation] = "true"
-	svc.Annotations[restartRequestAnnotation] = id
-	svc.Annotations[restartPhaseAnnotation] = phase
-	_, err = m.client.CoreV1().Services(m.namespace).Update(ctx, svc, metav1.UpdateOptions{})
-	return err
-}
 
 // RestartSession restarts the agent in place, or replaces the workload when
 // sandbox/Docker configuration changed. Both paths persist the complete settings.
-func (m *KubernetesSessionManager) RestartSession(ctx context.Context, id, requestID string, next *sessionsettings.SessionSettings) error {
+func (m *KubernetesSessionManager) RestartSession(ctx context.Context, id, requestID string, next *sessionsettings.SessionSettings) (retErr error) {
+	if requestID == "" {
+		return fmt.Errorf("missing request ID")
+	}
+	ctx, cancel := context.WithTimeout(ctx, restartLeaseDuration)
+	defer cancel()
 	ks, err := m.restartableSession(id)
 	if err != nil {
 		return err
@@ -139,42 +138,50 @@ func (m *KubernetesSessionManager) RestartSession(ctx context.Context, id, reque
 	if svc.Annotations[restartRequestAnnotation] == requestID && phase == "ready" {
 		return nil
 	}
-	if svc.Annotations[restartRequestAnnotation] == requestID && phase != "failed" && phase != "paused" && phase != "process_paused" {
-		return m.waitOwnedRestart(ctx, ks, requestID)
+	if svc.Annotations[restartRequestAnnotation] == requestID && (phase == "stopping" || phase == "resuming") {
+		if restartBusy(svc.Annotations) {
+			return m.waitOwnedRestart(ctx, ks, requestID)
+		}
+		return m.ReconcileRestart(ctx, id, requestID, false)
 	}
-	if svc.Annotations[restartHoldAnnotation] == "true" && phase != "paused" && phase != "process_paused" && phase != "failed" && svc.Annotations[restartRequestAnnotation] != requestID {
-		return fmt.Errorf("another restart is in progress")
+	if phase == "failed" && svc.Annotations[restartRequestAnnotation] == requestID {
+		return fmt.Errorf("restart failed; retry with a new request")
 	}
 	previous := ks.ProvisionSettings()
 	inPlace := phase == "process_paused" && reflect.DeepEqual(previous.Sandbox, next.Sandbox) && reflect.DeepEqual(previous.Docker, next.Docker)
+	startPhase := "stopping"
+	if inPlace {
+		startPhase = "resuming"
+	}
+	ctx, err = m.claimRestart(ctx, svc, requestID, startPhase)
+	if err != nil {
+		return err
+	}
+	completed := false
+	defer func() {
+		if retErr != nil && !completed {
+			retErr = errors.Join(retErr, m.setRestartPhase(context.WithoutCancel(ctx), ks, requestID, "failed"))
+		}
+	}()
+	copyNext := *next
+	next = &copyNext
 	next.Paused = false
 	next.RestartID = requestID
+	next.Restart = true
+	next.Session.ResumeFrom = next.Session.ID
 	if inPlace {
 		if err := m.PrepareSessionResume(ctx, id, next); err != nil {
 			return err
 		}
-		if err := m.setRestartPhase(ctx, ks, requestID, "resuming"); err != nil {
-			return err
-		}
 		if err := m.provisionerLifecycle(ctx, ks, "restart", next); err != nil {
-			_ = m.setRestartPhase(context.WithoutCancel(ctx), ks, requestID, "failed")
 			return err
 		}
 		if err := m.waitRestartReady(ctx, ks, requestID); err != nil {
-			_ = m.setRestartPhase(context.WithoutCancel(ctx), ks, requestID, "failed")
 			return err
 		}
-		return m.finishRestart(ctx, ks)
+		completed = true
+		return m.setRestartPhase(context.WithoutCancel(ctx), ks, requestID, "ready")
 	}
-	if err := m.setRestartPhase(ctx, ks, requestID, "stopping"); err != nil {
-		return err
-	}
-	success := false
-	defer func() {
-		if !success {
-			_ = m.setRestartPhase(context.WithoutCancel(ctx), ks, requestID, "failed")
-		}
-	}()
 	if phase == "process_paused" {
 		if err := m.suspendSessionWorkload(ctx, id, svc); err != nil {
 			return err
@@ -187,8 +194,6 @@ func (m *KubernetesSessionManager) RestartSession(ctx context.Context, id, reque
 	if err := m.waitRestartWorkloadStopped(ctx, ks); err != nil {
 		return err
 	}
-	next.Restart = true
-	next.Session.ResumeFrom = next.Session.ID
 	next.InitialMessage = ""
 	next.WebhookPayload = ""
 	next.Startup.PreScript = ""
@@ -224,11 +229,8 @@ func (m *KubernetesSessionManager) RestartSession(ctx context.Context, id, reque
 	if err := m.waitRestartReady(ctx, ks, requestID); err != nil {
 		return err
 	}
-	if err := m.finishRestart(ctx, ks); err != nil {
-		return err
-	}
-	success = true
-	return nil
+	completed = true
+	return m.setRestartPhase(context.WithoutCancel(ctx), ks, requestID, "ready")
 }
 
 // A retry carrying the current request ID joins the operation it owns. Returning
@@ -252,6 +254,10 @@ func (m *KubernetesSessionManager) waitOwnedRestart(ctx context.Context, ks *Kub
 			return nil
 		case "failed":
 			return fmt.Errorf("owned restart failed")
+		default:
+			if svc.Annotations[restartExpiry] != "" && !restartBusy(svc.Annotations) {
+				return m.ReconcileRestart(ctx, ks.ID(), requestID, false)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -313,6 +319,10 @@ func (m *KubernetesSessionManager) CurrentSessionSettings(ctx context.Context, i
 	if !ok || ks == nil {
 		return nil, fmt.Errorf("session settings unavailable")
 	}
+	return m.restartSettings(ctx, ks, true)
+}
+
+func (m *KubernetesSessionManager) restartSettings(ctx context.Context, ks *KubernetesSession, allowCached bool) (*sessionsettings.SessionSettings, error) {
 	secret, err := m.client.CoreV1().Secrets(m.namespace).Get(ctx, strings.TrimSuffix(ks.ServiceName(), "-svc")+"-settings", metav1.GetOptions{})
 	if err == nil && len(secret.Data["settings.yaml"]) > 0 {
 		var settings sessionsettings.SessionSettings
@@ -324,7 +334,7 @@ func (m *KubernetesSessionManager) CurrentSessionSettings(ctx context.Context, i
 	if err != nil && !apierrors.IsNotFound(err) {
 		return nil, err
 	}
-	if ks.ProvisionSettings() == nil {
+	if !allowCached || ks.ProvisionSettings() == nil {
 		return nil, errSessionSettingsUnavailable
 	}
 	return ks.ProvisionSettings(), nil
@@ -385,6 +395,9 @@ func (m *KubernetesSessionManager) restartedPodReady(ctx context.Context, ks *Ku
 }
 
 func (m *KubernetesSessionManager) provisionerLifecycle(ctx context.Context, ks *KubernetesSession, action string, settings *sessionsettings.SessionSettings) error {
+	if _, err := m.ownedRestart(ctx, ks); err != nil {
+		return err
+	}
 	var raw []byte
 	if settings != nil {
 		var err error
@@ -410,29 +423,38 @@ func (m *KubernetesSessionManager) provisionerLifecycle(ctx context.Context, ks 
 	}
 	return nil
 }
+func (m *KubernetesSessionManager) restartStatus(ctx context.Context, ks *KubernetesSession) (string, string) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://%s:%d/status", ks.ServiceDNS(), ProvisionerPort), nil)
+	if err != nil {
+		return "", ""
+	}
+	resp, err := m.restartClient().Do(req)
+	if err != nil {
+		return "", ""
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var status struct {
+		Status    string
+		RestartID string `json:"restart_id"`
+	}
+	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&status) != nil {
+		return "", ""
+	}
+	return status.Status, status.RestartID
+}
 func (m *KubernetesSessionManager) waitRestartReady(ctx context.Context, ks *KubernetesSession, id string) error {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://%s:%d/status", ks.ServiceDNS(), ProvisionerPort), nil)
-		if err != nil {
-			return err
-		}
-		resp, err := m.restartClient().Do(req)
-		if err == nil {
-			var status struct {
-				Status    string
-				RestartID string `json:"restart_id"`
+		status, rid := m.restartStatus(ctx, ks)
+		if rid == id {
+			if status == "ready" {
+				return nil
 			}
-			decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&status)
-			resp.Body.Close()
-			if decodeErr == nil && status.RestartID == id {
-				if status.Status == "ready" {
-					return nil
-				}
-				if status.Status == "error" {
-					return fmt.Errorf("agent could not restore the conversation")
-				}
+			if status == "error" {
+				return fmt.Errorf("agent could not restore the conversation")
 			}
 		}
 		select {
@@ -442,12 +464,6 @@ func (m *KubernetesSessionManager) waitRestartReady(ctx context.Context, ks *Kub
 		}
 	}
 }
-func (m *KubernetesSessionManager) finishRestart(ctx context.Context, ks *KubernetesSession) error {
-	patch := []byte(fmt.Sprintf(`{"metadata":{"annotations":{"%s":null,"%s":"ready"}}}`, restartHoldAnnotation, restartPhaseAnnotation))
-	_, err := m.client.CoreV1().Services(m.namespace).Patch(ctx, ks.ServiceName(), types.MergePatchType, patch, metav1.PatchOptions{})
-	return err
-}
-
 func (m *KubernetesSessionManager) restartClient() *http.Client {
 	if m.restartHTTPClient != nil {
 		return m.restartHTTPClient

@@ -66,6 +66,14 @@ func TestResumePodLoss(t *testing.T) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/services") && strings.Contains(r.URL.Query().Get("labelSelector"), "session-pool"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "v1", "kind": "ServiceList", "items": services})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/services/agentapi-session-"):
+			for i, id := range ids {
+				if strings.HasSuffix(r.URL.Path, "/agentapi-session-"+id+"-svc") {
+					_ = json.NewEncoder(w).Encode(services[i])
+					return
+				}
+			}
+			http.NotFound(w, r)
 		case strings.HasSuffix(r.URL.Path, "/pods/agentapi-session-evicted"):
 			_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"Pod","metadata":{"uid":"failed-uid"},"status":{"phase":"Failed","reason":"Evicted"}}`)
 		case strings.HasSuffix(r.URL.Path, "/pods/agentapi-session-slow"):

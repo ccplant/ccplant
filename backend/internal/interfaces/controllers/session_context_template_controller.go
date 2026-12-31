@@ -81,7 +81,7 @@ func (c *SessionController) TemplateizeSession(ctx echo.Context) error {
 			return echo.NewHTTPError(http.StatusNotImplemented, "fork snapshots unavailable")
 		}
 	}
-	if session == nil && forkID == "" {
+	if session == nil && forkID == "" && remoteRoute.Status == "templated" {
 		if recovered, recoverErr := c.recoverPendingContextTemplate(ctx.Request().Context(), sessionID, remoteRoute); recoverErr != nil {
 			return echo.NewHTTPError(http.StatusInternalServerError, "template created but finalization is pending").SetInternal(recoverErr)
 		} else if recovered != nil {
@@ -125,16 +125,30 @@ func (c *SessionController) TemplateizeSession(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusConflict, "failed to reserve context template")
 	}
 	rollback := true
+	snapshotSaved := false
 	defer func() {
-		if rollback {
-			if forkID != "" {
-				if deleter, ok := c.sessionStateStore.(services.SessionStateDeleter); ok {
-					if deleteErr := deleter.Delete(context.WithoutCancel(ctx.Request().Context()), templateID); deleteErr != nil {
-						log.Printf("failed to remove fork snapshot %s: %v", templateID, deleteErr)
-					}
-				}
+		if !rollback {
+			return
+		}
+		cleanupCtx := context.WithoutCancel(ctx.Request().Context())
+		// Only remove the snapshot after deleting the preparing version.
+		// An ambiguous update failure may have already published it.
+		if !c.rollbackWorkspaceReservation(cleanupCtx, template) || !snapshotSaved {
+			return
+		}
+		var err error
+		switch {
+		case tunneledSnapshot && remoteRoute.Transport != repositories.SessionRouteTransportDirectRuntime:
+			err = c.manageTunneledContextSnapshot(cleanupCtx, remoteRoute, templateID, http.MethodDelete)
+		case !tunneledSnapshot && remoteSnapshot:
+			err = snapshotManager.DeleteSessionContextSnapshot(cleanupCtx, templateID)
+		default:
+			if deleter, ok := c.sessionStateStore.(services.SessionStateDeleter); ok {
+				err = deleter.Delete(cleanupCtx, templateID)
 			}
-			c.rollbackWorkspaceReservation(context.WithoutCancel(ctx.Request().Context()), template)
+		}
+		if err != nil {
+			log.Printf("failed to remove workspace snapshot %s: %v", templateID, err)
 		}
 	}()
 	if tunneledSnapshot {
@@ -161,79 +175,33 @@ func (c *SessionController) TemplateizeSession(ctx echo.Context) error {
 			return workspaceSnapshotError(err)
 		}
 	}
+	snapshotSaved = true
 	if forkID != "" {
 		requestCtx := ctx.Request().Context()
 		if err := c.promoteWorkspaceFork(requestCtx, templateID, forkID); err != nil {
 			return echo.NewHTTPError(http.StatusUnprocessableEntity, "fork snapshot unavailable").SetInternal(err)
 		}
-		if err := c.finalizeWorkspaceReservation(requestCtx, template); err != nil {
-			return echo.NewHTTPError(http.StatusInternalServerError, "failed to finalize workspace").SetInternal(err)
-		}
-		rollback = false
-		return ctx.JSON(http.StatusCreated, template)
 	}
-	if tunneledSnapshot {
-		if err := c.retireTunneledContextSource(ctx.Request().Context(), remoteRoute); err != nil {
-			return echo.NewHTTPError(http.StatusInternalServerError, "failed to retire source session").SetInternal(err)
-		}
-	} else if err := c.sessionCreator.DeleteSessionByID(sessionID); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to retire source session").SetInternal(err)
-	}
-	if c.sessionRouteRepo != nil {
-		if route, routeErr := c.sessionRouteRepo.Get(ctx.Request().Context(), sessionID); routeErr == nil && route != nil {
-			route.Status, route.ContextTemplateID, route.StatusUpdatedAt = "templated", templateID, time.Now().UTC()
-			if routeErr = c.sessionRouteRepo.Save(ctx.Request().Context(), route); routeErr != nil {
-				// The snapshot and source retirement have completed. Keep the
-				// preparing reservation so a retry can finish this transition;
-				// ready must never be published before its source tombstone.
-				rollback = false
-				return echo.NewHTTPError(http.StatusInternalServerError, "template created but finalization is pending").SetInternal(routeErr)
-			}
-		}
-	}
-	c.cleanupSessionConfiguration(ctx.Request().Context(), sessionID)
-	c.revokeGitHubBrokerLeases(ctx.Request().Context(), sessionID)
 	if err := c.finalizeWorkspaceReservation(ctx.Request().Context(), template); err != nil {
-		rollback = false
-		return echo.NewHTTPError(http.StatusInternalServerError, "template created but finalization is pending").SetInternal(err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to finalize workspace").SetInternal(err)
 	}
 	rollback = false
 	return ctx.JSON(http.StatusCreated, template)
 }
 
-// recoverPendingContextTemplate completes a templateization that already
-// preserved its snapshot and retired its source but lost a route or template
-// finalization write. A missing live source is required by the caller, and the
-// preparing reservation is the durable recovery marker.
+// Only older versions retired the source. A live remote session can also
+// lack a local session object, so only trust an existing tombstone.
 func (c *SessionController) recoverPendingContextTemplate(ctx context.Context, sessionID string, route *repositories.SessionRoute) (*entities.SessionContextTemplate, error) {
-	if c.contextTemplateRepo == nil || c.sessionRouteRepo == nil || route == nil {
+	if route == nil || route.Status != "templated" || route.ContextTemplateID == "" {
 		return nil, nil
 	}
-	authzTemplates, err := c.contextTemplateRepo.List(ctx, repositories.SessionContextTemplateFilter{UserID: route.UserID, TeamIDs: []string{route.TeamID}})
+	pending, err := c.contextTemplateRepo.Get(ctx, route.ContextTemplateID)
 	if err != nil {
 		return nil, err
 	}
-	var pending *entities.SessionContextTemplate
-	for _, candidate := range authzTemplates {
-		if candidate.SourceSessionID == sessionID && candidate.Status == entities.SessionContextTemplatePreparing &&
-			candidate.OwnerUserID == route.UserID && effectiveWorkspaceScope(candidate.Scope) == effectiveWorkspaceScope(entities.ResourceScope(route.Scope)) && candidate.TeamID == route.TeamID {
-			if pending != nil {
-				return nil, errors.New("multiple preparing context templates for source session")
-			}
-			pending = candidate
-		}
-	}
-	if pending == nil {
+	if pending == nil || pending.SourceSessionID != sessionID || pending.Status != entities.SessionContextTemplatePreparing ||
+		pending.OwnerUserID != route.UserID || effectiveWorkspaceScope(pending.Scope) != effectiveWorkspaceScope(entities.ResourceScope(route.Scope)) || pending.TeamID != route.TeamID {
 		return nil, nil
-	}
-	if _, ok := auth.AuthorizeWorkspace[auth.WorkspaceCreate](ctx, pending); !ok {
-		return nil, errWorkspaceAccess
-	}
-	if route.Status != "templated" || route.ContextTemplateID != pending.ID {
-		route.Status, route.ContextTemplateID, route.StatusUpdatedAt = "templated", pending.ID, time.Now().UTC()
-		if err := c.sessionRouteRepo.Save(ctx, route); err != nil {
-			return nil, err
-		}
 	}
 	if err := c.finalizeWorkspaceReservation(ctx, pending); err != nil {
 		return nil, err
@@ -405,20 +373,6 @@ func inspectClaudeTranscript(file io.ReadSeeker) (string, error) {
 		return "", fmt.Errorf("claude transcript is empty")
 	}
 	return sessionID, nil
-}
-
-func (c *SessionController) retireTunneledContextSource(ctx context.Context, route *repositories.SessionRoute) error {
-	enqueuer, ok := c.esmControlTunnel.(esmControlEnqueuer)
-	if !ok {
-		return errors.New("external session manager lifecycle queue is unavailable")
-	}
-	target := "http://esm.local/api/v1/sessions/" + url.PathEscape(route.RemoteSessionID)
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, target, nil)
-	if err != nil {
-		return err
-	}
-	_, err = enqueuer.Enqueue(ctx, route.ManagerID, route.SessionID, route.RemoteSessionID, req)
-	return err
 }
 
 func (c *SessionController) checkpointTunneledRuntimeSnapshot(ctx context.Context, route *repositories.SessionRoute, snapshotID string) error {
@@ -1064,13 +1018,16 @@ func (c *SessionController) finalizeWorkspaceReservation(ctx context.Context, te
 	return nil
 }
 
-func (c *SessionController) rollbackWorkspaceReservation(ctx context.Context, template *entities.SessionContextTemplate) {
+func (c *SessionController) rollbackWorkspaceReservation(ctx context.Context, template *entities.SessionContextTemplate) bool {
 	grant, ok := auth.AuthorizeWorkspace[auth.WorkspaceCreate](ctx, template)
 	if ok && grant.Matches(ctx, template) && template.Status == entities.SessionContextTemplatePreparing {
 		if err := c.contextTemplateRepo.Delete(ctx, template); err != nil {
 			log.Printf("failed to roll back workspace reservation %s: %v", template.ID, err)
+			return false
 		}
+		return true
 	}
+	return false
 }
 
 func (c *SessionController) listAuthorizedWorkspaces(ctx context.Context, use bool) ([]*entities.SessionContextTemplate, error) {

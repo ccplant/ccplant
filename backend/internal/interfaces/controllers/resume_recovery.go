@@ -58,7 +58,7 @@ func (c *SessionPoolController) reconcileResumes(ctx context.Context, manager st
 			continue
 		}
 		a := bySession[r.SessionID]
-		if !runtimeAllocationMatches(a, r, c.now()) {
+		if !observeRuntime(r).matchesAllocation(a, c.now()) {
 			continue
 		}
 		p := observations[a.RunnerID]
@@ -66,7 +66,7 @@ func (c *SessionPoolController) reconcileResumes(ctx context.Context, manager st
 			probes[a.RunnerID] = core.ResumeProbe{AllocationID: a.AllocationID, Generation: a.Generation, Since: r.StatusUpdatedAt}
 			continue
 		}
-		if c.managerTunnel == nil || c.managerTunnel.IsConnected(ctx, r.SessionID) || (!p.Missing && (p.UID == "" || p.Reason == "")) {
+		if (!p.Missing && (p.UID == "" || p.Reason == "")) || checkRuntimeConnection(ctx, c.managerTunnel, r.SessionID, nil) != probeDisconnected {
 			continue
 		}
 		c.recoverTerminatedResume(ctx, r, a, p)
@@ -94,7 +94,7 @@ func (c *SessionPoolController) recoverTerminatedResume(ctx context.Context, r *
 	// A checkpoint read may outlast the observed assignment. Revalidate
 	// after I/O, then rely on the route revision to fence concurrent reports.
 	assignment, ok := currentRuntimeAssignment(ctx, c.store, r, c.now())
-	if !ok || assignment != a.AllocationID || c.managerTunnel.IsConnected(ctx, r.SessionID) {
+	if !ok || assignment != a.AllocationID || checkRuntimeConnection(ctx, c.managerTunnel, r.SessionID, nil) != probeDisconnected {
 		return
 	}
 	next.ResumeFailure = reason + ". Runtime execution is unconfirmed"
@@ -109,7 +109,7 @@ func (c *SessionPoolController) recoverTerminatedResume(ctx context.Context, r *
 // Only an explicit user request may retry. The same runtime must still own
 // the allocation and its lifecycle handler must accept an in-place resume.
 func (c *SessionController) canRetryResume(ctx context.Context, r *repo.SessionRoute) bool {
-	if r.Status != "error" || r.ResumeFailure == "" || r.ResumeRetried || c.esmControlTunnel == nil || !c.esmControlTunnel.IsConnected(ctx, r.SessionID) {
+	if r.Status != "error" || r.ResumeFailure == "" || r.ResumeRetried || checkRuntimeConnection(ctx, c.esmControlTunnel, r.SessionID, nil) != probeConnected {
 		return false
 	}
 	store, _ := c.sessionRunnerStore.(core.Store)

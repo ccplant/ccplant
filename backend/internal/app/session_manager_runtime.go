@@ -214,12 +214,7 @@ func NewSessionManagerRuntime(parent context.Context, cfg *config.Config, verbos
 		return c.Path() == "/livez" || c.Path() == "/healthz" || c.Path() == "/readyz"
 	})))
 	e.Use(middleware.Recover())
-	e.GET("/livez", func(c echo.Context) error {
-		if !watchdog.healthy(time.Now(), managerHeartbeatStallTimeout) {
-			return c.JSON(http.StatusServiceUnavailable, map[string]string{"status": "heartbeat stalled"})
-		}
-		return c.JSON(http.StatusOK, map[string]string{"status": "ok"})
-	})
+	e.GET("/livez", watchdog.livez)
 	e.GET("/healthz", func(c echo.Context) error { return c.JSON(http.StatusOK, map[string]string{"status": "ok"}) })
 	e.GET("/readyz", func(c echo.Context) error {
 		ctx, cancel := context.WithTimeout(c.Request().Context(), 3*time.Second)
@@ -352,7 +347,10 @@ func NewSessionManagerRuntime(parent context.Context, cfg *config.Config, verbos
 				},
 				OnStoppedLeading: func() {
 					log.Printf("[SESSION_MANAGER] Lost remote execution leadership")
-					watchdog.waitForWork()
+					if !watchdog.waitForWork() {
+						// A failed pod must not reacquire the lease before restart.
+						runtimeCancel()
+					}
 				},
 				OnNewLeader: func(identity string) { log.Printf("[SESSION_MANAGER] Remote execution leader is %s", identity) },
 			},
@@ -488,6 +486,13 @@ type leaderElectionRunner interface {
 	Run(context.Context)
 }
 
+func (watchdog *managerHeartbeatWatchdog) livez(c echo.Context) error {
+	if !watchdog.healthy(time.Now(), managerHeartbeatStallTimeout) {
+		return c.JSON(http.StatusServiceUnavailable, map[string]string{"status": "heartbeat stalled"})
+	}
+	return c.JSON(http.StatusOK, map[string]string{"status": "ok"})
+}
+
 // runRecoveringLeaderElection restarts leader election after a lost lease.
 // client-go's LeaderElector.Run returns when renewal fails; without this loop
 // the process remains healthy but never attempts to become leader again.
@@ -599,11 +604,6 @@ func fetchSessionManagerDesiredVersion(ctx context.Context, client *http.Client,
 	return result.Version, nil
 }
 
-const (
-	managerHeartbeatInterval = 30 * time.Second
-	managerHeartbeatTimeout  = 25 * time.Second
-)
-
 func runSessionRunnerManagerHeartbeat(ctx context.Context, upstream, managerID, token string, cfg *config.Config, manager *services.KubernetesSessionManager, progress func(string)) {
 	attempt := managerHeartbeatAttempt(upstream, managerID, token, cfg, manager, progress)
 	runManagerHeartbeatLoop(ctx, managerHeartbeatInterval, managerHeartbeatTimeout, func(ctx context.Context) {
@@ -615,50 +615,41 @@ func runSessionRunnerManagerHeartbeat(ctx context.Context, upstream, managerID, 
 func managerHeartbeatAttempt(upstream, managerID, token string, cfg *config.Config, manager *services.KubernetesSessionManager, progress func(string)) func(context.Context) {
 	client := utils.NewHTTPClient(utils.HTTPClientConfig{Timeout: 10 * time.Second})
 	var observer heartbeat.Observer
+	var scan runnerHeartbeatScan
 	var probes map[string]sessionrunnercore.ResumeProbe
 	return func(ctx context.Context) {
 		started := time.Now()
 		progress("list local runner inventory")
-		localRunnerIDs, inventoryErr := telemetry.LoggedOperation(ctx, "heartbeat.manager_inventory", manager.ListRunnerSessionIDs, telemetry.String("session_manager.id", managerID))
-		if inventoryErr != nil {
-			log.Printf("[SESSION_MANAGER] List local runner inventory for manager %s: %v", managerID, inventoryErr)
-		}
-		var heartbeatBody io.Reader
-		if inventoryErr == nil {
-			progress("refresh runner statuses")
-			observations := map[string]sessionrunnercore.ResumeProbe{}
-			sessionStatuses := make(map[string]string)
-			for _, runnerID := range localRunnerIDs {
-				if ctx.Err() != nil {
-					return
-				}
-				if p, ok := probes[runnerID]; ok {
-					observations[runnerID] = manager.ObserveResume(ctx, runnerID, p)
-				}
-				if err := manager.RefreshRunnerSessionStatus(ctx, runnerID); err != nil {
-					log.Printf("[SESSION_MANAGER] Refresh runner %s status: %v", runnerID, err)
-				}
-				if session := manager.GetSessionWithContext(ctx, runnerID); session != nil {
-					sessionStatuses[session.ID()] = entities.ManagerHeartbeatStatus(session.Status())
+		observations := make(map[string]sessionrunnercore.ResumeProbe)
+		inventory, ready := scan.collect(ctx, manager.ListRunnerSessionIDs, func(ctx context.Context, id string) (string, error) {
+			if err := manager.RefreshRunnerSessionStatus(ctx, id); err != nil {
+				return "", err
+			}
+			session := manager.GetSessionWithContext(ctx, id)
+			if session == nil {
+				return "", fmt.Errorf("runner %s missing after refresh", id)
+			}
+			// Use the scan's remaining budget, never the HTTP reserve.
+			if probe, ok := probes[id]; ok && ctx.Err() == nil {
+				observation := manager.ObserveResume(ctx, id, probe)
+				if ctx.Err() == nil {
+					observations[id] = observation
 				}
 			}
-			payload, marshalErr := json.Marshal(map[string]any{
-				"local_runner_ids":    localRunnerIDs,
-				"session_statuses":    sessionStatuses,
-				"resume_observations": observations,
-			})
-			if marshalErr != nil {
-				log.Printf("[SESSION_MANAGER] Encode runner pool heartbeat: %v", marshalErr)
-			} else {
-				heartbeatBody = bytes.NewReader(payload)
-			}
+			return entities.ManagerHeartbeatStatus(session.Status()), nil
+		})
+		inventory.ResumeObservations = observations
+		payload, err := json.Marshal(inventory)
+		if err != nil {
+			log.Printf("[SESSION_MANAGER] Encode runner pool heartbeat: %v", err)
+			return
 		}
+		heartbeatBody := bytes.NewReader(payload)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(upstream, "/")+"/internal/session-managers/"+url.PathEscape(managerID)+"/heartbeat", heartbeatBody)
 		if err == nil {
 			req.Header.Set("Authorization", "Bearer "+token)
-			if heartbeatBody != nil {
-				req.Header.Set("Content-Type", "application/json")
-			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set(heartbeat.ReadyHeader, strconv.FormatBool(ready))
 		}
 		var result struct {
 			ManagerID               string                                   `json:"manager_id"`
@@ -677,7 +668,9 @@ func managerHeartbeatAttempt(upstream, managerID, token string, cfg *config.Conf
 				manager.ConfigureSessionRunnerPool(upstream, managerID, token, cfg.SessionManager.RunnerPool)
 			}
 			probes = result.ResumeProbes
-			if result.AllocatedRunnerIDs == nil {
+			if inventory.IDs == nil {
+				log.Printf("[SESSION_MANAGER] Incomplete inventory, skipping stock reconciliation")
+			} else if result.AllocatedRunnerIDs == nil {
 				log.Printf("[SESSION_MANAGER] Heartbeat omitted allocated runner IDs; skipping stock reconciliation")
 			} else {
 				// Use the same snapshot for every pool, including draining and
@@ -703,24 +696,6 @@ func managerHeartbeatAttempt(upstream, managerID, token string, cfg *config.Conf
 			if err := reconcileSessionManagerVersion(ctx, cfg, manager.GetClient(), manager.GetNamespace(), result.UpstreamVersion); err != nil {
 				log.Printf("[SESSION_MANAGER] Auto-upgrade reconcile failed: %v", err)
 			}
-		}
-	}
-}
-
-func runManagerHeartbeatLoop(ctx context.Context, interval, timeout time.Duration, attempt func(context.Context)) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for ctx.Err() == nil {
-		attemptCtx, cancel := context.WithTimeout(ctx, timeout)
-		attempt(attemptCtx)
-		if errors.Is(attemptCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
-			log.Printf("[SESSION_MANAGER] Heartbeat iteration exceeded its deadline of %s", timeout)
-		}
-		cancel()
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
 		}
 	}
 }

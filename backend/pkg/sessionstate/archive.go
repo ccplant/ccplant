@@ -28,11 +28,11 @@ const ImportedClaudeTranscriptMarker = ".session/imported-claude-transcript"
 
 // Pack writes the ACP state and workspace files required to resume a session.
 func Pack(w io.Writer, agentType, sessionID, home, cwd string) error {
-	return pack(w, agentType, sessionID, home, cwd, true)
+	return pack(w, agentType, sessionID, home, cwd, packOptions{workspace: true})
 }
 
 func PackConversation(w io.Writer, agentType, sessionID, home, cwd string) error {
-	return pack(w, agentType, sessionID, home, cwd, false)
+	return pack(w, agentType, sessionID, home, cwd, packOptions{})
 }
 
 // PackClaudeTranscript writes the smallest trusted snapshot needed to resume a
@@ -80,7 +80,16 @@ func PackClaudeTranscript(w io.Writer, sessionID string, transcript io.ReadSeeke
 	return closeWithError(nil)
 }
 
-func pack(w io.Writer, agentType, sessionID, home, cwd string, includeWorkspace bool) error {
+// PackVolumeRecovery saves bridge state only. The caller must first verify
+// that the workspace and adapter home are on the session volume. In particular,
+// never take a live file copy of the Codex SQLite database and WAL here.
+func PackVolumeRecovery(w io.Writer, sessionID, home string) error {
+	return pack(w, "", sessionID, home, "", packOptions{recovery: true})
+}
+
+type packOptions struct{ workspace, recovery bool }
+
+func pack(w io.Writer, agentType, sessionID, home, cwd string, opts packOptions) (result error) {
 	if sessionID == "" {
 		return fmt.Errorf("ACP session id is empty")
 	}
@@ -89,16 +98,45 @@ func pack(w io.Writer, agentType, sessionID, home, cwd string, includeWorkspace 
 		return err
 	}
 	tw := tar.NewWriter(zw)
+	defer func() {
+		if err := tw.Close(); result == nil {
+			result = err
+		}
+		if err := zw.Close(); result == nil {
+			result = err
+		}
+	}()
 	add := func(path, name string) error {
+		required := opts.recovery && name == "home/.session/acp-history.jsonl"
 		info, err := os.Stat(path)
 		if err != nil {
-			if os.IsNotExist(err) {
+			if os.IsNotExist(err) && !required {
 				return nil
 			}
 			return err
 		}
+		if opts.recovery && info.Size() > maxRestoredFileBytes {
+			return fmt.Errorf("oversized recovery entry %q", name)
+		}
+		if required && (!info.Mode().IsRegular() || info.Size() == 0) {
+			return fmt.Errorf("missing conversation data: %s", name)
+		}
 		if !info.Mode().IsRegular() {
 			return nil
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		// Cursor files are replaced atomically. Never use the old path's
+		// size to copy a newer inode.
+		actual, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		if !os.SameFile(actual, info) {
+			return fmt.Errorf("file changed during backup: %s", name)
 		}
 		h, err := tar.FileInfoHeader(info, "")
 		if err != nil {
@@ -109,16 +147,14 @@ func pack(w io.Writer, agentType, sessionID, home, cwd string, includeWorkspace 
 		if err := tw.WriteHeader(h); err != nil {
 			return err
 		}
-		f, err := os.Open(path)
-		if err != nil {
-			return err
+		// A bridge event is appended with one write. Capture the prefix
+		// observed at stat even if more events arrive during compression.
+		if opts.recovery && strings.HasSuffix(name, ".jsonl") {
+			_, err = io.CopyN(tw, f, info.Size())
+		} else {
+			_, err = io.Copy(tw, f)
 		}
-		_, copyErr := io.Copy(tw, f)
-		closeErr := f.Close()
-		if copyErr != nil {
-			return copyErr
-		}
-		return closeErr
+		return err
 	}
 	if err := add(filepath.Join(home, ".session", "model-connection.json"), "home/.session/model-connection.json"); err != nil {
 		return err
@@ -168,18 +204,21 @@ func pack(w io.Writer, agentType, sessionID, home, cwd string, includeWorkspace 
 			return err
 		}
 	}
+	if opts.recovery {
+		return addBytes(tw, "cwd/.acp-session-id", []byte(sessionID), 0600)
+	}
 	if err := add(filepath.Join(cwd, ".acp-session-id"), "cwd/.acp-session-id"); err != nil {
 		return err
 	}
 	gitSnapshot := false
-	if includeWorkspace {
+	if opts.workspace {
 		gitSnapshot, err = packGitWorkspace(tw, cwd, add)
 		if err != nil {
 			return err
 		}
 	}
 	// Non-Git workspaces have no reproducible base, so preserve them in full.
-	if includeWorkspace && !gitSnapshot {
+	if opts.workspace && !gitSnapshot {
 		if err := filepath.Walk(cwd, func(path string, info os.FileInfo, err error) error {
 			if os.IsNotExist(err) {
 				return nil
@@ -263,10 +302,7 @@ func pack(w io.Writer, agentType, sessionID, home, cwd string, includeWorkspace 
 			}
 		}
 	}
-	if err := tw.Close(); err != nil {
-		return err
-	}
-	return zw.Close()
+	return nil
 }
 
 type gitManifest struct {
@@ -359,31 +395,34 @@ func excludedUntrackedPath(path string) bool {
 
 // Unpack restores a trusted backend snapshot without permitting path traversal.
 func Unpack(r io.Reader, home, cwd string) error {
-	return unpack(r, home, cwd, false)
+	return unpack(r, home, cwd, unpackOptions{})
 }
 
 func UnpackMissing(r io.Reader, home, cwd string) error {
-	return unpack(r, home, cwd, true)
+	return unpack(r, home, cwd, unpackOptions{keepWorkspace: true})
 }
 
-func unpack(r io.Reader, home, cwd string, keepWorkspace bool) error {
+func openArchive(r io.Reader) (io.ReadCloser, error) {
 	buffered := newMagicReader(r)
-	var archiveReader io.Reader
-	var closeReader io.Closer
 	if bytes.Equal(buffered.magic, []byte{0x1f, 0x8b}) {
-		gz, err := gzip.NewReader(buffered)
-		if err != nil {
-			return err
-		}
-		archiveReader, closeReader = gz, gz
-	} else {
-		zr, err := zstd.NewReader(buffered)
-		if err != nil {
-			return err
-		}
-		archiveReader, closeReader = zr, zr.IOReadCloser()
+		return gzip.NewReader(buffered)
 	}
-	defer func() { _ = closeReader.Close() }()
+	zr, err := zstd.NewReader(buffered)
+	if err != nil {
+		return nil, err
+	}
+	return zr.IOReadCloser(), nil
+}
+
+type unpackOptions struct{ keepWorkspace, skipConversation bool }
+
+func unpack(r io.Reader, home, cwd string, opts unpackOptions) error {
+	keepWorkspace := opts.keepWorkspace
+	archiveReader, err := openArchive(r)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = archiveReader.Close() }()
 	tr := tar.NewReader(archiveReader)
 	var manifest *gitManifest
 	var stagedPatch, worktreePatch []byte
@@ -425,6 +464,9 @@ func unpack(r io.Reader, home, cwd string, keepWorkspace bool) error {
 			case filepath.FromSlash("git/worktree.patch"):
 				worktreePatch = data
 			}
+			continue
+		}
+		if opts.skipConversation && clean != "home/.session/model-connection.json" && !strings.HasPrefix(clean, "home/.session/initial-message-sent-") {
 			continue
 		}
 		var target string
