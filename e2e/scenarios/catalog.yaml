@@ -1763,6 +1763,19 @@ scenarios:
     package: ./scenarios/api
     test: TestStorageFileTombstoneStateMachine
     timeout: 2m
+  - id: api.integration.storage-broker-restart
+    category: integration
+    description: 専用 Preview API の再起動前に作成したセッションが再起動後も Storage の変更を取得し、同期結果を書き込めることを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestStorageBrokerRestart
+    timeout: 13m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: pi
+      restart_signal: ""
   - id: api.integration.storage-tombstone-consistency
     category: integration
     description: XSM-07としてready attach、dirty localへのtombstone収束、retry fence、Storage削除後の非復活を実Sessionで検証する

@@ -16,6 +16,33 @@ import (
 const storageTombstoneMountPath = "/home/agentapi/storage-tombstone-e2e"
 
 func TestStorageTombstoneConsistency(t *testing.T) {
+	testStorageSync(t, nil)
+}
+
+// The operator restarts only the dedicated preview API. No infrastructure
+// credentials or restart permissions are needed by the test process.
+func TestStorageBrokerRestart(t *testing.T) {
+	signal := os.Getenv("E2E_PARAM_RESTART_SIGNAL")
+	if signal == "" {
+		t.Fatal("set E2E_PARAM_RESTART_SIGNAL to a new file path")
+	}
+	if _, err := os.Stat(signal); !os.IsNotExist(err) {
+		t.Fatal("restart signal must not exist before the test")
+	}
+	testStorageSync(t, func() {
+		t.Log("Storage synchronized. Restart the dedicated preview API and create the signal file after health succeeds.")
+		deadline := time.Now().Add(3 * time.Minute)
+		for time.Now().Before(deadline) {
+			if info, err := os.Stat(signal); err == nil && info.Mode().IsRegular() {
+				return
+			}
+			time.Sleep(time.Second)
+		}
+		t.Fatal("timed out waiting for preview API restart")
+	})
+}
+
+func testStorageSync(t *testing.T, afterSync func()) {
 	if !strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true") {
 		t.Skip("set E2E_PARAM_LIVE_SESSION=true to run storage tombstone consistency")
 	}
@@ -66,6 +93,9 @@ func TestStorageTombstoneConsistency(t *testing.T) {
 	waitForSessionStatus(t, c, name, started.SessionID, 4*time.Minute, "active", "running", "stable")
 	waitForStorageFiles(t, c, storage.ID, 2*time.Minute, "shared.txt")
 
+	if afterSync != nil {
+		afterSync()
+	}
 	filePath := "/storages/" + url.PathEscape(storage.ID) + "/files/shared.txt"
 	request(t, c, http.MethodDelete, filePath, nil, nil, http.StatusOK)
 	waitForStorageFiles(t, c, storage.ID, 2*time.Minute, "converged.txt")

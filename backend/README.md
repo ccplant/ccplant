@@ -348,6 +348,21 @@ For detailed setup instructions:
 ### Try the OAuth Demo
 Check out the [OAuth Demo Application](examples/oauth-demo/) to see GitHub OAuth in action.
 
+### Fly API signing key
+
+On Fly, an API using `libsql-encrypted` or `postgres-encrypted` persists its
+provisioner signing key as `ccplant-api-signing-<FLY_APP_NAME>` in the configured
+KV namespace. The existing KV encryption provider, including Cloud KMS,
+protects the record. All replicas must use the same namespace and keyring.
+A configured `AGENTAPI_K8S_SESSION_PROVISIONER_TOKEN` takes precedence and is
+never copied into KV. Automatic persistence requires encrypted replicas.
+
+The first deployment cannot recover an earlier process's in-memory key.
+Restart affected sessions once to issue fresh identities. Preserve this record
+during migrations. A decryption failure stops startup to prevent accidental
+rotation. Changing the Fly app name or deleting the record creates a new identity
+on the next start.
+
 ## Client Library
 
 Use the Go client library for programmatic access:

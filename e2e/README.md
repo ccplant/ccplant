@@ -428,6 +428,8 @@ negotiation と Pi v1 の両シナリオを preview で実行する場合は `E2
 
 `api.integration.storage-file-tombstone`は、一時Storageの同一pathへ複数のPUTとDELETEを競合させ、server-assigned revisionが単調に進み、最終manifestがtombstoneへ収束し、遅延PUTが409で拒否されrevisionも値も復活しないことを直接検証します。実セッションは使用せず、作成したStorageは成功・失敗時とも削除します。
 
+`api.integration.storage-broker-restart` は専用 Preview のみで実行します。下記の Storage 同期テストと同じ設定に加えて `E2E_PARAM_RESTART_SIGNAL` に未作成の一時ファイルの絶対パスを指定します。`Storage synchronized` の表示後、セッションを残して Preview API だけを再起動し、health の復帰を確認してから3分以内に指定ファイルを作成してください。テストは同じセッションで削除の受信と結果のアップロードを検証し、作成したセッション、プロファイル、Storage を削除します。呼び出し元で一時ファイルを削除してください。
+
 `api.integration.storage-tombstone-consistency` は XSM-07 専用です。PR専用poolの実SessionへStorageをattachし、同期中に変更され続けるdirty local fileへremote tombstoneを競合させます。tombstoneがlocal fileを除去して同期workerがconvergence markerを公開すること、遅延PUTが拒否されること、manifestにtombstoneが残ること、Storage全体の削除後に同じprofileからattachできずmetadataが復活しないことを検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`が必要で、既定agentは`pi`です。session、profile、Storageは成功・失敗時ともcleanupします。
 
 `api.integration.resource-transfer-state-machine` は一時custom Webhook、個人Settings Secret、session profileをuser scopeで作成し、未認可teamへのprofileコピー拒否、team scopeへのdry-runがコピーを作らず解除warningを返すこと、実行時に元profileと個人Secret参照を保持したまま新しいIDのteam profileを作成すること、team側コピーだけが個人Secret参照を外して他の設定を保持すること、Webhook作成時のwrite-only secretがread/transfer responseへ現れないことを検証します。対象認証ユーザーには専用team bindingが必要です。実sessionは起動せず、作成したWebhook、Settings Secret、コピー元・コピー先profileは成功・失敗時とも削除します。

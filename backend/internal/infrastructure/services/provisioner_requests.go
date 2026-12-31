@@ -15,6 +15,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/util/retry"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/core/sessionallocation"
@@ -123,58 +124,50 @@ func (m *KubernetesSessionManager) ensureProvisionerToken(ctx context.Context) e
 	if m.k8sConfig.ProvisionerToken != "" {
 		return nil
 	}
-	token, err := m.loadProvisionerToken(ctx)
+	token, err := LoadOrCreateProvisionerToken(ctx, m.client.CoreV1().Secrets(m.namespace), provisionerTokenSecretName)
 	if err == nil {
 		m.k8sConfig.ProvisionerToken = token
-		return nil
 	}
-	if !apierrors.IsNotFound(err) {
-		return err
-	}
-
-	token, err = generateProvisionerToken()
-	if err != nil {
-		return err
-	}
-	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      provisionerTokenSecretName,
-			Namespace: m.namespace,
-			Labels: map[string]string{
-				"app.kubernetes.io/managed-by":     "agentapi-proxy",
-				"agentapi.proxy/provisioner-token": "true",
-			},
-		},
-		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{
-			provisionerTokenSecretKey: []byte(token),
-		},
-	}
-	if _, err := m.client.CoreV1().Secrets(m.namespace).Create(ctx, sec, metav1.CreateOptions{}); err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			token, err = m.loadProvisionerToken(ctx)
-			if err != nil {
-				return err
-			}
-			m.k8sConfig.ProvisionerToken = token
-			return nil
-		}
-		return err
-	}
-	m.k8sConfig.ProvisionerToken = token
-	log.Printf("[K8S_SESSION] Generated local provisioner token Secret %s/%s", m.namespace, provisionerTokenSecretName)
-	return nil
+	return err
 }
 
-func (m *KubernetesSessionManager) loadProvisionerToken(ctx context.Context) (string, error) {
-	sec, err := m.client.CoreV1().Secrets(m.namespace).Get(ctx, provisionerTokenSecretName, metav1.GetOptions{})
+// LoadOrCreateProvisionerToken reads the existing signing secret. Concurrent
+// initializers must use the winner's value, even if they generated their own.
+func LoadOrCreateProvisionerToken(ctx context.Context, secrets typedcorev1.SecretInterface, name string) (string, error) {
+	load := func() (string, error) {
+		sec, err := secrets.Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return "", err
+		}
+		token := string(sec.Data[provisionerTokenSecretKey])
+		if token == "" {
+			return "", fmt.Errorf("provisioner token Secret %s has no %q key", name, provisionerTokenSecretKey)
+		}
+		return token, nil
+	}
+	token, err := load()
+	if !apierrors.IsNotFound(err) {
+		return token, err
+	}
+	token, err = generateProvisionerToken()
 	if err != nil {
 		return "", err
 	}
-	token := string(sec.Data[provisionerTokenSecretKey])
-	if token == "" {
-		return "", fmt.Errorf("provisioner token Secret %s/%s has no %q key", m.namespace, provisionerTokenSecretName, provisionerTokenSecretKey)
+	sec := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{
+			"app.kubernetes.io/managed-by":     "agentapi-proxy",
+			"agentapi.proxy/provisioner-token": "true",
+		}},
+		Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{provisionerTokenSecretKey: []byte(token)},
 	}
+	if _, err := secrets.Create(ctx, sec, metav1.CreateOptions{}); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			return load()
+		}
+		return "", err
+	}
+	log.Printf("[K8S_SESSION] Generated provisioner token Secret %s", name)
 	return token, nil
 }
 
