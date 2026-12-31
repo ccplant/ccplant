@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"log"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -233,12 +234,10 @@ func (r *KubernetesShareRepository) CleanupExpired() (int, error) {
 		return 0, nil
 	}
 
-	var toDelete []string
-	now := time.Now()
-	for token, sj := range data.Shares {
-		if sj.ExpiresAt != nil && !now.Before(*sj.ExpiresAt) {
-			toDelete = append(toDelete, token)
-		}
+	toDelete, counts, valid := inspectShares(data, time.Now())
+	if valid {
+		log.Printf("[SHARE_INVENTORY] legacy_unexpired=%d legacy_no_expiry=%d legacy_expired=%d current_settings=%d",
+			counts.unexpired, counts.permanent, counts.expired, counts.current)
 	}
 
 	if len(toDelete) == 0 {

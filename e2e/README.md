@@ -133,6 +133,8 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 `frontend.session.sharing` は通常のセッション URL を表示し、公開チームと権限を保存・再表示できること、閲覧者の権限に応じて ACP 履歴とメッセージ送信欄が表示されることを確認します。ブラウザー内で API 応答を固定します。
 
+`api.session.share-inventory` は Preview イメージの `ccplant-server` の絶対パスを `E2E_PROXY_SERVER_BINARY` に指定し、PATH 上の `redis-server` を使います。一時 SQLite に合成した共有を投入し、実際の15分周期の削除前ログが期限別の旧共有と現行設定の件数だけを示すことを確認します（timeout 18m）。監査ログと実セッションは不要です。ログを表示せず、終了時にローカルプロセスと一時データを破棄します。
+
 `api.session.sharing` は実セッションで、対象チームのメンバーと別チームのメンバーのアクセス、読み取りとメッセージ送信、全ログインユーザーへの公開、共有取り消しを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_TEAM_ID`、`E2E_PARAM_OTHER_TEAM_ID` が必要です。2 つのチーム ID は異なり、実行ユーザーは両方のチームで API トークンを作成できる必要があります。ACP プロンプトを 1 件送信し、作成したセッションとチームトークンを削除します。
 
 `frontend.session.acp-plan-operations` は preview の実チャット画面で、固定 ACP SSE と履歴応答を使い、plan の ID ごとの置換・削除と従来のチェックリスト表示を検証します。実セッションは作成しません。
