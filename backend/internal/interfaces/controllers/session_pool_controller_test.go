@@ -2840,3 +2840,41 @@ func TestNativeIsolationEnrollmentRejectsDowngrade(t *testing.T) {
 		t.Fatalf("valid enrollment status %d", got)
 	}
 }
+
+type unavailableRegistrationStore struct {
+	core.Store
+	err error
+}
+
+func (s unavailableRegistrationStore) GetRunner(context.Context, string) (*core.Runner, error) {
+	return nil, s.err
+}
+func (s unavailableRegistrationStore) GetManager(context.Context, string) (*core.Manager, error) {
+	return nil, s.err
+}
+
+func TestRegistrationLookupErrors(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want int
+	}{
+		{core.ErrNotFound, http.StatusUnauthorized},
+		{context.DeadlineExceeded, http.StatusServiceUnavailable},
+	} {
+		controller := NewSessionPoolController(unavailableRegistrationStore{err: tc.err}, nil)
+		headers := map[string]string{"Authorization": "Bearer test", "X-Session-Runner-ID": "runner", "X-Session-Manager-ID": "manager"}
+		for _, endpoint := range []struct {
+			method, path string
+			handler      echo.HandlerFunc
+		}{
+			{http.MethodGet, "/internal/session-runners/allocations/next", controller.ClaimRunnerAllocation},
+			{http.MethodPost, "/internal/session-runners/register", controller.RegisterRunner},
+			{http.MethodPost, "/internal/session-managers/manager/heartbeat", controller.HeartbeatManager},
+		} {
+			result := callSessionPoolHandler(t, endpoint.handler, endpoint.method, endpoint.path, nil, map[string]string{"id": "manager"}, headers)
+			if result.Code != tc.want {
+				t.Errorf("%s lookup %v: got %d, want %d", endpoint.path, tc.err, result.Code, tc.want)
+			}
+		}
+	}
+}

@@ -196,12 +196,17 @@ func runRunnerClaimClient(ctx context.Context, srv *Server, client *http.Client,
 	}
 	var observer heartbeat.Observer
 	for ctx.Err() == nil {
-		claim, ok, err := pollRunnerClaim(ctx, client, cfg, &observer)
+		claim, status, err := pollRunnerClaim(ctx, client, cfg, &observer)
+		// Stock pods have a fixed runner token. Exit so the manager can
+		// replenish the pool instead of polling with a revoked registration.
+		if status == http.StatusUnauthorized {
+			return fmt.Errorf("runner registration rejected (HTTP 401)")
+		}
 		if err != nil {
 			sleepOrDone(ctx, 5*time.Second)
 			continue
 		}
-		if !ok {
+		if status != http.StatusOK {
 			continue
 		}
 		if claim.Settings == nil || claim.RuntimeToken == "" || claim.Allocation.SessionID == "" {
@@ -259,7 +264,7 @@ func markPoolStockClaimedWithRetry(ctx context.Context, client *http.Client, cfg
 	}
 }
 
-func pollRunnerClaim(ctx context.Context, client *http.Client, cfg PullClientConfig, observer *heartbeat.Observer) (*runnerClaimResponse, bool, error) {
+func pollRunnerClaim(ctx context.Context, client *http.Client, cfg PullClientConfig, observer *heartbeat.Observer) (*runnerClaimResponse, int, error) {
 	started := time.Now()
 	u := cfg.ProxyURL + "/internal/session-runners/allocations/next?wait=30s&pool=" + url.QueryEscape(cfg.RunnerPool)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -268,7 +273,7 @@ func pollRunnerClaim(ctx context.Context, client *http.Client, cfg PullClientCon
 	}
 	var result runnerClaimResponse
 	status, err := observer.Send(ctx, client, req, err, heartbeat.RunnerPoll, cfg.RunnerID, started, &result)
-	return &result, status == http.StatusOK && err == nil, err
+	return &result, status, err
 }
 
 func ackRunnerClaim(ctx context.Context, client *http.Client, cfg PullClientConfig, sessionID, leaseID, allocationID string, generation int64) error {

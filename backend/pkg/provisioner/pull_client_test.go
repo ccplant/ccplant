@@ -9,7 +9,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
@@ -123,4 +125,25 @@ func TestApplyRunnerClaimParentCreatesEnv(t *testing.T) {
 	applyRunnerClaimParent(claim, "https://cc-api.example.com/api/v1")
 
 	require.Equal(t, "https://cc-api.example.com/api/v1", claim.Settings.Env[sessionsettings.ProxyEndpointEnv])
+}
+
+func TestRunnerClaimRetriesUnavailableAndStopsOnRevocation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	var polls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch polls.Add(1) {
+		case 1:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		case 2:
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	err := runRunnerClaimClient(ctx, nil, server.Client(), PullClientConfig{ProxyURL: server.URL, RunnerPool: "pool", RunnerID: "runner", RunnerToken: "revoked"})
+	require.ErrorContains(t, err, "401")
+	require.Equal(t, int32(3), polls.Load())
 }
