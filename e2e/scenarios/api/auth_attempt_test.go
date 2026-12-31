@@ -133,7 +133,11 @@ func TestAuthAttemptStateMachine(t *testing.T) {
 				request(t, generic, http.MethodGet, path(first), nil, nil, http.StatusForbidden)
 				if provider.name == "Codex" {
 					request(t, generic, http.MethodPost, provider.start+"/token", nil, nil, http.StatusForbidden)
-					request(t, reader, http.MethodPost, provider.start+"/token", nil, nil, http.StatusOK)
+					request(t, reader, http.MethodGet, provider.start+"/token", nil, nil, http.StatusNotFound)
+					if got := read(first).Status; got != "starting" && got != "waiting_for_user" {
+						t.Fatalf("expected an in-progress Codex attempt, got %s", got)
+					}
+					requireLegacyCodexStatus(t, reader, "pending")
 				} else {
 					payload := map[string]string{"input": "fixture"}
 					request(t, reader, http.MethodPost, path(first)+"/input", payload, nil, http.StatusForbidden)
@@ -177,6 +181,10 @@ func TestAuthAttemptStateMachine(t *testing.T) {
 			if got := read(first).Status; got != "cancelled" {
 				t.Fatalf("cancelled attempt status = %s", got)
 			}
+			if provider.name == "Codex" {
+				// The scoped reader was revoked above. Poll as the same owner.
+				requireLegacyCodexStatus(t, c, "denied")
+			}
 			second := start()
 			if first.ID == second.ID {
 				t.Fatal("new attempt reused the cancelled attempt ID")
@@ -189,6 +197,15 @@ func TestAuthAttemptStateMachine(t *testing.T) {
 				t.Fatalf("new attempt changed unexpectedly to %s", got)
 			}
 		})
+	}
+}
+
+func requireLegacyCodexStatus(t *testing.T, c *apitest.Client, want string) {
+	t.Helper()
+	var result map[string]any
+	request(t, c, http.MethodPost, "/codex/device-auth/token", nil, &result, http.StatusOK)
+	if len(result) != 1 || result["status"] != want {
+		t.Fatalf("legacy Codex poll must return only status=%s", want)
 	}
 }
 
