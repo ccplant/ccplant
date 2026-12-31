@@ -15,9 +15,6 @@ import {
   SendSessionMessageRequest,
   SessionEventData,
   SessionEventsOptions,
-  Agent,
-  AgentListResponse,
-  AgentListParams,
   ToolStatusResponseBody,
   PendingAction,
   ActionRequest,
@@ -1862,35 +1859,6 @@ export class AgentAPIProxyClient {
   }
 
   // Session management utilities
-
-  // Agent operations
-
-  /**
-   * Get list of agents
-   */
-  async getAgents(params?: AgentListParams): Promise<AgentListResponse> {
-    const searchParams = new URLSearchParams();
-    
-    if (params?.page) searchParams.set('page', params.page.toString());
-    if (params?.limit) searchParams.set('limit', params.limit.toString());
-    if (params?.status) searchParams.set('status', params.status);
-    if (params?.name) searchParams.set('name', params.name);
-
-    const endpoint = `/agents${searchParams.toString() ? `?${searchParams.toString()}` : ''}`;
-    const result = await this.makeRequest<AgentListResponse>(endpoint);
-    
-    return {
-      ...result,
-      agents: result.agents || []
-    };
-  }
-
-  /**
-   * Get a specific agent by ID
-   */
-  async getAgent(agentId: string): Promise<Agent> {
-    return this.makeRequest<Agent>(`/agents/${agentId}`);
-  }
 
   /**
    * Health check for the proxy
@@ -4095,35 +4063,3 @@ export function createCurrentDeploymentAgentAPIProxyClient(): AgentAPIProxyClien
     debug: defaultClientDebugEnabled(),
   });
 }
-
-// Default proxy client instance for convenience (uses global settings from storage)
-// Synchronous version for backward compatibility
-export function createDefaultAgentAPIProxyClient(): AgentAPIProxyClient {
-  if (typeof window === 'undefined') {
-    // Server-side - use environment variables directly
-    const config = {
-      baseURL: process.env.AGENTAPI_PROXY_URL || 'http://localhost:8080',
-      apiKey: process.env.AGENTAPI_API_KEY,
-      timeout: parseInt(process.env.AGENTAPI_TIMEOUT || '10000'),
-      maxSessions: parseInt(process.env.AGENTAPI_PROXY_MAX_SESSIONS || '10'),
-      sessionTimeout: parseInt(process.env.AGENTAPI_PROXY_SESSION_TIMEOUT || '300000'),
-      debug: defaultClientDebugEnabled(),
-    };
-    return new AgentAPIProxyClient(config);
-  }
-  
-  // Client-side - use stored settings
-  const defaultProxySettings = getDefaultProxySettings();
-  const config = {
-    baseURL: defaultProxySettings.endpoint,
-    apiKey: defaultProxySettings.apiKey,
-    timeout: defaultProxySettings.timeout,
-    maxSessions: parseInt(process.env.AGENTAPI_PROXY_MAX_SESSIONS || '10'),
-    sessionTimeout: parseInt(process.env.AGENTAPI_PROXY_SESSION_TIMEOUT || '300000'),
-    debug: defaultClientDebugEnabled(),
-  };
-  return new AgentAPIProxyClient(config);
-}
-
-// Default proxy client instance for convenience
-export const agentAPIProxy = createDefaultAgentAPIProxyClient();
