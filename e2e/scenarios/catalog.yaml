@@ -322,6 +322,13 @@ scenarios:
     package: ./scenarios/api
     test: TestSessionProfileVersioning
     timeout: 1m
+  - id: api.auth.status-compatibility
+    category: auth
+    description: 旧認証情報と Web のログイン前・ログイン後・Cookie 失効後の応答を区別する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestAuthStatusCompatibility
+    timeout: 1m
   - id: api.auth.current-user
     category: auth
     description: 認証済みユーザー情報とモデル利用量・稼働統計の有効状態を取得できる

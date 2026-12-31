@@ -6241,6 +6241,90 @@
         }
       }
     },
+    "/auth/status": {
+      "get": {
+        "summary": "Legacy authentication status",
+        "operationId": "getAuthStatus",
+        "tags": [
+          "User"
+        ],
+        "deprecated": true,
+        "description": "Retained for legacy clients. Use /user/info for principal and team lookups. It does not replace role, permissions or github_user. Independent of the Web cookie endpoint /api/auth/status.",
+        "responses": {
+          "200": {
+            "description": "Current user, or authenticated=false if the handler receives no user context",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "authenticated"
+                  ],
+                  "properties": {
+                    "authenticated": {
+                      "type": "boolean"
+                    },
+                    "auth_type": {
+                      "type": "string"
+                    },
+                    "user_id": {
+                      "type": "string"
+                    },
+                    "role": {
+                      "type": "string"
+                    },
+                    "permissions": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "github_user": {
+                      "type": "object",
+                      "properties": {
+                        "login": {
+                          "type": "string"
+                        },
+                        "id": {
+                          "type": "integer",
+                          "format": "int64"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "email": {
+                          "type": "string"
+                        },
+                        "organizations": {
+                          "type": "array",
+                          "nullable": true,
+                          "items": {
+                            "type": "object"
+                          }
+                        },
+                        "teams": {
+                          "type": "array",
+                          "nullable": true,
+                          "items": {
+                            "type": "object"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Access denied"
+          }
+        }
+      }
+    },
     "/user/info": {
       "get": {
         "summary": "Get current user info",
