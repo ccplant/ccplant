@@ -2243,6 +2243,13 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
+  - id: api.smoke.manager-runtime-profile-openapi
+    category: smoke
+    description: 公開仕様から旧プロファイル取得パスが除外され、Manager 詳細取得が維持されている
+    kind: go-test
+    package: ./scenarios/api
+    test: TestManagerRuntimeProfileOpenAPI
+    timeout: 30s
   - id: api.smoke.preview-revision
     category: smoke
     description: preview API の正常応答と配備済み release version の完全一致を確認する
