@@ -69,6 +69,19 @@ describe('AgentAPIProxyClient herdr-core transport', () => {
   });
 });
 
+describe('AgentAPIProxyClient session deletion', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('only requests forced cleanup when explicitly selected', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 204 }));
+    const client = new AgentAPIProxyClient({ baseURL: 'http://proxy.example.test' });
+    await client.delete('session-id');
+    await client.delete('session-id', { force: true });
+    expect(fetchMock).toHaveBeenNthCalledWith(1, 'http://proxy.example.test/sessions/session-id', expect.objectContaining({ method: 'DELETE' }));
+    expect(fetchMock).toHaveBeenNthCalledWith(2, 'http://proxy.example.test/sessions/session-id?finalize_failed=true', expect.objectContaining({ method: 'DELETE' }));
+  });
+});
+
 describe('AgentAPIProxyClient team settings', () => {
   afterEach(() => {
     vi.restoreAllMocks();

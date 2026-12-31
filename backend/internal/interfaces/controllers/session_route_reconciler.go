@@ -366,7 +366,7 @@ func (c *SessionController) finalizeReconciledRoute(ctx context.Context, route *
 func (c *SessionController) finalizeRouteLocally(ctx context.Context, route *repositories.SessionRoute, usageDimensions *repositories.SessionUsageDimensions, deletePath string) error {
 	c.recordSessionStatusUsage(ctx, repositories.SessionStatusEvent{SessionID: route.SessionID, Status: "terminating", Timestamp: time.Now()})
 	if c.sessionRouteRepo != nil {
-		if err := c.sessionRouteRepo.Delete(ctx, route.SessionID); err != nil {
+		if err := c.deleteExpectedRoute(ctx, route); err != nil {
 			return err
 		}
 	}

@@ -2717,6 +2717,12 @@
         ],
         "parameters": [
           {
+            "name": "finalize_failed",
+            "in": "query",
+            "description": "Finalize a delete_failed route locally without contacting the manager. The remote workload may continue running.",
+            "schema": { "type": "boolean", "default": false }
+          },
+          {
             "name": "sessionId",
             "in": "path",
             "required": true,
@@ -2750,6 +2756,9 @@
               }
             }
           },
+          "204": {
+            "description": "Forced cleanup completed or the route was already absent"
+          },
           "400": {
             "description": "Session ID is required"
           },
@@ -2760,7 +2769,7 @@
             "description": "Session not found"
           },
           "409": {
-            "description": "Session allocation is no longer pending"
+            "description": "Allocation is no longer pending or the route cannot be force deleted in its current state"
           },
           "500": {
             "description": "Failed to delete session"
