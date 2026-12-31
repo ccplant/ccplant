@@ -236,11 +236,13 @@ func (s *Server) Start(ctx context.Context) error {
 	// normal initial-provisioning path.
 	if s.settingsFile != "" {
 		if _, err := os.Stat(s.settingsFile); err == nil {
-			log.Printf("[PROVISIONER] Settings file found at %s – scheduling restart auto-provisioning", s.settingsFile)
 			settings, err := sessionsettings.LoadSettings(s.settingsFile)
 			if err != nil {
 				log.Printf("[PROVISIONER] Failed to load settings for auto-provisioning: %v", err)
+			} else if stockMetadataOnly(settings) {
+				log.Printf("[PROVISIONER] Deferring stock runner recovery to the runner client")
 			} else {
+				log.Printf("[PROVISIONER] Settings file found at %s – scheduling restart auto-provisioning", s.settingsFile)
 				go func() {
 					if !s.waitForRestartAutoProvision(ctx, restartAutoProvisionDelay) {
 						return

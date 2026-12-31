@@ -584,6 +584,7 @@ func (r *Router) registerCoreRoutes() error {
 		r.echo.GET("/available-session-pools", r.handlers.sessionPoolController.ListAvailablePools, auth.RequirePermission(entities.PermissionSessionPoolAvailable, r.server.container.AuthService))
 		r.echo.POST("/internal/session-runners/register", r.handlers.sessionPoolController.RegisterRunner)
 		r.echo.GET("/internal/session-runners/allocations/next", r.handlers.sessionPoolController.ClaimRunnerAllocation)
+		r.echo.POST("/internal/session-runners/allocations/:sessionId/recover", r.handlers.sessionPoolController.RecoverRunnerAllocation)
 		r.echo.POST("/internal/session-runners/allocations/:sessionId/ack", r.handlers.sessionPoolController.AckRunnerAllocation)
 		r.echo.POST("/internal/session-runners/allocations/:sessionId/fail", r.handlers.sessionPoolController.FailRunnerAllocation)
 		r.echo.POST("/internal/session-managers/:id/runners/:runnerId/retire", r.handlers.sessionPoolController.RetireRunner)

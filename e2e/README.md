@@ -308,6 +308,24 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.integration.webhook-config-state-machine` は一時 custom Webhook を paused で作成し、有効署名のイベントでもsessionが作られないこと、resume後だけPi sessionが1件永続化されること、再pause完了後のイベントが新しいsessionを作らないことを検証します。Webhook設定の検証をSession lifecycleから分離するためruntimeのactive到達は待ちません。`E2E_PARAM_LIVE_SESSION=true` と専用Session Manager poolを指す `E2E_PARAM_POOL` が必要です。Webhookとタグ付きsessionは成功・失敗を問わず削除します。
 
+**PR 専用 Preview での Codex セッション復旧**
+
+次の3件は `sessionPersistence.backend: volume` とワークスペース用 PVC がある専用 Preview で実行します。各シナリオは個人用プロファイル、ダミーの互換 API 用 Secret、実セッションを1件ずつ作成し、終了時に API から削除します。Codex の接続先は Pod 内のループバックに限定し、モデル API の応答を模擬します。
+
+| シナリオ | 検証内容 |
+| --- | --- |
+| `api.session.volume-autosave-replacement` | 初回応答後に定期保存を待ち、Pod を強制交換します。保存済みアーカイブ、同一スレッド、元の応答、入力の重複がないこと、追加入力への応答を確認します。 |
+| `api.session.unprompted-replacement` | 初回入力とアーカイブ作成の前に Pod を強制交換します。公開セッション ID と作業ファイルを引き継ぎ、初回入力できることを確認します。未入力の場合は Codex の内部スレッド ID の変更を許容します。 |
+| `api.session.prompted-volume-suspend` | 初回応答後に同じ Pod で休止・再開し、元の会話と追加入力への応答を確認します。Pod の削除権限は不要です。 |
+
+以下の値の `N` はすべて同じ PR 番号を指定します。実行前に `/health` のバージョンと配置先を照合します。
+
+- `E2E_TARGET_API_URL` は `https://ccplant-pr-N.<subdomain>.workers.dev/api/v1` または `https://ccplant-api-pr-N.fly.dev` を使います。Runner 一覧を参照できる認証情報が必要です。
+- `E2E_PARAM_EXPECTED_VERSION=preview.pr-N.<40桁のコミットSHA>`、`E2E_PARAM_POOL=ccplant-pr-N`、`E2E_PARAM_MANAGER_NAMESPACE=ccplant-pr-N`、`E2E_PARAM_LIVE_SESSION=true` を指定します。
+- `E2E_KUBECTL` は引数と標準入力をそのまま転送する実行ファイルを指定できます。既定は `kubectl` です。対象 namespace で Pod の一覧取得と exec、PVC の参照が必要です。
+
+**Pod 交換の2件だけ** `E2E_PARAM_ALLOW_POD_REPLACEMENT=true` と Pod の削除権限が必要です。`preview-pod-replacement` は実行ごとのタグ、Runner の所有関係、Pod、ワークスペース内の目印を照合し、対象の provisioner を一時停止して終了時の保存を抑止します。元の Pod だけを UID 条件付きで待ち時間ゼロで削除し、同じ ReplicaSet の別 Pod が同じ PVC に接続したことを検証します。PVC や namespace は直接削除しません。
+
 `api.session.persistence-suspend-resume`も実セッションを起動する永続化E2Eです。Session Managerが2 replica以上、`sessionPersistence.backend: volume`、指定したACP agentが利用可能な環境を対象にします。実セッションを起動して課金されるチャットを1回行い、同時suspend、resume、会話履歴の復元を検証します。E2Eコンソールから単独実行すると自動的に有効になります。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定してください。`agent_type`の既定値は`claude-acp`です。
 
 `api.session.suspend-restore-failure`は、suspendが有効な永続化対応Session Managerへ存在しないsnapshotを指定して実セッションを起動し、restore失敗をfresh stateとして受け入れてruntimeがactiveになることを確認します。`E2E_PARAM_LIVE_SESSION=true`とpreview専用の`E2E_PARAM_POOL`が必要です。既定agentは`pi`で、作成したsessionは失敗時も削除します。

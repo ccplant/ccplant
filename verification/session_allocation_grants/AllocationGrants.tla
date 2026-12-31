@@ -3,10 +3,11 @@ EXTENDS Naturals
 CONSTANT Fault
 VARIABLES phase, op, observed, current, released
 vars == <<phase, op, observed, current, released>>
-Ops == {"submit","claim","settings","ack","fail","retry","cancel","provision","report"}
+Ops == {"submit","claim","settings","recover","ack","fail","retry","cancel","provision","report"}
 Common == {"subject","session","request","operation","allocation","generation","status"}
 Checks(o) == Common \cup
     CASE o \in {"settings","ack","fail"} -> {"pool","runner","lease","expiry"}
+      [] o = "recover" -> {"pool","runner","registration","proof","configuration","route","supplier"}
       [] o \in {"claim","cancel","retry"} -> {"pool","runner"}
       [] o \in {"provision","report"} -> {"runner"}
       [] OTHER -> {"pool"}

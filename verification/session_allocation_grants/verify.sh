@@ -11,7 +11,7 @@ trap 'rm -rf "$tmp"' EXIT
 cp AllocationGrants.* "$tmp/"
 cd "$tmp"
 mise exec java@temurin-21 -- java -cp "$jar" tlc2.TLC -workers 2 -cleanup -deadlock AllocationGrants.tla
-for fault in subject pool session runner request operation allocation generation lease expiry status; do
+for fault in subject pool session runner request operation allocation generation lease expiry status registration proof configuration route supplier; do
   sed "s/\"off\"/\"$fault\"/" AllocationGrants.cfg >"$tmp/Fault.cfg"
   if mise exec java@temurin-21 -- java -cp "$jar" tlc2.TLC -workers 2 -cleanup -deadlock -config "$tmp/Fault.cfg" -metadir "$tmp/states" AllocationGrants.tla >"$tmp/log" 2>&1 || ! grep -q "Invariant Safe is violated" "$tmp/log"; then
     cat "$tmp/log"
