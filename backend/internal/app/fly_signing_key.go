@@ -39,7 +39,7 @@ func bootstrapFlySigningKey(cfg *config.Config, namespace string) (kvstore.Store
 	// Preview databases can be cloned from another deployment. Never reuse
 	// another Fly application's key even when the KV namespace was copied.
 	secrets := kvstore.NewKubernetesAdapter(client, store).CoreV1().Secrets(namespace)
-	token, err := services.LoadOrCreateProvisionerToken(ctx, secrets, "ccplant-api-signing-"+appName)
+	token, err := services.LoadOrCreateProvisionerToken(ctx, secrets, kvstore.APISigningKeyPrefix+appName)
 	if err != nil {
 		_ = store.Close()
 		return nil, err

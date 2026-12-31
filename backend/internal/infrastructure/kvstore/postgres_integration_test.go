@@ -45,6 +45,9 @@ CREATE TABLE agentapi_secrets (
   owner_scope TEXT NOT NULL, metadata JSONB NOT NULL, PRIMARY KEY (namespace, key)
 );
 INSERT INTO agentapi_secrets VALUES
+  ('app', 'ccplant-api-signing-example', 13,
+   convert_to('{"format":"agentapi-kv-envelope/v1"}', 'UTF8'), '2026-01-01T00:00:00Z', 'system',
+   '{"format":"agentapi-kv-metadata/v1","labels":{}}'),
   ('app', 'agentapi-context-template-workspace', 11,
    convert_to('{"format":"agentapi-kv-envelope/v1"}', 'UTF8'), '2026-01-01T00:00:00Z', 'owner',
    '{"format":"agentapi-kv-metadata/v1","labels":{"agentapi.proxy/context-template":"true"}}');
@@ -95,7 +98,15 @@ AND EXISTS (SELECT FROM pg_class WHERE oid = to_regclass('agentapi_settings') AN
 	require.NoError(t, err)
 	require.Equal(t, int64(11), template.Version)
 	require.Equal(t, "owner", template.OwnerScope)
+	signingKey, err := store.Get(ctx, KindSecret, "app", "ccplant-api-signing-example")
+	require.NoError(t, err)
+	require.Equal(t, int64(13), signingKey.Version)
+	require.Equal(t, "system", signingKey.OwnerScope)
 	var moved bool
+	require.NoError(t, legacy.QueryRowContext(ctx, `SELECT
+EXISTS (SELECT FROM agentapi_encryption_keys WHERE key = 'ccplant-api-signing-example')
+AND NOT EXISTS (SELECT FROM agentapi_secrets WHERE key = 'ccplant-api-signing-example')`).Scan(&moved))
+	require.True(t, moved)
 	require.NoError(t, legacy.QueryRowContext(ctx, `SELECT
 EXISTS (SELECT FROM agentapi_session_context_templates WHERE key = 'agentapi-context-template-workspace')
 AND NOT EXISTS (SELECT FROM agentapi_secrets WHERE key = 'agentapi-context-template-workspace')`).Scan(&moved))
