@@ -380,6 +380,13 @@ scenarios:
     package: ./scenarios/api
     test: TestSandboxDomainPolicyTransferAndDelete
     timeout: 1m
+  - id: api.auth.scia-google-status
+    category: auth
+    description: SCIA の Google 個別照会の互換性、一覧との整合と操作権限を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSciaGoogleStatus
+    timeout: 2m
   - id: api.auth.google-connection-permissions
     category: auth
     description: 一時 Google 接続の操作権限、管理者境界、設定変更と state 再利用、失効を検証する
@@ -2415,6 +2422,13 @@ scenarios:
     description: Slack連携でmember ID入力を求めず、発行コードをSlack DMへ送るUIを検証する
     kind: playwright
     tag: "@settings-home-channel"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.settings.scia-google-status
+    category: settings
+    description: SCIA の無効・未接続・接続済みの表示と個別照会への非依存を検証する
+    kind: playwright
+    tag: "@scia-google-status"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.settings.resource-navigation

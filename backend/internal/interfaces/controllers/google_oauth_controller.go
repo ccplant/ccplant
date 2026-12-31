@@ -135,6 +135,9 @@ type FrontendIntegrationScope struct {
 }
 
 // GetStatus returns the user's scia Google OAuth integration status.
+//
+// Deprecated: Use GetIntegrations for provider discovery and connection state.
+// Configuration diagnostics remain exclusive to this compatibility endpoint.
 func (c *GoogleOAuthController) GetStatus(ctx echo.Context) error {
 	user := auth.GetUserFromContext(ctx)
 	if user == nil {
@@ -156,7 +159,7 @@ func (c *GoogleOAuthController) GetStatus(ctx echo.Context) error {
 
 	if c.scia.Enabled {
 		resp.HealthOK, resp.HealthStatus = c.checkHealth(ctx.Request().Context())
-		resp.Connected = c.oauthTokenSecretExists(ctx.Request().Context(), userNamespace, c.credential(userNamespace), "google")
+		resp.Connected = c.oauthTokenSecretExists(ctx.Request().Context(), userNamespace, credential, "google")
 	}
 
 	return ctx.JSON(http.StatusOK, resp)
