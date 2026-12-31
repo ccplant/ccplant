@@ -2309,6 +2309,13 @@ scenarios:
     tag: "@admin-audit-events"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.settings.admin-settings-history
+    category: settings
+    description: 管理設定の保存と復元で履歴だけが更新される旨の表示と送信内容を検証する
+    kind: playwright
+    tag: "@admin-settings-history"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.settings.admin-usage
     category: settings
     description: 管理者Usage画面がplatform集計だけを表示しteam・session filterを送信しない
