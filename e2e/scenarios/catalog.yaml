@@ -514,6 +514,13 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
+  - id: api.smoke.manager-allocation-openapi
+    category: smoke
+    description: 公開 OpenAPI から旧 Manager の割り当てパスが除外され、Pool 一覧とセッション作成が残ることを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestManagerAllocationOpenAPI
+    timeout: 1m
   - id: api.session.allocation-request-state-machine
     category: session
     description: Kubernetes-backed session allocation要求が競合claimを排他し不正な完了遷移を拒否する
@@ -2236,6 +2243,13 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
+  - id: api.smoke.manager-runtime-profile-openapi
+    category: smoke
+    description: 公開仕様から旧プロファイル取得パスが除外され、Manager 詳細取得が維持されている
+    kind: go-test
+    package: ./scenarios/api
+    test: TestManagerRuntimeProfileOpenAPI
+    timeout: 30s
   - id: api.smoke.preview-revision
     category: smoke
     description: preview API の正常応答と配備済み release version の完全一致を確認する
@@ -2245,6 +2259,13 @@ scenarios:
     timeout: 30s
     parameters:
       expected_version: ""
+  - id: api.smoke.slackbot-openapi
+    category: smoke
+    description: 公開 OpenAPI で旧 Slack イベント受信 POST がなく、SlackBot 作成とカスタム Webhook 受信が残ることを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSlackBotOpenAPI
+    timeout: 30s
   - id: api.smoke.health
     category: smoke
     description: APIが正常に応答する
@@ -2316,6 +2337,13 @@ scenarios:
     tag: "@admin-usage"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.settings.web-push
+    category: settings
+    description: 個人設定で Slack DM の選択を保ったまま Web プッシュ通知の操作欄を切り替える
+    kind: playwright
+    tag: "@settings-web-push"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.settings.home-channel-link
     category: settings
     description: Slack連携でmember ID入力を求めず、発行コードをSlack DMへ送るUIを検証する
@@ -2328,6 +2356,13 @@ scenarios:
     description: Usage・Sandbox・Integrations の設定への移動、チーム設定の対象スコープ、旧URLとOAuth完了通知を検証する
     kind: playwright
     tag: "@settings-resource-navigation"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.settings.agents-navigation
+    category: settings
+    description: 旧 /agents の転送と個人・チーム・管理者のエージェント設定への直アクセスを検証する
+    kind: playwright
+    tag: "@settings-agents-navigation"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.settings.pools-scope-navigation
@@ -2356,6 +2391,13 @@ scenarios:
     description: ACP plan の ID ごとの置換・削除、履歴再読み込み、従来のチェックリスト表示を検証する
     kind: playwright
     tag: "@acp-plan-operations"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.repository-history
+    category: session
+    description: 新規セッション画面でテーマの初期化とリポジトリ履歴の絞り込み・選択を確認する
+    kind: playwright
+    tag: "@repository-history"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.session.list

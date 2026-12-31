@@ -93,6 +93,7 @@ const nextConfig = {
   },
   async redirects() {
     return [
+      { source: '/agents', destination: '/settings/personal/agents', permanent: false },
       { source: '/usage', destination: '/settings/personal/usage', permanent: false },
       { source: '/sandbox-policies', destination: '/settings/personal/sandbox-policies', permanent: false },
       { source: '/settings/sandbox-policies', destination: '/settings/personal/sandbox-policies', permanent: false },
