@@ -286,6 +286,8 @@ APIシナリオは、認証済みユーザー・未認証拒否、セッショ�
 
 `frontend.settings.pools-scope-navigation` はteam設定のサイドバーからPool操作画面へ移動し、設定シェル、選択中のteam scope、同一scopeの設定URLが維持されることを検証します。API応答だけをブラウザ内で隔離し、PoolやManagerは作成しません。
 
+`frontend.settings.personal-managers` は個人プールの Manager タブで旧「運用管理」が表示されず、Heartbeat、個人用登録トークンの発行、接続トークンの再発行が機能することを確認します。API 応答はブラウザ内で模擬し、実際の Manager やトークンは変更しません。
+
 `frontend.settings.storage-edit` は個人・チーム設定のStorage一覧と名前の更新、チームプロファイルからのStorage作成・更新、マウントとセッション情報の保存先の保存を検証します。API応答をブラウザ内で固定し、実StorageやProfileは作成しません。
 
 `frontend.settings.team-session-profile-pool` はteam Session ProfileのPool設定画面を開き、候補取得リクエストにprofile所有teamの`team_id`が設定され、そのteamで利用可能なPoolが選択肢へ表示されることを検証します。API応答だけをブラウザ内で隔離し、ProfileやPoolは作成しません。

@@ -2379,6 +2379,13 @@ scenarios:
     tag: "@settings-pools-scope"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.settings.personal-managers
+    category: settings
+    description: 個人プールで旧運用管理を表示せず接続状態とトークンの登録・再発行を確認する
+    kind: playwright
+    tag: "@settings-personal-managers"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.settings.storage-edit
     category: settings
     description: 個人・チーム設定とプロファイルからStorageを管理し、プロファイルでマウントとセッション情報の保存先を設定する
