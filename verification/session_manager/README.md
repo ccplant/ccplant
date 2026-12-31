@@ -37,6 +37,16 @@ Runner の POST /internal/session-provisioners/:sessionId/claim-pool-stock は S
 |セッションのドメイン取得とポリシー集計 (sandboxDomains)|API の読取許可または収集元の照合後、専用リクエストに公開 Session ID・Runner・世代を束縛。Runner が現世代を確認しローカルに限定した GET を行う|TestGetSessionSandboxDomainsRoutesToExternalRuntime、TestRoutedSandboxDomainCollectorUsesDurableRoutePolicy、TestSandboxDomainsOnlyAuthorizedRuntime、TestDirectRuntimeSandboxDomainRead|
 |ACP、ワーカー、状態照会、プロンプト、checkpoint|公開 Session ID の runtime キューを使用。休止・再開・再起動の対応は #1003 と調整|TestCheckpointTunneledRuntimeTargetsDirectRuntimeConnection|
 
+## Manager 応答フレームの互換性 (#1193)
+
+`POST /internal/external-session-managers/:managerId/control/frames` は非推奨とし、今回は廃止しない。#1187 の30日間の観測では送信が見つからず、v0.3.717 の ControlWorker は取得・応答とも単数形を使う。ただし旧版の切替境界、休止中の配備、復旧用イメージの送信先は未確認。GET commands の利用状況や廃止判断から POST の要否は推定できない。
+
+移行時は Manager を現行 Worker に更新するか、応答先だけを `POST /internal/external-session-manager/control/frames` に変更する。接続トークン（Bearer または X-Session-Manager-Token）、本文、再送時のフレーム ID を維持する。どちらも AppendFrames が認証から Manager を特定し、旧経路ではパス ID の一致も要求する。要求の所有者と ACK 対象を確認してから保存し、202 を返す。旧設定の資格は同じ ID の統合レコードがない場合に限る。
+
+削除の再検討には、サポート対象版と休止・復旧用の構成を棚卸しし、各版の実際の POST 先を確認する。移行告知後、対象の更新と休止環境の再接続確認が一巡するまで両経路を維持する。制御要求の取得から応答・ACK、切断後の再送までを確認し、旧 POST のアクセスを再集計して依存が解消した場合に別途承認を得る。削除時は旧 POST が汎用セッション転送などに届かず拒否されるルーター試験を必須とする。
+
+回帰試験は TestControlWorkerPollsAndReturnsResponseFrames（単数形の往復と 503・切断後の同一バッチ再送）、TestESMWorkloadDeleteAndStatus（パス ID 有無と ACK）、api.auth.session-manager-control-frames（両 POST の入力・所有権・認証拒否）で行う。
+
 ## 永続化の確定時の照合
 
 managedFiles・upload・download は有効な Runtime 認証が必要。Manager 接続や Runner 登録のトークン単独では拒否する。verifyPersistenceAssignment は通常実行と同じ runtimeAllocationMatches と runtimeRegistrationMatches を使い、保存・開示には割当が claimed または running のときだけ許可する。旧 Route に割当 ID がない場合も、最初に読み取った現行割当 ID を固定する。

@@ -12,6 +12,8 @@
 
 `api.integration.webhook-github-broker-selector` は E2E_PROXY_SERVER_BINARY で指定したローカルサーバーと一時 DB で親プロファイルのテスト用シークレットを継承した署名付き PR 配信、GitHub テスト接続の lease 発行、セッション割り当てを検証します。実際の runner は起動しません。
 
+`api.auth.session-manager-control-frames` は Redis の Manager 制御キューを有効にした Preview API と、本人の Manager を登録・再発行・削除できる Bearer を使います。一時 Manager を登録して単数形・複数形の frames で空配列、未所有の要求、別 ID、資格失効の拒否を確認し、終了時に削除します。実セッションや配備済み Manager は使いません。
+
 `api.smoke.manager-runtime-profile-openapi` は `E2E_TARGET_API_URL` の `/public/openapi.json` で旧プロファイル取得パスがなく、Manager 詳細取得が残っていることを確認します。認証やリソース作成は不要です。
 
 `api.auth.session-manager-permissions` は一時チーム、短期トークン、未配備の専用 Manager だけを作成し、登録、越境、接続先、Runner 分離と失効を確認します。既存 Manager の設定は変更しません。

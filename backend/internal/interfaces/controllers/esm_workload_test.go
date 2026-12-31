@@ -123,13 +123,18 @@ func TestESMWorkloadDeleteAndStatus(t *testing.T) {
 	m.Enabled = true
 	require.NoError(t, f.UpdateManager(ctx, m))
 	c.SetRoutes(routes)
-	ack := func(id, cursor string) int {
+	ack := func(id, cursor string, params map[string]string) int {
 		return callSessionPoolHandler(t, c.AppendFrames, http.MethodPost, "/", map[string]any{"frames": []esm.ResponseFrame{{ID: "frame", RequestID: id, CommandStreamID: cursor, Done: true, Status: 204}}}, params, headers).Code
 	}
-	require.Equal(t, 403, ack("read", blocked))
-	require.Equal(t, 403, ack("retire", last))
-	require.Equal(t, 202, ack("retire", stream))
-	require.Len(t, poll("0-0", last), 1)
+	require.Equal(t, 403, ack("read", blocked, params))
+	require.Equal(t, 403, ack("retire", last, params))
+	require.Equal(t, 202, ack("retire", stream, params))
+	remaining := poll("0-0", last)
+	require.Len(t, remaining, 1)
+	require.Equal(t, "status", remaining[0].ID)
+	// Current workers send frames without a managerId path parameter.
+	require.Equal(t, 202, ack("status", remaining[0].StreamID, nil))
+	require.Empty(t, poll("0-0", last))
 	stale := del
 	stale.ID = "stale"
 	stale.SessionID = "gone"

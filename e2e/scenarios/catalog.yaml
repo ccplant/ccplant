@@ -902,6 +902,13 @@ scenarios:
     test: TestServerBinarySplit
     timeout: 3m
     capabilities: [kubernetes-provisioner-server-fixture]
+  - id: api.auth.session-manager-control-frames
+    category: auth
+    description: 現行と旧 Manager の応答フレーム送信で本文検証、所有権、接続先と失効を確認
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionManagerControlFrames
+    timeout: 2m
   - id: api.auth.session-manager-admin-logs-scope
     category: auth
     description: 管理者ログで個人 Manager を隠し、system Manager の接続状態と登録後の内部コマンド待機を確認する
