@@ -25,6 +25,8 @@
 
 `api.session.runner-go-bin` は専用 preview の起動済み runner Pod で、`GOPATH` と `GOBIN` の既定値、および `GOBIN` が `PATH` に含まれることを確認します。`E2E_PARAM_MANAGER_NAMESPACE` と `E2E_PARAM_RUNNER_POD` を指定します。`E2E_KUBECTL` には pods/exec が可能なコマンドを指定できます。Pod 内の設定やファイルは変更しません。
 
+`api.session.share-expiry` は対象 Preview の API image から取り出した `ccplant-server` の絶対パスを `E2E_PROXY_SERVER_BINARY` に指定し、PATH 上の `redis-server` と一時 SQLite で起動します。3 種類の共有を一時 DB に入れ、約 15 分後に期限切れの共有とその索引だけが消えることを確認します。外部認証は不要で、終了時にプロセスと一時 DB を破棄します。
+
 `api.session.share-grant` は `E2E_PARAM_LIVE_SESSION=true` と専用の `E2E_PARAM_POOL` を指定して実セッションを作成し、共有先チームの閲覧、読み取り専用時の送信拒否、設定更新と取消、API トークン失効を確認します。セッション、共有、チーム、一時トークンは終了時に削除します。
 
 実backendを検証するGo APIシナリオと、実frontendを検証するPlaywrightシナリオを、共通のAPI・worker・操作画面で実行します。

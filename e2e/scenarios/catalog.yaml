@@ -1408,6 +1408,13 @@ scenarios:
     capabilities: [external-session-manager, billable-agent]
     parameters:
       live_session: true
+  - id: api.session.share-expiry
+    category: session
+    description: 定期処理が期限切れの共有とその索引だけを削除し、有効期限内と無期限の共有を保持することを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionShareExpiry
+    timeout: 18m
   - id: api.session.share-grant
     category: session
     description: 共有の発行・置換・取消、チーム閲覧と送信制限、トークン失効を確認する
