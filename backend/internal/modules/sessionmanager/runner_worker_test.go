@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
@@ -214,5 +216,79 @@ func TestRunnerWorkerHeartbeatReportsInventoryWithoutTurnState(t *testing.T) {
 		require.Equal(t, map[string]string{"busy": "", "idle": "", "failed": "error"}, statuses)
 	default:
 		t.Fatal("missing manager heartbeat")
+	}
+}
+
+func TestRunnerWorkerRestart(t *testing.T) {
+	for _, revoked := range []bool{false, true} {
+		name := "allocated"
+		if revoked {
+			name = "revoked"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			registrations := make(chan string, 3)
+			polls := make(chan [2]string, 3)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/internal/session-runners/register":
+					var body map[string]string
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Error(err)
+						w.WriteHeader(400)
+						return
+					}
+					registrations <- body["runner_id"]
+					_, _ = w.Write([]byte(`{"runner_token":"runner-secret"}`))
+				case "/internal/session-runners/allocations/next":
+					polls <- [2]string{r.Header.Get("X-Session-Runner-ID"), r.Header.Get("Authorization")}
+					if revoked {
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+					_, _ = w.Write([]byte(`{"allocation":{"session_id":"public"},"runtime_token":"runtime","settings":{}}`))
+				case "/internal/session-runners/allocations/public/ack":
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+					w.WriteHeader(http.StatusUnauthorized)
+				}
+			}))
+			defer server.Close()
+			manager := &directCreateRecorder{}
+			restart := func(token string) *RunnerWorker {
+				worker := NewRunnerWorker(manager, server.URL, "manager", token)
+				require.NoError(t, worker.RestoreIdleRunners(dir, false))
+				return worker
+			}
+			first := restart("credential")
+			runner, err := first.acquireRunner(t.Context(), "native")
+			require.NoError(t, err)
+			require.Equal(t, runner.ID, <-registrations)
+			path := filepath.Join(first.runnerDir, runner.ID+".json")
+			info, err := os.Stat(path)
+			require.NoError(t, err)
+			require.Equal(t, os.FileMode(0600), info.Mode().Perm())
+			require.Empty(t, restart("different").saved)
+			require.NoError(t, os.WriteFile(filepath.Join(first.runnerDir, "broken.json"), []byte("{"), 0600))
+			second := restart("credential")
+			require.Len(t, second.saved["native"], 1)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			second.runSlotOnce(ctx, "native")
+			require.Empty(t, registrations)
+			require.Len(t, polls, 1)
+			require.Equal(t, [2]string{runner.ID, "Bearer runner-secret"}, <-polls)
+			if revoked {
+				require.Empty(t, manager.createdID)
+			} else {
+				require.Equal(t, runner.ID, manager.createdID)
+			}
+			require.NoFileExists(t, path)
+			third := restart("credential")
+			replacement, err := third.acquireRunner(t.Context(), "native")
+			require.NoError(t, err)
+			require.NotEqual(t, runner.ID, replacement.ID)
+		})
 	}
 }

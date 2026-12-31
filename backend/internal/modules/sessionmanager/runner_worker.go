@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	core "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
@@ -34,6 +33,8 @@ type RunnerWorker struct {
 	client                     *http.Client
 	mu                         sync.Mutex
 	idle                       map[string]int
+	runnerDir                  string
+	saved                      map[string][]idleRunner
 	heartbeat                  heartbeat.Observer
 }
 
@@ -187,18 +188,21 @@ func (w *RunnerWorker) runSlot(ctx context.Context, pool string) {
 
 func (w *RunnerWorker) runSlotOnce(ctx context.Context, pool string) {
 	defer func() { w.mu.Lock(); w.idle[pool]--; w.mu.Unlock() }()
-	runnerID := uuid.NewString()
-	runnerToken, err := w.register(ctx, runnerID, pool)
+	runner, err := w.acquireRunner(ctx, pool)
 	if err != nil {
-		log.Printf("[SESSION_RUNNER] register %s: %v", runnerID, err)
+		log.Printf("[SESSION_RUNNER] acquire runner: %v", err)
 		return
 	}
+	runnerID, runnerToken := runner.ID, runner.Token
 	var observer heartbeat.Observer
 	for ctx.Err() == nil {
 		claim, status, err := w.claim(ctx, runnerID, runnerToken, pool, &observer)
 		// Session deletion can revoke a registration while this slot is polling.
 		// Release the slot so reconciliation can register a fresh runner.
 		if status == http.StatusUnauthorized {
+			if err := w.retireRunner(runnerID); err != nil {
+				log.Printf("[SESSION_RUNNER] retire %s: %v", runnerID, err)
+			}
 			return
 		}
 		if err != nil {
@@ -208,9 +212,15 @@ func (w *RunnerWorker) runSlotOnce(ctx context.Context, pool string) {
 		if status != http.StatusOK {
 			continue
 		}
-		if claim.Settings == nil || claim.RuntimeToken == "" || claim.Allocation.SessionID == "" {
+		// Consume the registration before starting any workload. A restart
+		// must never poll for a second allocation under a live session ID.
+		retireErr := w.retireRunner(runnerID)
+		if retireErr != nil {
+			log.Printf("[SESSION_RUNNER] retire %s: %v", runnerID, retireErr)
+		}
+		if retireErr != nil || claim.Settings == nil || claim.RuntimeToken == "" || claim.Allocation.SessionID == "" {
 			_ = w.complete(ctx, runnerID, runnerToken, claim.Allocation.SessionID, claim.LeaseID, claim.Allocation.AllocationID, claim.Allocation.Generation, "fail")
-			continue
+			return
 		}
 		claim.Settings.ParentRuntime = &sessionsettings.ParentRuntimeConfig{Enabled: true, Endpoint: w.upstream, SessionID: claim.Allocation.SessionID, ManagerID: claim.Allocation.ManagerID, Token: claim.RuntimeToken, Generation: claim.Allocation.Generation}
 		req := runRequestFromSettings(claim.Settings)
@@ -225,7 +235,7 @@ func (w *RunnerWorker) runSlotOnce(ctx context.Context, pool string) {
 		if _, err = creator.CreateSessionDirect(ctx, runnerID, req, nil); err != nil {
 			log.Printf("[SESSION_RUNNER] create %s for session %s: %v", runnerID, claim.Allocation.SessionID, err)
 			_ = w.complete(ctx, runnerID, runnerToken, claim.Allocation.SessionID, claim.LeaseID, claim.Allocation.AllocationID, claim.Allocation.Generation, "fail")
-			continue
+			return
 		}
 		if err = w.complete(ctx, runnerID, runnerToken, claim.Allocation.SessionID, claim.LeaseID, claim.Allocation.AllocationID, claim.Allocation.Generation, "ack"); err != nil {
 			log.Printf("[SESSION_RUNNER] ack %s: %v", claim.Allocation.SessionID, err)

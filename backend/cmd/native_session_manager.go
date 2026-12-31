@@ -184,6 +184,9 @@ func runNativeSessionManager(command *cobra.Command, _ []string) error {
 	} else {
 		worker = sessionmanager.NewRunnerWorker(manager, o.upstreamURL, o.managerID, o.connectionToken)
 	}
+	if err := worker.RestoreIdleRunners(o.stateDir, o.filesystemSandbox); err != nil {
+		return fmt.Errorf("restore native runners: %w", err)
+	}
 	go worker.Start(ctx)
 	controlWorker := sessionmanager.NewControlWorker(o.upstreamURL, o.connectionToken, o.upstreamAuthToken, localURL, o.managerID, o.connectionToken)
 	go controlWorker.Start(ctx)
