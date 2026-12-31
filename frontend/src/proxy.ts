@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
 
 const sessionReturnCookie = 'ccplant_login_session'
-const sessionPage = /^\/sessions\/[a-zA-Z0-9_-]+\/?$/
+const sessionPage = /^\/sessions\/[a-zA-Z0-9_-]+\/?(?:\?acpFork=[^&#?]*)?$/
 
 export async function proxy(request: NextRequest) {
   const pathname = request.nextUrl.pathname
@@ -26,6 +26,17 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next()
   }
 
+  // Normalize old bookmarks before login so they use the session return flow.
+  if (pathname === '/agentapi' || pathname === '/agentapi/') {
+    const id = request.nextUrl.searchParams.get('session')
+    if (id && id !== 'new' && /^[a-zA-Z0-9_-]+$/.test(id)) {
+      const target = request.nextUrl.clone()
+      target.pathname = `/sessions/${id}`
+      target.searchParams.delete('session')
+      return NextResponse.redirect(target)
+    }
+  }
+
   // Check if user has auth token
   const authToken = request.cookies.get('agentapi_token')
 
@@ -34,7 +45,9 @@ export async function proxy(request: NextRequest) {
     const loginUrl = new URL('/login', request.url)
     const response = NextResponse.redirect(loginUrl)
     if (sessionPage.test(pathname) && pathname !== '/sessions/new' && pathname !== '/sessions/new/') {
-      response.cookies.set(sessionReturnCookie, pathname, {
+      const fork = request.nextUrl.searchParams.get('acpFork')
+      const returnTo = fork ? `${pathname}?acpFork=${encodeURIComponent(fork)}` : pathname
+      response.cookies.set(sessionReturnCookie, returnTo, {
         httpOnly: true,
         sameSite: 'lax',
         secure: request.nextUrl.protocol === 'https:',

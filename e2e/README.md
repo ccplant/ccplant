@@ -129,6 +129,8 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 `frontend.session.opening` はセッション一覧からチャットを開き、アクセス権の応答が届く前にチャットの見出しと一覧に戻るリンクが表示されることを確認します。API の応答をブラウザー内で差し替えます。
 
+`frontend.session.legacy-session` は旧 /agentapi URL のログイン後のフォーク復帰、元の会話、ID なしの表示、共有権限と Webhook テスト結果からの遷移を確認します。ブラウザー内で API 応答を固定し、実セッションを作成しません。
+
 `frontend.session.sharing` は通常のセッション URL を表示し、公開チームと権限を保存・再表示できること、閲覧者の権限に応じて ACP 履歴とメッセージ送信欄が表示されることを確認します。ブラウザー内で API 応答を固定します。
 
 `api.session.sharing` は実セッションで、対象チームのメンバーと別チームのメンバーのアクセス、読み取りとメッセージ送信、全ログインユーザーへの公開、共有取り消しを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_TEAM_ID`、`E2E_PARAM_OTHER_TEAM_ID` が必要です。2 つのチーム ID は異なり、実行ユーザーは両方のチームで API トークンを作成できる必要があります。ACP プロンプトを 1 件送信し、作成したセッションとチームトークンを削除します。
