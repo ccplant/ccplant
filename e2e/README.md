@@ -106,6 +106,8 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 `frontend.session.list` は `/chats` でタグによる絞り込み、注釈の表示、更新日時の昇順・降順、SSE 切断後の再接続と状態反映を確認します。ブラウザー内で API と SSE の応答を差し替え、実セッションは作成しません。
 
+`frontend.session.repository-chats` は旧 `/chats/orgs%2Fexample-repo` から現行一覧に移動し、同名の別所有者のセッションを除外することと、検索失敗時にデモ会話を表示しないことを確認します。ブラウザー内で API を差し替え、実セッションは作成しません。
+
 `frontend.session.opening` はセッション一覧からチャットを開き、アクセス権の応答が届く前にチャットの見出しと一覧に戻るリンクが表示されることを確認します。API の応答をブラウザー内で差し替えます。
 
 `frontend.session.sharing` は通常のセッション URL を表示し、公開チームと権限を保存・再表示できること、閲覧者の権限に応じて ACP 履歴とメッセージ送信欄が表示されることを確認します。ブラウザー内で API 応答を固定します。

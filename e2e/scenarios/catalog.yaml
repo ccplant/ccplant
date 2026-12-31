@@ -2365,6 +2365,13 @@ scenarios:
     tag: "@session-list"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.session.repository-chats
+    category: session
+    description: 旧リポジトリ URL からの一覧絞り込みと取得失敗時にデモ会話が表示されないことを検証する
+    kind: playwright
+    tag: "@repository-chats"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.session.opening
     category: session
     description: 一覧からセッションを開き、アクセス権の確認中もチャット画面が表示されることを検証する
