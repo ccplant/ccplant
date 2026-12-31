@@ -87,7 +87,8 @@ func (o SessionRouteReconcileOptions) withDefaults() SessionRouteReconcileOption
 
 // SessionRouteReconcileResult summarizes one reconciliation pass.
 type SessionRouteReconcileResult struct {
-	Scanned int
+	Scanned          int
+	ConnectionErrors int
 	// Finalized counts finalized routes by reason (planned ones in dry-run mode).
 	Finalized             map[string]int
 	Failed                int
@@ -97,30 +98,49 @@ type SessionRouteReconcileResult struct {
 	StatusesRefreshed int
 }
 
+// Replacements and new status intervals must earn a full disconnect grace.
+type runtimeObservation struct {
+	session, manager, runner, allocation, pool, token, status, ttl string
+	generation                                                     int64
+	started, updated                                               time.Time
+}
+
+func observeRuntime(r *repositories.SessionRoute) runtimeObservation {
+	return runtimeObservation{
+		session: r.SessionID, manager: r.ManagerID, runner: r.RemoteSessionID, allocation: r.AllocationID,
+		pool: r.Pool, token: r.RuntimeTokenHash, generation: r.Generation, status: r.Status, ttl: r.Tags["session_ttl"],
+		started: r.StartedAt, updated: r.StatusUpdatedAt,
+	}
+}
+
+func (o runtimeObservation) matchesAllocation(a *sessionrunnercore.Allocation, now time.Time) bool {
+	return o.pool != "" && o.allocation != "" && a.CurrentRuntime(o.session, o.pool, o.manager, o.runner, o.token, o.generation, now) && a.AllocationID == o.allocation
+}
+
 // routeReconcileState survives between passes on the elected replica.
 type routeReconcileState struct {
 	mu                sync.Mutex
-	disconnectedSince map[string]time.Time
+	disconnectedSince map[runtimeObservation]time.Time
 }
 
 // observeDisconnected records a disconnected observation and returns since when
 // the runtime has been continuously disconnected.
-func (s *routeReconcileState) observeDisconnected(sessionID string, now time.Time) time.Time {
+func (s *routeReconcileState) observeDisconnected(observation runtimeObservation, now time.Time) time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.disconnectedSince == nil {
-		s.disconnectedSince = map[string]time.Time{}
+		s.disconnectedSince = map[runtimeObservation]time.Time{}
 	}
-	since, ok := s.disconnectedSince[sessionID]
+	since, ok := s.disconnectedSince[observation]
 	if !ok {
-		s.disconnectedSince[sessionID] = now
+		s.disconnectedSince[observation] = now
 		return now
 	}
 	return since
 }
 
 // retain forgets every session that is not continuously disconnected anymore.
-func (s *routeReconcileState) retain(disconnected map[string]bool) {
+func (s *routeReconcileState) retain(disconnected map[runtimeObservation]bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for sessionID := range s.disconnectedSince {
@@ -211,18 +231,38 @@ type routeProbeOutcome int
 const (
 	// probeUnknown: the probe could not decide; keep the route as is.
 	probeUnknown routeProbeOutcome = iota
+	probeConnected
 	// probeAnswered: the runtime reported its live status, which was recorded.
 	probeAnswered
 	// probeDisconnected: the runtime holds no control connection.
 	probeDisconnected
 )
 
+// Boolean-only tunnels cannot distinguish an absent lease from a failed read.
+func (c *SessionController) runtimeConnection(ctx context.Context, id string, result *SessionRouteReconcileResult) routeProbeOutcome {
+	checker, ok := c.esmControlTunnel.(interface {
+		CheckConnected(context.Context, string) (bool, error)
+	})
+	if !ok {
+		return probeUnknown
+	}
+	connected, err := checker.CheckConnected(ctx, id)
+	if err != nil || ctx.Err() != nil {
+		result.ConnectionErrors++
+		return probeUnknown
+	}
+	if !connected {
+		return probeDisconnected
+	}
+	return probeConnected
+}
+
 // probeRouteRuntime asks the runtime behind a route for its live status over the
 // same control channel user requests use. A reported status is persisted with
 // the normal /status bookkeeping, so "stable" heals a frozen "running" route to
 // "active" (with a fresh completion timestamp for TTL cleanup) while a real
 // "running" leaves it untouched.
-func (c *SessionController) probeRouteRuntime(ctx context.Context, route *repositories.SessionRoute, dryRun bool) routeProbeOutcome {
+func (c *SessionController) probeRouteRuntime(ctx context.Context, route *repositories.SessionRoute, dryRun bool, result *SessionRouteReconcileResult) routeProbeOutcome {
 	if c.esmControlTunnel == nil {
 		return probeUnknown
 	}
@@ -232,11 +272,11 @@ func (c *SessionController) probeRouteRuntime(ctx context.Context, route *reposi
 	// A direct runtime holds its own control connection keyed by the public ID.
 	connectionID := route.SessionID
 	target := &url.URL{Scheme: "http", Host: "session.local", Path: "/status"}
-	if !c.esmControlTunnel.IsConnected(ctx, connectionID) {
-		return probeDisconnected
-	}
 	probeCtx, cancel := context.WithTimeout(ctx, routeStatusProbeTimeout)
 	defer cancel()
+	if outcome := c.runtimeConnection(probeCtx, connectionID, result); outcome != probeConnected {
+		return outcome
+	}
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		return probeUnknown
@@ -279,6 +319,7 @@ func (c *SessionController) ReconcileSessionRoutes(ctx context.Context, opts Ses
 	}
 	routes, err := c.sessionRouteRepo.List(ctx, "")
 	if err != nil {
+		c.routeReconcile.retain(nil)
 		// Never act on a partial view of the authoritative routes.
 		log.Printf("[ROUTE_RECONCILE] Failed to list session routes: %v", err)
 		return result
@@ -293,15 +334,16 @@ func (c *SessionController) ReconcileSessionRoutes(ctx context.Context, opts Ses
 	if opts.DryRun {
 		prefix = "[DRY-RUN] "
 	}
-	disconnected := map[string]bool{}
+	disconnected := map[runtimeObservation]bool{}
 	for _, route := range routes {
 		if route == nil {
 			continue
 		}
+		observed := observeRuntime(route)
 		result.Scanned++
 		reason, probe := classifyRouteForReconcile(route, lookup.facts(ctx, route), now, opts)
 		if reason == "" && probe {
-			reason = c.reconcileByLiveStatus(ctx, route, now, opts, disconnected, &result)
+			reason = c.reconcileByLiveStatus(ctx, route, observed, allocations[route.SessionID], now, opts, disconnected, &result)
 		}
 		if reason == "" {
 			continue
@@ -312,7 +354,12 @@ func (c *SessionController) ReconcileSessionRoutes(ctx context.Context, opts Ses
 			result.Finalized[reason]++
 			continue
 		}
-		if err := c.finalizeReconciledRoute(ctx, route, reason); err != nil {
+		err := c.finalizeReconciledRoute(ctx, route, reason, observed, now, &result)
+		if errors.Is(err, errRuntimeLossUnconfirmed) {
+			delete(disconnected, observed)
+			continue
+		}
+		if err != nil {
 			log.Printf("[ROUTE_RECONCILE] Failed to finalize session %s: %v", route.SessionID, err)
 			result.Failed++
 			continue
@@ -327,27 +374,30 @@ func (c *SessionController) ReconcileSessionRoutes(ctx context.Context, opts Ses
 // reconcileByLiveStatus decides a frozen route from its runtime's live state.
 // It returns a finalization reason only when a TTL session's runtime has stayed
 // disconnected for RuntimeDisconnectGrace. A runtime that answers is never ended here.
-func (c *SessionController) reconcileByLiveStatus(ctx context.Context, route *repositories.SessionRoute, now time.Time, opts SessionRouteReconcileOptions, disconnected map[string]bool, result *SessionRouteReconcileResult) string {
+func (c *SessionController) reconcileByLiveStatus(ctx context.Context, route *repositories.SessionRoute, observed runtimeObservation, allocation *sessionrunnercore.Allocation, now time.Time, opts SessionRouteReconcileOptions, disconnected map[runtimeObservation]bool, result *SessionRouteReconcileResult) string {
 	previous := route.Status
-	switch c.probeRouteRuntime(ctx, route, opts.DryRun) {
+	switch c.probeRouteRuntime(ctx, route, opts.DryRun, result) {
 	case probeAnswered:
 		if route.Status != previous {
 			log.Printf("[ROUTE_RECONCILE] Refreshed session %s status from runtime: %q -> %q", route.SessionID, previous, route.Status)
 			result.StatusesRefreshed++
 		}
 	case probeDisconnected:
-		disconnected[route.SessionID] = true
-		since := c.routeReconcile.observeDisconnected(route.SessionID, now)
+		if observed.ttl == "" || route.DeletionRequestID != "" || !observed.matchesAllocation(allocation, now) {
+			return ""
+		}
+		disconnected[observed] = true
+		since := c.routeReconcile.observeDisconnected(observed, now)
 		// Only sessions that are meant to end on their own are reclaimed for a
 		// lost runtime; an interactive session stays deletable by its owner.
-		if route.Tags["session_ttl"] != "" && now.Sub(since) >= opts.RuntimeDisconnectGrace {
+		if now.Sub(since) >= opts.RuntimeDisconnectGrace {
 			return RouteReconcileRuntimeLost
 		}
 	}
 	return ""
 }
 
-func (c *SessionController) finalizeReconciledRoute(ctx context.Context, route *repositories.SessionRoute, reason string) error {
+func (c *SessionController) finalizeReconciledRoute(ctx context.Context, route *repositories.SessionRoute, reason string, observed runtimeObservation, now time.Time, result *SessionRouteReconcileResult) error {
 	if reason == RouteReconcileStuckDeletion {
 		// The manager was asked to delete and never acknowledged. Retrying the
 		// same request cannot make progress, so finalize locally; a manager that
@@ -357,7 +407,49 @@ func (c *SessionController) finalizeReconciledRoute(ctx context.Context, route *
 	}
 	// Use the canonical deletion path: it tears the workload down through the
 	// manager when it is reachable and finalizes locally when it is not.
-	return c.deleteSessionAsWorker(ctx, route.SessionID)
+	if reason == RouteReconcileRuntimeLost {
+		// Pin the remote target. A generic DELETE by ID can resolve a replacement.
+		return c.deleteSessionAsWorker(ctx, observed.session, func(ectx echo.Context) error {
+			if err := c.checkRestartHold(ectx); err != nil {
+				return err
+			}
+			if c.getSessionManager().GetSession(observed.session) != nil {
+				return errRuntimeLossUnconfirmed
+			}
+			target, err := freshSessionRoute(ctx, c.sessionRouteRepo, observed.session)
+			if err != nil || !observed.matchesRoute(target) {
+				return errRuntimeLossUnconfirmed
+			}
+			return c.deleteRemoteSessionChecked(ectx, target, func() (bool, error) {
+				return c.confirmRuntimeLoss(ctx, observed, now, result)
+			})
+		})
+	}
+	return c.deleteSessionAsWorker(ctx, route.SessionID, c.DeleteSession)
+}
+
+// Check both leases before either local finalization or the durable manager DELETE.
+// Re-read identity after the network calls so a replacement during either is protected.
+func (c *SessionController) confirmRuntimeLoss(ctx context.Context, observed runtimeObservation, now time.Time, result *SessionRouteReconcileResult) (bool, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, routeStatusProbeTimeout)
+	defer cancel()
+	manager := c.runtimeConnection(probeCtx, observed.manager, result)
+	if manager == probeUnknown || c.runtimeConnection(probeCtx, observed.session, result) != probeDisconnected {
+		return false, errRuntimeLossUnconfirmed
+	}
+	a, err := c.sessionRunnerStore.GetAllocation(probeCtx, observed.session)
+	if err != nil || !observed.matchesAllocation(a, now) {
+		return false, errRuntimeLossUnconfirmed
+	}
+	current, err := freshSessionRoute(probeCtx, c.sessionRouteRepo, observed.session)
+	if err != nil || !observed.matchesRoute(current) || probeCtx.Err() != nil {
+		return false, errRuntimeLossUnconfirmed
+	}
+	return manager == probeConnected, nil
+}
+
+func (o runtimeObservation) matchesRoute(r *repositories.SessionRoute) bool {
+	return r != nil && r.Transport == repositories.SessionRouteTransportDirectRuntime && r.RemoteSessionID != "" && r.DeletionRequestID == "" && observeRuntime(r) == o
 }
 
 // finalizeRouteLocally removes the parent's record of a routed session without
@@ -377,11 +469,13 @@ func (c *SessionController) finalizeRouteLocally(ctx context.Context, route *rep
 	return nil
 }
 
+var errRuntimeLossUnconfirmed = errors.New("runtime loss no longer confirmed")
+
 var reconcileEcho = echo.New()
 
 // deleteSessionAsWorker runs the durable DELETE path with worker authorization,
 // exactly as WorkerControlController does for TTL cleanup.
-func (c *SessionController) deleteSessionAsWorker(ctx context.Context, sessionID string) error {
+func (c *SessionController) deleteSessionAsWorker(ctx context.Context, sessionID string, handler echo.HandlerFunc) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, "/sessions/"+url.PathEscape(sessionID), nil)
 	if err != nil {
 		return err
@@ -391,7 +485,7 @@ func (c *SessionController) deleteSessionAsWorker(ctx context.Context, sessionID
 	ectx.SetParamNames("sessionId")
 	ectx.SetParamValues(sessionID)
 	ectx.Set(workerAuthorizedDeleteContextKey, workerSessionGrant{req: req, id: sessionID, op: "DeleteSession", reconciler: true})
-	if err := c.DeleteSession(ectx); err != nil {
+	if err := handler(ectx); err != nil {
 		return err
 	}
 	if rec.status >= http.StatusMultipleChoices {

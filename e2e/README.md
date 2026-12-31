@@ -401,6 +401,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.oneshot-lifecycle`はFly開発pool上で隔離profileを使い、開始後のTTLを超えてagentが`running`でも削除されないこと、期待応答で`active`へ戻った後にTTLが開始され、その期限後に自動削除されることを検証します。health、認証、検索、dry-runは既存の個別シナリオを組み合わせてください。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_SESSION_PROFILE_ID`が必須で、`E2E_PARAM_POOL`の既定値は`fly-dev`です。
 
+`api.session.runtime-lease` は `E2E_PROXY_SERVER_BINARY` に指定した Preview の ccplant-server と一時 SQLite・Redis で、接続確認だけが失敗する間は TTL セッションが残り、確認の復旧後に連続した切断を検出すると回収されることを検証します。ACL の変更はテスト用 Redis に限ります。
+
 `api.session.ttl-deletion`はpreview専用poolに通常セッションを作成し、`active`観測後に1分の削除期限が開始されて自動削除されることを検証します。`E2E_PARAM_LIVE_SESSION=true`とpreview専用の`E2E_PARAM_POOL`が必要です。失敗時も作成したセッションを削除します。
 
 `api.smoke.manager-allocation-openapi` は `E2E_TARGET_API_URL` の `/public/openapi.json` を取得し、旧 `/internal/external-session-manager/allocations/next` がなく、Pool 一覧とセッション作成の操作 ID が保持されていることを確認します。認証やリソース作成は不要です。

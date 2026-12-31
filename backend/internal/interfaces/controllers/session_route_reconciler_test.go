@@ -238,6 +238,10 @@ type probeTunnel struct {
 	requests  []string
 }
 
+func (t *probeTunnel) CheckConnected(_ context.Context, id string) (bool, error) {
+	return t.connected[id], nil
+}
+
 func (t *probeTunnel) IsConnected(_ context.Context, id string) bool { return t.connected[id] }
 
 func (t *probeTunnel) Do(_ context.Context, _, sessionID, _ string, req *http.Request) (*http.Response, error) {
@@ -258,7 +262,7 @@ func TestReconcileSessionRoutesDecidesFrozenRoutesByLiveStatus(t *testing.T) {
 	ttl := map[string]string{"session_ttl": "1m"}
 	direct := func(id string, tags map[string]string) *repositories.SessionRoute {
 		return &repositories.SessionRoute{
-			SessionID: id, RemoteSessionID: "runner-" + id, ManagerID: "manager-direct", Status: "running", StatusUpdatedAt: old,
+			AllocationID: id, Pool: "pool", Generation: 1, RuntimeTokenHash: "hash", SessionID: id, RemoteSessionID: "runner-" + id, ManagerID: "manager-direct", Status: "running", StatusUpdatedAt: old,
 			Transport: repositories.SessionRouteTransportDirectRuntime, UserID: "user-9", Scope: string(entities.ScopeUser), Tags: tags,
 		}
 	}
@@ -277,7 +281,7 @@ func TestReconcileSessionRoutesDecidesFrozenRoutesByLiveStatus(t *testing.T) {
 	for id := range routes.routes {
 		// Runner records still exist: only the live runtime can tell these apart.
 		store.runners["runner-"+id] = &sessionrunnercore.Runner{ID: "runner-" + id}
-		store.allocations[id] = &sessionrunnercore.Allocation{SessionID: id, RunnerID: "runner-" + id}
+		store.allocations[id] = &sessionrunnercore.Allocation{AllocationID: id, Pool: "pool", Generation: 1, RuntimeTokenHash: "hash", ManagerID: "manager-direct", Status: sessionrunnercore.AllocationRunning, SessionID: id, RunnerID: "runner-" + id}
 	}
 	tunnel := &probeTunnel{
 		connected: map[string]bool{"completion-lost": true, "long-turn": true},
