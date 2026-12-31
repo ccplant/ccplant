@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -21,6 +22,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 )
+
+var errStorageUnauthorized = errors.New("storage manifest unauthorized (HTTP 401)")
 
 const storageSyncInterval = 10 * time.Second
 const storageSyncMaxFileBytes = 64 << 20
@@ -184,12 +187,13 @@ func runOneStorageSync(ctx context.Context, client *http.Client, endpoint, apiKe
 		last[file.Path] = storageLocalFile{digest: file.Digest, mode: file.Mode}
 	}
 	knownRevision := storage.Revision
-	syncOnce := func(syncCtx context.Context) {
-		syncStorageOnce(syncCtx, client, endpoint, apiKey, storage, last, &knownRevision)
+	syncOnce := func(syncCtx context.Context) bool {
+		return syncStorageOnce(syncCtx, client, endpoint, apiKey, storage, last, &knownRevision)
 	}
 
-	ticker := time.NewTicker(storageSyncInterval)
-	defer ticker.Stop()
+	delay := storageSyncInterval
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -197,17 +201,23 @@ func runOneStorageSync(ctx context.Context, client *http.Client, endpoint, apiKe
 			syncOnce(flushCtx)
 			cancel()
 			return
-		case <-ticker.C:
-			syncOnce(ctx)
+		case <-timer.C:
+			// The credential is fixed for this worker. Bound retries while allowing recovery.
+			if syncOnce(ctx) {
+				delay = min(2*delay, 5*time.Minute)
+			} else {
+				delay = storageSyncInterval
+			}
+			timer.Reset(delay)
 		}
 	}
 }
 
-func syncStorageOnce(ctx context.Context, client *http.Client, endpoint, apiKey string, storage sessionsettings.StorageAttachment, last map[string]storageLocalFile, knownRevision *int64) {
+func syncStorageOnce(ctx context.Context, client *http.Client, endpoint, apiKey string, storage sessionsettings.StorageAttachment, last map[string]storageLocalFile, knownRevision *int64) (unauthorized bool) {
 	manifest, listErr := fetchStorageManifest(ctx, client, endpoint, apiKey, storage, *knownRevision)
 	if listErr != nil {
 		log.Printf("[STORAGE_SYNC] Manifest fetch failed for %s: %v", storage.StorageID, listErr)
-		return
+		return errors.Is(listErr, errStorageUnauthorized)
 	}
 	current, scanErr := scanStorageTree(storage.MountPath)
 	if scanErr != nil {
@@ -306,6 +316,7 @@ func syncStorageOnce(ctx context.Context, client *http.Client, endpoint, apiKey 
 			delete(last, filePath)
 		}
 	}
+	return false
 }
 
 func fetchStorageManifest(ctx context.Context, client *http.Client, endpoint, apiKey string, storage sessionsettings.StorageAttachment, _ int64) (*storageManifestResponse, error) {
@@ -319,6 +330,9 @@ func fetchStorageManifest(ctx context.Context, client *http.Client, endpoint, ap
 		return nil, err
 	}
 	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode == http.StatusUnauthorized {
+		return nil, errStorageUnauthorized
+	}
 	if response.StatusCode/100 != 2 {
 		message, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
 		return nil, fmt.Errorf("HTTP %d: %s", response.StatusCode, strings.TrimSpace(string(message)))

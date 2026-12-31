@@ -1,5 +1,7 @@
 # ccplant E2E
 
+`api.integration.storage-manifest-retry` はリポジトリの backend を Go でビルドし、`E2E_TARGET_API_URL` の Preview API にランダムな無効トークンで一覧取得を3回行います。401 後の待機と終了時の同期を確認します。リソースは作成しません。
+
 `frontend.session.force-delete` はブラウザー内で削除失敗と実行中のセッションを模擬し、チャット一覧の強制削除の表示条件、キャンセル、確認後の削除リクエストと再取得を検証します。実際のセッションにはアクセスしません。
 
 `api.integration.webhook-team-profile-secrets` は `E2E_PROXY_SERVER_BINARY` のローカル API と一時 DB にチーム、シークレット、プロファイル、Webhook を作り、署名付き PR 配信から割り当てまでを検証します。実ランナーは起動せず、終了時に一時 DB を破棄します。

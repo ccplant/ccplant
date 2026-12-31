@@ -11,6 +11,13 @@ categories:
     description: 外部連携
 
 scenarios:
+  - id: api.integration.storage-manifest-retry
+    category: integration
+    description: Preview の Storage 一覧が 401 を返した後の同期再試行間隔と終了時の同期を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestStorageManifestRetry
+    timeout: 10m
   - id: api.integration.runner-poll-revocation
     category: integration
     description: 待機中の Provisioner が 503 と 204 の後もポーリングし、401 で終了することを検証する
