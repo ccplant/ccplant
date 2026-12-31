@@ -6,7 +6,9 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/util/retry"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/core/sessionallocation"
@@ -123,59 +126,82 @@ func (m *KubernetesSessionManager) ensureProvisionerToken(ctx context.Context) e
 	if m.k8sConfig.ProvisionerToken != "" {
 		return nil
 	}
-	token, err := m.loadProvisionerToken(ctx)
+	sec, err := loadOrCreateProvisionerSecret(ctx, m.client.CoreV1().Secrets(m.namespace), provisionerTokenSecretName, "")
 	if err == nil {
-		m.k8sConfig.ProvisionerToken = token
-		return nil
+		m.k8sConfig.ProvisionerToken = string(sec.Data[provisionerTokenSecretKey])
 	}
-	if !apierrors.IsNotFound(err) {
-		return err
-	}
-
-	token, err = generateProvisionerToken()
-	if err != nil {
-		return err
-	}
-	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      provisionerTokenSecretName,
-			Namespace: m.namespace,
-			Labels: map[string]string{
-				"app.kubernetes.io/managed-by":     "agentapi-proxy",
-				"agentapi.proxy/provisioner-token": "true",
-			},
-		},
-		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{
-			provisionerTokenSecretKey: []byte(token),
-		},
-	}
-	if _, err := m.client.CoreV1().Secrets(m.namespace).Create(ctx, sec, metav1.CreateOptions{}); err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			token, err = m.loadProvisionerToken(ctx)
-			if err != nil {
-				return err
-			}
-			m.k8sConfig.ProvisionerToken = token
-			return nil
-		}
-		return err
-	}
-	m.k8sConfig.ProvisionerToken = token
-	log.Printf("[K8S_SESSION] Generated local provisioner token Secret %s/%s", m.namespace, provisionerTokenSecretName)
-	return nil
+	return err
 }
 
-func (m *KubernetesSessionManager) loadProvisionerToken(ctx context.Context) (string, error) {
-	sec, err := m.client.CoreV1().Secrets(m.namespace).Get(ctx, provisionerTokenSecretName, metav1.GetOptions{})
+// LoadOrCreateAPISigningKey imports a configured key once. Validate the
+// persisted value even after losing a concurrent create to another replica.
+func LoadOrCreateAPISigningKey(ctx context.Context, secrets typedcorev1.SecretInterface, name, configured string) (string, error) {
+	sec, err := loadOrCreateProvisionerSecret(ctx, secrets, name, configured)
 	if err != nil {
 		return "", err
 	}
-	token := string(sec.Data[provisionerTokenSecretKey])
-	if token == "" {
-		return "", fmt.Errorf("provisioner token Secret %s/%s has no %q key", m.namespace, provisionerTokenSecretName, provisionerTokenSecretKey)
+	token := sec.Data[provisionerTokenSecretKey]
+	switch string(sec.Data["token-format"]) {
+	case "":
+		// Legacy and automatically generated keys use 32 hex-encoded bytes.
+		raw, err := hex.DecodeString(string(token))
+		if err != nil || len(raw) != 32 {
+			return "", errors.New("invalid stored API signing key")
+		}
+	case "opaque-v1":
+	// Explicit credentials are preserved byte for byte.
+	default:
+		return "", errors.New("unknown API signing key format")
 	}
-	return token, nil
+	if configured != "" && !hmac.Equal([]byte(configured), token) {
+		return "", errors.New("AGENTAPI_K8S_SESSION_PROVISIONER_TOKEN differs from the stored API signing key")
+	}
+	return string(token), nil
+}
+
+// loadOrCreateProvisionerSecret uses initial only on first creation. A concurrent
+// creator's record wins, so callers must check it against any configured key.
+func loadOrCreateProvisionerSecret(ctx context.Context, secrets typedcorev1.SecretInterface, name, initial string) (*corev1.Secret, error) {
+	load := func() (*corev1.Secret, error) {
+		sec, err := secrets.Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return nil, err
+		}
+		if len(sec.Data[provisionerTokenSecretKey]) == 0 {
+			return nil, fmt.Errorf("provisioner token Secret %s has no %q key", name, provisionerTokenSecretKey)
+		}
+		return sec, nil
+	}
+	sec, err := load()
+	if !apierrors.IsNotFound(err) {
+		return sec, err
+	}
+	data := make(map[string][]byte)
+	if initial != "" {
+		// Configured keys are opaque and may not be hex. Keep the format
+		// marker inside the encrypted document, alongside the original bytes.
+		data[provisionerTokenSecretKey] = []byte(initial)
+		data["token-format"] = []byte("opaque-v1")
+	} else {
+		token, err := generateProvisionerToken()
+		if err != nil {
+			return nil, err
+		}
+		data[provisionerTokenSecretKey] = []byte(token)
+	}
+	sec = &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{
+			"app.kubernetes.io/managed-by":     "agentapi-proxy",
+			"agentapi.proxy/provisioner-token": "true",
+		}},
+		Type: corev1.SecretTypeOpaque,
+		Data: data,
+	}
+	created, err := secrets.Create(ctx, sec, metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		return load()
+	}
+	return created, err
 }
 
 func generateProvisionerToken() (string, error) {

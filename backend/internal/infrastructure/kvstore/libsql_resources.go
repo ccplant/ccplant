@@ -67,12 +67,17 @@ const (
 )
 
 const (
+	encryptionKeyTable = "agentapi_encryption_keys"
+	// APISigningKeyPrefix identifies API signing keys across Fly deployments.
+	APISigningKeyPrefix = "ccplant-api-signing-"
+
 	contextTemplateTable     = "agentapi_session_context_templates"
 	contextTemplateLabel     = "agentapi.proxy/context-template"
 	contextTemplateKeyPrefix = "agentapi-context-template-"
 )
 
 var libSQLResourceTables = []libSQLResourceTable{
+	{name: encryptionKeyTable, kind: KindSecret, keyPrefix: APISigningKeyPrefix},
 	{name: githubBrokerLeaseTable, kind: KindSecret, labelKey: githubBrokerLeaseLabel, labelValue: "true", keyPrefix: "github-broker-"},
 	{name: "agentapi_github_connections", kind: KindSecret, labelKey: "agentapi.ccplant.io/github-connection", labelValue: "true", keyPrefix: "github-connection-"},
 	{name: "agentapi_github_identities", kind: KindSecret, labelKey: "agentapi.ccplant.io/github-identity", labelValue: "true", keyPrefix: "github-identity-"},

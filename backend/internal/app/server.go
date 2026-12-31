@@ -232,7 +232,10 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 	var remoteSessionManager *sessionmanagerapi.Client
 	var sessionManager portrepos.SessionManager
 	var persistenceClient kubernetes.Interface
-	var applicationKVStore kvstore.Store
+	applicationKVStore, bootstrapErr := bootstrapFlySigningKey(cfg, namespace)
+	if bootstrapErr != nil {
+		log.Fatalf("[SERVER] Failed to initialize API signing key: %v", bootstrapErr)
+	}
 	var codexDeviceAuthLauncher codexauth.WorkloadLauncher
 	var err error
 	if cfg.SessionManager.APIURL != "" {
@@ -262,7 +265,9 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 			}
 			apiKVClient = client
 		}
-		applicationKVStore, _, err = buildApplicationKVStore(cfg.KVStore, apiKVClient)
+		if applicationKVStore == nil {
+			applicationKVStore, _, err = buildApplicationKVStore(cfg.KVStore, apiKVClient)
+		}
 		if err != nil {
 			log.Fatalf("[SERVER] Failed to initialize API KV store: %v", err)
 		}
@@ -286,7 +291,9 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 		// composition as well as in the isolated session-manager composition.
 		namespace = resolveApplicationNamespace(k8sSessionManager.GetNamespace())
 		persistenceClient = k8sSessionManager.GetClient()
-		applicationKVStore, _, err = buildApplicationKVStore(cfg.KVStore, persistenceClient)
+		if applicationKVStore == nil {
+			applicationKVStore, _, err = buildApplicationKVStore(cfg.KVStore, persistenceClient)
+		}
 		if err != nil {
 			log.Fatalf("Failed to initialize application KV store: %v", err)
 		}

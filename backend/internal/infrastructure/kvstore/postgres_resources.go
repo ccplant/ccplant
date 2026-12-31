@@ -118,6 +118,15 @@ RETURNING `+postgresRecordColumns+`
 SELECT `+postgresRecordColumns+` FROM moved`, contextTemplateLabel, contextTemplateKeyPrefix); err != nil {
 		return fmt.Errorf("migrate session context templates: %w", err)
 	}
+	// Preserve the original envelope, metadata and version. The table name
+	// is independent of the record identity used for authenticated encryption.
+	if _, err := tx.ExecContext(ctx, `WITH moved AS (
+DELETE FROM agentapi_secrets WHERE starts_with(key, $1)
+RETURNING `+postgresRecordColumns+`
+) INSERT INTO `+encryptionKeyTable+` (`+postgresRecordColumns+`)
+SELECT `+postgresRecordColumns+` FROM moved`, APISigningKeyPrefix); err != nil {
+		return fmt.Errorf("migrate API signing keys: %w", err)
+	}
 	_, err := tx.ExecContext(ctx, postgresAuditIndex)
 	return err
 }
