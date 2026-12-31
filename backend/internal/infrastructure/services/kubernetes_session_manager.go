@@ -8310,7 +8310,7 @@ fi`,
 	if grant, ok := auth.AuthorizeUserFileUse(ctx, session.id, req); ok && m.userFileRepo != nil {
 		userFiles, userFilesErr := m.userFileRepo.ForSession(ctx, session.id, req.UserID, grant)
 		if userFilesErr != nil {
-			log.Printf("[K8S_SESSION] Warning: failed to load user files for %s: %v", req.UserID, userFilesErr)
+			log.Print("[K8S_SESSION] Warning: user_files_load_failed")
 		} else {
 			userManagedFiles := make([]sessionsettings.ManagedFile, 0, len(userFiles))
 			for _, file := range userFiles {
@@ -8323,11 +8323,8 @@ fi`,
 					Permissions: file.Permissions(),
 				})
 			}
-			if len(userManagedFiles) > 0 {
-				settings.Files = append(settings.Files, userManagedFiles...)
-				log.Printf("[K8S_SESSION] Embedded %d user file(s) from application KV store for session %s",
-					len(userManagedFiles), session.id)
-			}
+			settings.Files = append(settings.Files, userManagedFiles...)
+			log.Printf("[K8S_SESSION] user_files_embedded=%d", len(userManagedFiles))
 		}
 	}
 	// Profile files are profile-owned and are included even for team sessions.
