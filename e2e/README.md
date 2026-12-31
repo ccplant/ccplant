@@ -104,6 +104,8 @@
 
 Addon は `api.integration.addon-security-boundary` でcatalog認証とresource labelの分離を、`api.integration.team-addon-security-boundary` と `api.integration.system-addon-management` で外部permission manifestの取得・digest承認・永続化を検証します。APIシナリオには実manifestを返す公開HTTPS originを `E2E_PARAM_ADDON_MANIFEST_ORIGIN` で指定します。`frontend.integration.addon-trusted-shell` はiframe sandbox、実行直前のmanifest再照合、宣言変更時の起動拒否、team scope固定、固定タグ強制、非許可タグ拒否を検証します。`frontend.integration.addon-responsive-shell` はaddonのiframeを開いたまま、PCではトップバーとサイドバー、スマホではトップバーとナビゲーションドロップダウンが表示され続けることを検証します。`frontend.integration.team-addon-management` と `frontend.integration.system-addon-management` はmanifestに宣言されたcapability・tag policyを確認し、登録フォームから権限を直接指定せずdigestだけを承認登録することを検証します。`frontend.integration.addon-session-profile-selection` はprofile一覧を選択用fieldだけへ削減し、configやsecretをaddonへ渡さず、選択したprofile IDだけをWebhookへ反映します。`frontend.integration.code-review-addon-live` は実際に外部配備したCode Review addonをiframeで読み込み、ccplant認証を外部originへ送らず、`E2E_PARAM_ADDON_SCOPE=operator` のsystem-wide登録または`team`登録からskill限定Webhookを作成して自身で削除します。team登録時だけ`E2E_PARAM_TEAM_ID`が必要です。`frontend.integration.addon-resource-dropdown` はリソースドロップダウン内のaddonグループ表示を検証します。
 
+`frontend.session.list` は `/chats` でタグによる絞り込み、注釈の表示、更新日時の昇順・降順、SSE 切断後の再接続と状態反映を確認します。ブラウザー内で API と SSE の応答を差し替え、実セッションは作成しません。
+
 `frontend.session.opening` はセッション一覧からチャットを開き、アクセス権の応答が届く前にチャットの見出しと一覧に戻るリンクが表示されることを確認します。API の応答をブラウザー内で差し替えます。
 
 `frontend.session.sharing` は通常のセッション URL を表示し、公開チームと権限を保存・再表示できること、閲覧者の権限に応じて ACP 履歴とメッセージ送信欄が表示されることを確認します。ブラウザー内で API 応答を固定します。
