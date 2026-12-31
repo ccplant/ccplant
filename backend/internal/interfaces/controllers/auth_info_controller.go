@@ -6,7 +6,6 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
-	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 )
 
 // AuthStatusResponse represents the response for auth status
@@ -19,18 +18,10 @@ type AuthStatusResponse struct {
 	GitHubUser    *auth.GitHubUserInfo `json:"github_user,omitempty"`
 }
 
-// AuthInfoController handles auth info-related HTTP requests
-type AuthInfoController struct {
-	cfg *config.Config
-}
-
-// NewAuthInfoController creates a new AuthInfoController
-func NewAuthInfoController(cfg *config.Config) *AuthInfoController {
-	return &AuthInfoController{cfg: cfg}
-}
-
-// GetAuthStatus returns current authentication status
-func (c *AuthInfoController) GetAuthStatus(ctx echo.Context) error {
+// GetAuthStatus preserves the legacy identity response.
+//
+// Deprecated: Use GET /user/info for principal and team lookups.
+func GetAuthStatus(ctx echo.Context) error {
 	user := auth.GetUserFromContext(ctx)
 
 	if user == nil {
