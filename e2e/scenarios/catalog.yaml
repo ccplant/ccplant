@@ -2372,6 +2372,13 @@ scenarios:
     tag: "@repository-history"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.session.list
+    category: session
+    description: チャット一覧のタグ絞り込み、注釈、並び順と SSE 再接続後の状態更新を検証する
+    kind: playwright
+    tag: "@session-list"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.session.opening
     category: session
     description: 一覧からセッションを開き、アクセス権の確認中もチャット画面が表示されることを検証する
