@@ -30,14 +30,18 @@ import (
 )
 
 func TestNativeSessionStateMachine(t *testing.T) {
-	runNativeSession(t, false)
+	runNativeSession(t, false, false)
 }
 
 func TestNativeRunnerCycle(t *testing.T) {
-	runNativeSession(t, true)
+	runNativeSession(t, true, false)
 }
 
-func runNativeSession(t *testing.T, runnerCycle bool) {
+func TestNativeRunnerRestart(t *testing.T) {
+	runNativeSession(t, true, true)
+}
+
+func runNativeSession(t *testing.T, runnerCycle, restart bool) {
 	binary := os.Getenv("E2E_NATIVE_CCPLANT_BINARY")
 	version := os.Getenv("E2E_NATIVE_EXPECTED_VERSION")
 	if binary == "" || os.Getenv("E2E_PARAM_LIVE_SESSION") != "true" {
@@ -111,8 +115,12 @@ func runNativeSession(t *testing.T, runnerCycle bool) {
 
 	upstream, managerID := base, ""
 	var ready <-chan string
+	var idle chan string
+	if restart {
+		idle = make(chan string, 1)
+	}
 	if runnerCycle {
-		parent, acks := nativeRunnerParent(t, payload)
+		parent, acks := nativeRunnerParent(t, payload, idle)
 		upstream, managerID, ready = parent.URL, "manager", acks
 	}
 	cfg, err := json.Marshal(map[string]string{
@@ -206,8 +214,17 @@ func runNativeSession(t *testing.T, runnerCycle bool) {
 
 	const sessions = "/api/v1/sessions"
 	if runnerCycle {
-		var previous string
-		for range 2 {
+		var previous, saved string
+		if restart {
+			select {
+			case saved = <-idle:
+			case <-ctx.Done():
+				t.Fatal("waiting for idle runner", ctx.Err())
+			}
+			stopDaemon()
+			startDaemon()
+		}
+		for i := range 2 {
 			var id string
 			select {
 			case id = <-ready:
@@ -216,6 +233,9 @@ func runNativeSession(t *testing.T, runnerCycle bool) {
 			}
 			if id == "" || id == previous {
 				t.Fatalf("invalid replacement runner %q", id)
+			}
+			if restart && i == 0 && id != saved {
+				t.Fatal("daemon replaced the idle runner after restart")
 			}
 			previous = id
 			sessionRoot = filepath.Join(stateDir, "sessions", id)
@@ -230,6 +250,16 @@ func runNativeSession(t *testing.T, runnerCycle bool) {
 				status, data, _ := call("GET", route, nil)
 				return status == 200 && string(data) == "native-agent-fixture"
 			})
+			if restart && i == 0 {
+				stopDaemon()
+				startDaemon()
+				if string(requireStatus("GET", route, nil, 200)) != "native-agent-fixture" {
+					t.Fatal("lost live runner route")
+				}
+				if err := syscall.Kill(pgid, 0); err != nil {
+					t.Fatal("lost original provisioner", err)
+				}
+			}
 			if err := os.WriteFile(filepath.Join(sessionRoot, "runtime", "release-fixture"), nil, 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -410,7 +440,7 @@ func runNativeSessionAgentFixture() error {
 
 // Exercise the real daemon and provisioner against a single-slot parent.
 // Revoke the initial idle runner before offering either allocation.
-func nativeRunnerParent(t *testing.T, settings json.RawMessage) (*httptest.Server, <-chan string) {
+func nativeRunnerParent(t *testing.T, settings json.RawMessage, idle chan<- string) (*httptest.Server, <-chan string) {
 	ready := make(chan string, 2)
 	var mu sync.Mutex
 	var current string
@@ -441,6 +471,18 @@ func nativeRunnerParent(t *testing.T, settings json.RawMessage) (*httptest.Serve
 			}
 			if registrations == 1 {
 				w.WriteHeader(401)
+				return
+			}
+			if idle != nil {
+				idle <- current
+				idle = nil
+				mu.Unlock()
+				select {
+				case <-r.Context().Done():
+				case <-time.After(15 * time.Second):
+					t.Error("idle poll was not interrupted")
+				}
+				mu.Lock()
 				return
 			}
 			if registrations > 3 {

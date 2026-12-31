@@ -1602,6 +1602,16 @@ scenarios:
     capabilities: [native-session-manager]
     parameters:
       live_session: true
+  - id: api.session.native-runner-restart
+    category: session
+    description: Linux Native Manager を待機中と稼働中に強制再起動し、同じランナーの再利用と既存セッションの疎通を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestNativeRunnerRestart
+    timeout: 3m
+    capabilities: [native-session-manager]
+    parameters:
+      live_session: true
   - id: api.session.native-state-machine
     category: session
     description: Native manager の session log 経路を確認し、終了中に再起動してプロセス、保存状態、proxy route が消失することを確認する

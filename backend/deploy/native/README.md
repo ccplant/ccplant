@@ -40,3 +40,23 @@ as `allocator.os=linux` is matched against those labels.
 On Linux, copy `agentapi-native.service` to `/etc/systemd/system/`, create the `agentapi` user and `/etc/agentapi-native/environment` with mode `0600`, then enable the unit. On macOS, replace all `REPLACE_*` values in `com.agentapi.native.plist`, store it as `~/Library/LaunchAgents/com.agentapi.native.plist`, and load it with `launchctl bootstrap gui/$(id -u) ...`.
 
 Each session is placed below `<state-dir>/sessions/<session-id>/`, with independent `home`, `workdir`, ports, logs, and persisted runtime state. Deleting the public session terminates the provisioner process group and removes that directory.
+
+## Restart recovery
+
+Keep the same private state directory across daemon restarts and run one
+manager per directory. On Linux and macOS, the daemon saves each idle runner's
+ID, pool and bearer token under `<state-dir>/idle-runners/` (files mode
+`0600`). Treat this directory as credentials. The first restart after upgrading
+from a version without these files creates new registrations.
+
+After a successful manager heartbeat, the daemon reuses saved registrations
+up to the current idle target for each enabled, non-draining pool. Changing
+the upstream URL, manager ID, connection token, isolation policy or filesystem
+sandbox setting selects a separate set of registrations. A rejected token
+(HTTP 401) is discarded. The next reconciliation replaces the runner if needed.
+
+The daemon removes the idle record before launching a workload. Direct-process
+sessions recover separately when their process identity and runtime health
+checks pass. A restart during provisioning or before allocation acknowledgement
+can still interrupt the allocation. Helper-isolated sessions end when the
+manager disconnects. Restarting the host also ends local processes.
