@@ -340,6 +340,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.ttl-deletion`はpreview専用poolに通常セッションを作成し、`active`観測後に1分の削除期限が開始されて自動削除されることを検証します。`E2E_PARAM_LIVE_SESSION=true`とpreview専用の`E2E_PARAM_POOL`が必要です。失敗時も作成したセッションを削除します。
 
+`api.smoke.manager-allocation-openapi` は `E2E_TARGET_API_URL` の `/public/openapi.json` を取得し、旧 `/internal/external-session-manager/allocations/next` がなく、Pool 一覧とセッション作成の操作 ID が保持されていることを確認します。認証やリソース作成は不要です。
+
 `api.session.allocation-request-state-machine`はSession Managerのprivate APIを通じてKubernetes-backed allocation queueへ要求を投入し、同一要求を同時claimして成功が1件だけになること、claim前の完了、割当先IDなしのassigned完了、二重完了が拒否されることを検証します。公開`/start`はrunner allocationを主に通るため、この状態機械の代替検証には使いません。`E2E_SESSION_MANAGER_API_URL`にprivate APIへ到達可能なorigin（route prefixを含めない）、`E2E_SESSION_MANAGER_API_TOKEN`にそのAPI専用Bearer tokenを指定してください。previewでは一時的なport-forwardを使い、tokenをログやコマンドラインへ出さず環境変数で渡してください。シナリオは一意なallocationとprovision requestだけを作成し、完了またはcleanupで削除します。
 
 `api.session.allocation-request-handoff` は XSM-02 専用シナリオです。公開要求を PR 専用 pool へ投入し、SM-01 runner claim を経て同じ公開 ID の runtime が active/running へ収束することと、検索結果に target が一件だけ現れることを確認します。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必須で、作成した session は失敗時も削除します。

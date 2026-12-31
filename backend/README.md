@@ -214,6 +214,16 @@ Configuration is managed through environment variables and Kubernetes ConfigMaps
 
 ## API Endpoints
 
+### External Session Manager allocation compatibility
+
+The API does not serve `GET /internal/external-session-manager/allocations/next`.
+Regenerating clients from `/public/openapi.json` removes
+`getNextExternalSessionManagerAllocation`. Remove calls to that method and
+upgrade legacy Managers that poll this path to a Runner-based release.
+Runners poll `GET /internal/session-runners/allocations/next` with Runner
+credentials. Provisioners poll `GET /internal/session-allocations/next` with
+a Provisioner token. Do not forward Manager tokens to either endpoint.
+
 ### Session Management
 
 #### Create Session
