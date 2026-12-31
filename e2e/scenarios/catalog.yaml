@@ -252,6 +252,18 @@ scenarios:
       addon_scope: team
       team_id: ""
       session_profile_id: ""
+  - id: frontend.integration.personal-assistant-addon-live
+    category: integration
+    description: 専用 Preview で個人アシスタントの単発起動からチャットを開き、再訪しても同じセッションで実行が増えないことを確認する
+    kind: playwright
+    file: personal-assistant-addon-live.spec.ts
+    tag: "@personal-assistant-addon-live"
+    timeout: 8m
+    capabilities: [chromium, external-session-manager, billable-agent]
+    parameters:
+      live_session: false
+      addon_origin: ""
+      session_profile_id: ""
   - id: frontend.integration.addon-resource-dropdown
     category: integration
     description: リソースドロップダウンでcatalogのaddonを専用グループに表示する
