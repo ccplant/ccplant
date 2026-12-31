@@ -214,12 +214,7 @@ func NewSessionManagerRuntime(parent context.Context, cfg *config.Config, verbos
 		return c.Path() == "/livez" || c.Path() == "/healthz" || c.Path() == "/readyz"
 	})))
 	e.Use(middleware.Recover())
-	e.GET("/livez", func(c echo.Context) error {
-		if !watchdog.healthy(time.Now(), managerHeartbeatStallTimeout) {
-			return c.JSON(http.StatusServiceUnavailable, map[string]string{"status": "heartbeat stalled"})
-		}
-		return c.JSON(http.StatusOK, map[string]string{"status": "ok"})
-	})
+	e.GET("/livez", watchdog.livez)
 	e.GET("/healthz", func(c echo.Context) error { return c.JSON(http.StatusOK, map[string]string{"status": "ok"}) })
 	e.GET("/readyz", func(c echo.Context) error {
 		ctx, cancel := context.WithTimeout(c.Request().Context(), 3*time.Second)
@@ -352,7 +347,10 @@ func NewSessionManagerRuntime(parent context.Context, cfg *config.Config, verbos
 				},
 				OnStoppedLeading: func() {
 					log.Printf("[SESSION_MANAGER] Lost remote execution leadership")
-					watchdog.waitForWork()
+					if !watchdog.waitForWork() {
+						// A failed pod must not reacquire the lease before restart.
+						runtimeCancel()
+					}
 				},
 				OnNewLeader: func(identity string) { log.Printf("[SESSION_MANAGER] Remote execution leader is %s", identity) },
 			},
@@ -486,6 +484,13 @@ func fetchParentRuntimeProfile(ctx context.Context, upstream, managerID, token s
 
 type leaderElectionRunner interface {
 	Run(context.Context)
+}
+
+func (watchdog *managerHeartbeatWatchdog) livez(c echo.Context) error {
+	if !watchdog.healthy(time.Now(), managerHeartbeatStallTimeout) {
+		return c.JSON(http.StatusServiceUnavailable, map[string]string{"status": "heartbeat stalled"})
+	}
+	return c.JSON(http.StatusOK, map[string]string{"status": "ok"})
 }
 
 // runRecoveringLeaderElection restarts leader election after a lost lease.

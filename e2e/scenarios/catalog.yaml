@@ -53,6 +53,18 @@ scenarios:
     package: ./scenarios/api
     test: TestKVBackfillSecret
     timeout: 1m
+  - id: api.integration.session-manager-lease-loss
+    category: integration
+    description: 専用 PR 環境で Manager のリーダー Pod を削除し、Lease の交代、heartbeat 再開、全レプリカの復旧を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionManagerLeaseLoss
+    timeout: 10m
+    capabilities: [kubernetes-session-manager]
+    parameters:
+      live_session: true
+      manager_namespace: ""
+      manager_id: ""
   - id: api.integration.session-manager-heartbeat-recovery
     category: integration
     description: Session Manager が起動時の 503、無応答、継続する heartbeat エラーから同一プロセスで復旧することを確認する
