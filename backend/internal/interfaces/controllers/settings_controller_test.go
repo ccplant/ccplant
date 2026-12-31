@@ -85,25 +85,38 @@ func TestGetAvailableManagersReturnsExplicitlySelectableManagers(t *testing.T) {
 	settings := entities.NewSettings("test-user")
 	settings.SetExternalSessionManagers([]entities.ExternalSessionManagerEntry{
 		{ID: "pooled", Name: "Cluster pool manager", Pool: "k8s", HMACSecret: "connected", AutomaticAssignmentEnabled: true},
-		{ID: "disabled", Name: "Disabled manager"},
-		{ID: "pending", Name: "pending registration", Pool: "pending", EnrollmentTokenHash: "unused"},
+		{ID: "disabled", Pool: "disabled", HMACSecret: "connected"},
+		{ID: "no-pool", HMACSecret: "connected", AutomaticAssignmentEnabled: true},
+		{ID: "pending", Pool: "pending", AutomaticAssignmentEnabled: true, EnrollmentTokenHash: "unused"},
 	})
 	require.NoError(t, repo.Save(context.Background(), settings))
+
+	enabled := true
+	for _, name := range []string{"org/member", "org/other", "base", "other-user"} {
+		scope := entities.NewSettings(name)
+		scope.SetExternalSessionManagers([]entities.ExternalSessionManagerEntry{
+			{ID: name, Name: "Manual", Pool: "shared", PoolEnabled: &enabled, HMACSecret: "secret"},
+		})
+		require.NoError(t, repo.Save(context.Background(), scope))
+	}
+	user := createTestUser("test-user", false)
+	user.SetGitHubInfo(entities.NewGitHubUserInfo(1, "test-user", "", "", "", "", ""), []entities.GitHubTeamMembership{
+		{Organization: "org", TeamSlug: "member"},
+	})
 
 	controller := NewSettingsController(repo, nil)
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodGet, "/settings/managers", nil)
 	rec := httptest.NewRecorder()
 	ctx := e.NewContext(req, rec)
-	authenticateShareTest(t, ctx, createTestUser("test-user", false))
+	authenticateShareTest(t, ctx, user)
 
 	require.NoError(t, controller.GetAvailableManagers(ctx))
 	require.Equal(t, http.StatusOK, rec.Code)
-	var response AvailableManagersResponse
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
-	require.Equal(t, []AvailableManagerEntry{
-		{ID: "pooled", Name: "Cluster pool manager", Pool: "k8s", PoolEnabled: true, AutomaticAssignmentEnabled: true, Source: "user", SourceName: "test-user"},
-	}, response.Managers)
+	require.JSONEq(t, `{"managers":[
+		{"id":"pooled","name":"Cluster pool manager","pool":"k8s","pool_enabled":true,"automatic_assignment_enabled":true,"source":"user","source_name":"test-user"},
+		{"id":"org/member","name":"Manual","pool":"shared","pool_enabled":true,"source":"team","source_name":"org/member"}
+	]}`, rec.Body.String())
 }
 
 func TestUpdateSettings_PreserveExistingCredentials(t *testing.T) {

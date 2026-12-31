@@ -6,7 +6,7 @@
 |---|---|---|---|---|
 |POST M/registration-tokens (register)|poolWrite|本人・所属チーム・管理者のチームまたは system|managerActor → grantManager.matches → CreateManager|ManagerGrantRequestOperationAndOwner, SessionManagerPermissions|
 |POST M/enroll (enroll)|登録ハッシュ|発行された Manager の期限内の一回限りの所持者|EnrollManager → enrollmentGrant.matches → CommitManager|ManagerCommitFencesReplayAndReplacement, SessionManagerPermissions|
-|GET /settings/managers (list)|settings:list|本人・所属 GitHub チーム|managerActor (available) → AuthorizeSettings → 各所有者の候補のみ|GetAvailableManagersReturnsExplicitlySelectableManagers, SessionManagerPermissions|
+|GET /settings/managers (list)|settings:list|本人・所属 GitHub チーム|managerActor (session_manager:available) と settings:list → AuthorizeSettings → 各所有者の候補のみ|GetAvailableManagersReturnsExplicitlySelectableManagers, SessionManagerPermissions|
 |GET M, GET M/:id (list,read)|poolRead|本人・所属チーム・管理者のチームまたは system|managerActor → grantManager.matches → redactManager|ManagerGrantRequestOperationAndOwner, SessionManagerPermissions|
 |PATCH/DELETE M/:id, POST M/:id/registration-token (update,delete,rotate)|poolWrite|同上。稼働中の削除は不可|grantManager → commitManager → CommitManager|ManagerCommitFencesReplayAndReplacement, SessionManagerPermissions|
 |GET M/:id/logs, POST M/:id/restart,upgrade (logs,restart,upgrade)|poolRead / poolWrite + manage|有効な供給先プールの管理者|managerActor → requireManageableManager → proxyManagerLogs / proxyManagerOperation|ManagerAndRunnerLogsUseSeparateEndpoints, ManageBindingCanRestartAndUpgradeManager, UseBindingCannotOperateManager|
