@@ -362,6 +362,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.allocation-request-handoff` は XSM-02 専用シナリオです。公開要求を PR 専用 pool へ投入し、SM-01 runner claim を経て同じ公開 ID の runtime が active/running へ収束することと、検索結果に target が一件だけ現れることを確認します。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必須で、作成した session は失敗時も削除します。
 
+`api.session.pool-stock-replenishment` は管理者認証、`E2E_PARAM_LIVE_SESSION=true`、制御チャネル接続済みの Preview 専用 `E2E_PARAM_MANAGER_ID` が必要です。一時 Pool（min_idle=1、max_runners=1）の待機 runner を削除し、別 ID の待機 runner が自動補充されることを確認します。終了時は一時 Pool と配下の登録を削除します。
+
 `api.session.runner-allocation-coordination` は XSM-01 専用です。`E2E_PARAM_LIVE_SESSION=true` と preview 専用の `E2E_PARAM_POOL` を指定して実 session を開始し、admin runner inventory 上で同じ session を所有する runner が常に高々1台で、allocation と runner がともに `running` へ収束すること、session 削除後に ownership 関連が消えることを確認します。失敗時も作成した session を cleanup します。
 
 `api.session.allocation-grant-boundary` は専用 Preview の `E2E_PARAM_POOL` と `E2E_PARAM_LIVE_SESSION=true` を指定し、実 Runner の確定後に汎用トークン・別 Pool の Runner・Manager による取得や結果送信を拒否し、現担当が変化しないことを検証します。テスト専用の登録と Session を終了時に削除します。 別の Runner 登録・Manager 接続・汎用 API トークンによる managed-files と template-snapshots の保存・取得の拒否も確認する。

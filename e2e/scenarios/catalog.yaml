@@ -541,6 +541,17 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: pi
+  - id: api.session.pool-stock-replenishment
+    category: session
+    description: 一時 Pool の idle runner を削除すると別の runner が自動補充される
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPoolStockReplenishment
+    timeout: 8m
+    capabilities: [external-session-manager, session-runner-admin-inventory]
+    parameters:
+      live_session: true
+      manager_id: ""
   - id: api.session.runner-allocation-coordination
     category: session
     description: SM-01 allocation と SM-02 runner が単一ownerで running へ収束し削除後に関連を残さないことを確認する

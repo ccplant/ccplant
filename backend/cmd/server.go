@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"log"
 	"net/http"
@@ -12,7 +11,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/redis/go-redis/v9"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"github.com/takutakahashi/agentapi-proxy/internal/app"
@@ -25,10 +23,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/webhook"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	prommetrics "github.com/takutakahashi/agentapi-proxy/pkg/metrics"
-	stock_inventory "github.com/takutakahashi/agentapi-proxy/pkg/stock_inventory"
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
-	"k8s.io/client-go/kubernetes"
-	ctrl "sigs.k8s.io/controller-runtime"
 )
 
 var (
@@ -44,10 +39,6 @@ var ServerCmd = &cobra.Command{
 	Long:  "Start the reverse proxy server for AgentAPI that routes requests based on configuration",
 	Run:   runProxy,
 }
-
-// Legacy constructors remain temporarily for focused unit coverage while all
-// production worker wiring lives in worker.go and uses the control API.
-var _ = []any{startScheduleWorker, startStockInventoryWorker, startSlackSocketManager}
 
 func resolveKubernetesNamespace(candidates ...string) string {
 	return config.ResolveKubernetesNamespace(candidates...)
@@ -277,178 +268,6 @@ func registerScheduleHandlers(proxyServer *app.Server) {
 	log.Printf("[SCHEDULE_HANDLERS] Schedule handlers registered successfully")
 }
 
-// startScheduleWorker starts the schedule worker with leader election
-func startScheduleWorker(configData *config.Config, proxyServer *app.Server) *schedule.LeaderWorker {
-	log.Printf("[SCHEDULE_WORKER] Initializing schedule worker...")
-
-	redisClient, err := newWorkerRedisClient(configData)
-	if err != nil {
-		log.Printf("[SCHEDULE_WORKER] %v", err)
-		return nil
-	}
-
-	// Determine namespace
-	namespace := resolveKubernetesNamespace(configData.ScheduleWorker.Namespace, configData.KubernetesSession.Namespace)
-
-	// Create schedule manager
-	scheduleManager := proxyServer.GetScheduleManager()
-
-	// Parse worker config durations
-	checkInterval, err := time.ParseDuration(configData.ScheduleWorker.CheckInterval)
-	if err != nil {
-		log.Printf("[SCHEDULE_WORKER] Invalid check_interval, using default 30s: %v", err)
-		checkInterval = 30 * time.Second
-	}
-
-	workerConfig := schedule.WorkerConfig{
-		CheckInterval: checkInterval,
-		Enabled:       true,
-	}
-
-	// Parse leader election config durations
-	leaseDuration, err := time.ParseDuration(configData.ScheduleWorker.LeaseDuration)
-	if err != nil {
-		log.Printf("[SCHEDULE_WORKER] Invalid lease_duration, using default 9m: %v", err)
-		leaseDuration = 9 * time.Minute
-	}
-
-	renewDeadline, err := time.ParseDuration(configData.ScheduleWorker.RenewDeadline)
-	if err != nil {
-		log.Printf("[SCHEDULE_WORKER] Invalid renew_deadline, using default 6m: %v", err)
-		renewDeadline = 6 * time.Minute
-	}
-
-	retryPeriod, err := time.ParseDuration(configData.ScheduleWorker.RetryPeriod)
-	if err != nil {
-		log.Printf("[SCHEDULE_WORKER] Invalid retry_period, using default 1m: %v", err)
-		retryPeriod = time.Minute
-	}
-
-	electionConfig := schedule.LeaderElectionConfig{
-		LeaseDuration: leaseDuration,
-		RenewDeadline: renewDeadline,
-		RetryPeriod:   retryPeriod,
-		LeaseName:     schedule.ScheduleWorkerLeaseName,
-		Namespace:     namespace,
-	}
-
-	// Create leader worker
-	leaderWorker := schedule.NewLeaderWorker(
-		scheduleManager,
-		proxyServer.GetSessionManager(),
-		schedule.NewRedisLeaseClient(redisClient),
-		workerConfig,
-		electionConfig,
-		proxyServer.GetSessionProfileRepository(),
-	).WithSettingsRepository(proxyServer.GetSettingsRepository())
-
-	// Start leader worker in background
-	go leaderWorker.Run(context.Background())
-
-	log.Printf("[SCHEDULE_WORKER] Schedule worker started in namespace: %s", namespace)
-	return leaderWorker
-}
-
-// startStockInventoryWorker starts the stock session inventory worker with leader election.
-// It ensures a configurable number of pre-warmed stock sessions are always available.
-func startStockInventoryWorker(configData *config.Config, proxyServer *app.Server) *stock_inventory.LeaderWorker {
-	log.Printf("[STOCK_INVENTORY] Initializing stock inventory worker...")
-
-	redisClient, err := newWorkerRedisClient(configData)
-	if err != nil {
-		log.Printf("[STOCK_INVENTORY] %v", err)
-		return nil
-	}
-
-	namespace := resolveKubernetesNamespace(configData.StockInventoryWorker.Namespace, configData.KubernetesSession.Namespace)
-
-	// KubernetesSessionManager implements StockRepository.
-	stockRepo, ok := proxyServer.GetSessionManager().(stock_inventory.StockRepository)
-	if !ok {
-		log.Printf("[STOCK_INVENTORY] Session manager does not implement StockRepository, stock inventory worker disabled")
-		return nil
-	}
-
-	checkInterval, err := time.ParseDuration(configData.StockInventoryWorker.CheckInterval)
-	if err != nil {
-		log.Printf("[STOCK_INVENTORY] Invalid check_interval, using default 30s: %v", err)
-		checkInterval = 30 * time.Second
-	}
-
-	targetCount := configData.StockInventoryWorker.TargetCount
-	if targetCount <= 0 {
-		targetCount = 2
-	}
-	pools := buildStockInventoryPools(configData.StockInventoryWorker, targetCount)
-
-	// Note: Sandbox (network filter) is always enabled - the SandboxEnabled config is ignored.
-	workerConfig := stock_inventory.WorkerConfig{
-		CheckInterval: checkInterval,
-		TargetCount:   targetCount,
-		Requirements: stock_inventory.StockRequirements{
-			DinD: configData.StockInventoryWorker.DockerEnabled,
-		},
-		Pools:   pools,
-		Enabled: true,
-	}
-
-	leaseDuration, err := time.ParseDuration(configData.StockInventoryWorker.LeaseDuration)
-	if err != nil {
-		leaseDuration = 9 * time.Minute
-	}
-	renewDeadline, err := time.ParseDuration(configData.StockInventoryWorker.RenewDeadline)
-	if err != nil {
-		renewDeadline = 6 * time.Minute
-	}
-	retryPeriod, err := time.ParseDuration(configData.StockInventoryWorker.RetryPeriod)
-	if err != nil {
-		retryPeriod = time.Minute
-	}
-
-	electionConfig := schedule.LeaderElectionConfig{
-		LeaseDuration: leaseDuration,
-		RenewDeadline: renewDeadline,
-		RetryPeriod:   retryPeriod,
-		LeaseName:     schedule.StockInventoryWorkerLeaseName,
-		Namespace:     namespace,
-	}
-
-	leaderWorker := stock_inventory.NewLeaderWorker(stockRepo, schedule.NewRedisLeaseClient(redisClient), workerConfig, electionConfig)
-
-	go leaderWorker.Run(context.Background())
-
-	poolCount := len(pools)
-	if poolCount == 0 {
-		poolCount = 1
-	}
-	log.Printf("[STOCK_INVENTORY] Stock inventory worker started in namespace: %s (pools: %d)",
-		namespace, poolCount)
-	return leaderWorker
-}
-
-func buildStockInventoryPools(workerConfig config.StockInventoryWorkerConfig, defaultTargetCount int) []stock_inventory.StockPool {
-	if len(workerConfig.Pools) == 0 {
-		return nil
-	}
-
-	pools := make([]stock_inventory.StockPool, 0, len(workerConfig.Pools))
-	for _, poolConfig := range workerConfig.Pools {
-		targetCount := poolConfig.TargetCount
-		if targetCount < 0 {
-			targetCount = defaultTargetCount
-		}
-		// Note: Sandbox (network filter) is always enabled - SandboxEnabled is ignored.
-		pools = append(pools, stock_inventory.StockPool{
-			Name:        poolConfig.Name,
-			TargetCount: targetCount,
-			Requirements: stock_inventory.StockRequirements{
-				DinD: poolConfig.DockerEnabled,
-			},
-		})
-	}
-	return pools
-}
-
 // registerWebhookHandlers registers webhook REST API handlers
 func registerWebhookHandlers(configData *config.Config, proxyServer *app.Server) {
 	log.Printf("[WEBHOOK_HANDLERS] Registering webhook handlers...")
@@ -481,33 +300,6 @@ func registerWebhookHandlers(configData *config.Config, proxyServer *app.Server)
 	log.Printf("[WEBHOOK_HANDLERS] Webhook handlers registered successfully")
 }
 
-func newWorkerRedisClient(configData *config.Config) (redis.UniversalClient, error) {
-	if strings.TrimSpace(configData.Redis.Addr) == "" {
-		return nil, schedule.ErrRedisRequired
-	}
-	opts := &redis.Options{Addr: configData.Redis.Addr, Password: configData.Redis.Password, DB: configData.Redis.DB}
-	if d, err := time.ParseDuration(configData.Redis.DialTimeout); err == nil && d > 0 {
-		opts.DialTimeout = d
-	}
-	if d, err := time.ParseDuration(configData.Redis.ReadTimeout); err == nil && d > 0 {
-		opts.ReadTimeout = d
-	}
-	if d, err := time.ParseDuration(configData.Redis.WriteTimeout); err == nil && d > 0 {
-		opts.WriteTimeout = d
-	}
-	if configData.Redis.TLSEnabled {
-		opts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
-	}
-	client := redis.NewClient(opts)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := client.Ping(ctx).Err(); err != nil {
-		_ = client.Close()
-		return nil, err
-	}
-	return client, nil
-}
-
 // registerSlackBotHandlers registers SlackBot management REST API handlers
 func registerSlackBotHandlers(configData *config.Config, proxyServer *app.Server) {
 	log.Printf("[SLACKBOT_HANDLERS] Registering slackbot handlers...")
@@ -524,105 +316,6 @@ func registerSlackBotHandlers(configData *config.Config, proxyServer *app.Server
 	proxyServer.AddCustomHandler(slackbotHandlers)
 
 	log.Printf("[SLACKBOT_HANDLERS] SlackBot management handlers registered successfully")
-}
-
-// startSlackSocketManager starts the Slack Socket Mode manager with per-bot leader election
-func startSlackSocketManager(configData *config.Config, proxyServer *app.Server) {
-	log.Printf("[SOCKET_MANAGER] Initializing Slack Socket Mode manager...")
-
-	// Create Kubernetes client
-	restConfig, err := ctrl.GetConfig()
-	if err != nil {
-		log.Printf("[SOCKET_MANAGER] Kubernetes config not available, skipping Socket Mode: %v", err)
-		return
-	}
-
-	client, err := kubernetes.NewForConfig(restConfig)
-	if err != nil {
-		log.Printf("[SOCKET_MANAGER] Failed to create Kubernetes client, skipping Socket Mode: %v", err)
-		return
-	}
-
-	// Keep application records in the KV-store namespace. The runtime namespace
-	// remains responsible for Kubernetes leases and operational Secrets.
-	persistenceNamespace := resolvePersistenceNamespace(configData)
-	runtimeNamespace := resolveKubernetesNamespace(configData.ScheduleWorker.Namespace, configData.KubernetesSession.Namespace)
-
-	// Create dependencies
-	slackbotRepo := repositories.NewKubernetesSlackBotRepository(proxyServer.GetPersistenceClient(), persistenceNamespace)
-	channelResolver := slackbot.NewSlackChannelResolver(proxyServer.GetPersistenceClient(), persistenceNamespace).WithSecretClient(client).WithSettingsRepository(proxyServer.GetSettingsRepository())
-
-	eventHandler := slackbot.NewSlackBotEventHandler(
-		slackbotRepo,
-		newTriggerSessionManager(configData),
-		configData.KubernetesSession.SlackBotTokenSecretName,
-		configData.KubernetesSession.SlackBotTokenSecretKey,
-		channelResolver,
-		configData.Webhook.BaseURL,
-		configData.Slack.DryRun,
-		proxyServer.GetSessionProfileRepository(),
-	).WithSettingsRepository(proxyServer.GetSettingsRepository())
-	if configData.Slack.DryRun {
-		log.Printf("[SOCKET_MANAGER] Slack dry-run mode enabled: session creation and Slack posts will be logged only")
-	}
-
-	// Resolve App token secret (defaults to SlackBotTokenSecretName if not set)
-	appTokenSecretName := configData.Slack.AppTokenSecretName
-	if appTokenSecretName == "" {
-		appTokenSecretName = configData.KubernetesSession.SlackBotTokenSecretName
-	}
-	appTokenSecretKey := configData.Slack.AppTokenSecretKey
-	if appTokenSecretKey == "" {
-		appTokenSecretKey = "app-token"
-	}
-
-	// Parse leader election config durations
-	leaseDuration, err := time.ParseDuration(configData.ScheduleWorker.LeaseDuration)
-	if err != nil {
-		leaseDuration = 9 * time.Minute
-	}
-	renewDeadline, err := time.ParseDuration(configData.ScheduleWorker.RenewDeadline)
-	if err != nil {
-		renewDeadline = 6 * time.Minute
-	}
-	retryPeriod, err := time.ParseDuration(configData.ScheduleWorker.RetryPeriod)
-	if err != nil {
-		retryPeriod = time.Minute
-	}
-
-	electionConfig := schedule.LeaderElectionConfig{
-		LeaseDuration: leaseDuration,
-		RenewDeadline: renewDeadline,
-		RetryPeriod:   retryPeriod,
-		Namespace:     runtimeNamespace,
-	}
-
-	managerConfig := slackbot.SlackSocketManagerConfig{
-		DefaultAppTokenSecretName: appTokenSecretName,
-		DefaultAppTokenSecretKey:  appTokenSecretKey,
-		DefaultBotTokenSecretName: configData.KubernetesSession.SlackBotTokenSecretName,
-		DefaultBotTokenSecretKey:  configData.KubernetesSession.SlackBotTokenSecretKey,
-		LeaderElectionConfig:      electionConfig,
-	}
-	redisClient, err := newWorkerRedisClient(configData)
-	if err != nil {
-		log.Printf("[SOCKET_MANAGER] %v", err)
-		return
-	}
-	managerConfig.RedisClient = redisClient
-
-	manager := slackbot.NewSlackSocketManager(
-		client,
-		persistenceNamespace,
-		slackbotRepo,
-		eventHandler,
-		channelResolver,
-		managerConfig,
-	)
-
-	go manager.Run(context.Background())
-
-	log.Printf("[SOCKET_MANAGER] Slack Socket Mode manager started with persistence namespace %s and runtime namespace %s", persistenceNamespace, runtimeNamespace)
 }
 
 // registerMCPHandler registers MCP HTTP handler
