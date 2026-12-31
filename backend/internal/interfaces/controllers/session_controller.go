@@ -1815,6 +1815,9 @@ func (c *SessionController) searchSessions(ctx echo.Context) error {
 			if route.Sandbox != nil && route.Sandbox.PolicyID != "" {
 				sessionData["sandbox_policy_id"] = route.Sandbox.PolicyID
 			}
+			if route.ResumeFailure != "" && status == "error" {
+				sessionData["error_message"] = resumeFailureMessage(route)
+			}
 			// External session managers keep the run request on their side, so the
 			// candidates are recovered from the session profile referenced by the route.
 			if modelOptions := c.sessionModelOptionsFromTags(buildCtx, tags, modelOptionsCache); len(modelOptions) > 0 {
@@ -1902,6 +1905,13 @@ func routedSessionStatus(route *repositories.SessionRoute, allocatedSessions map
 func (c *SessionController) RecordRemoteSessionStatus(ctx context.Context, route *repositories.SessionRoute, runtimeStatus string) error {
 	for attempt := 0; ; attempt++ {
 		if route != nil {
+			if route.Status == "resuming" || route.ResumeFailure != "" {
+				switch runtimeStatus {
+				case "active", "running", "stable":
+				default:
+					return nil
+				}
+			}
 			switch route.Status {
 			case "suspended", "templated", "terminating", "delete_failed", "terminated":
 				return nil
@@ -1921,6 +1931,9 @@ func (c *SessionController) RecordRemoteSessionStatus(ctx context.Context, route
 		}
 		if fresh == nil {
 			// The session was deleted while its runtime was reporting status.
+			return nil
+		}
+		if !sameSessionRoute(fresh, route, nil) {
 			return nil
 		}
 		route = fresh
@@ -1944,6 +1957,16 @@ func (c *SessionController) recordRouteStatus(ctx context.Context, route *reposi
 	// Repeated /status reads and runtime retries must not move that deadline.
 	if previous == status && !route.StatusUpdatedAt.IsZero() {
 		return nil
+	}
+	if status == "resuming" && previous == "suspended" {
+		route.LastSuspendedAt = route.StatusUpdatedAt
+	}
+	if status == "suspended" || status == "active" || status == "running" {
+		route.ResumeFailure = ""
+		if status != "suspended" {
+			route.ResumeRetried = false
+			route.LastSavedAt = time.Time{}
+		}
 	}
 	route.Status, route.StatusUpdatedAt = status, time.Now()
 	if err := c.sessionRouteRepo.Save(ctx, route); err != nil {
@@ -2396,7 +2419,7 @@ func (c *SessionController) ResumeSession(ctx echo.Context) error {
 	workloadSessionID := sessionID
 	session := c.getSessionManager().GetSession(sessionID)
 	if session == nil && c.sessionRouteRepo != nil {
-		route, err := c.sessionRouteRepo.Get(ctx.Request().Context(), sessionID)
+		route, err := freshSessionRoute(ctx.Request().Context(), c.sessionRouteRepo, sessionID)
 		if err != nil {
 			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to look up session route")
 		}
@@ -2917,6 +2940,9 @@ func (c *SessionController) routeToRemoteSessionRequest(ctx echo.Context, route 
 	if route.Transport != repositories.SessionRouteTransportDirectRuntime {
 		return echo.NewHTTPError(http.StatusGone, "Legacy external session transport is no longer supported")
 	}
+	if route.ResumeFailure != "" {
+		return resumeFailureResponse(ctx, route)
+	}
 	if (route.Status == "suspended" || route.Status == "resuming") && ctx.Request().Method == http.MethodGet && strings.HasSuffix(ctx.Request().URL.Path, "/status") {
 		return ctx.JSON(http.StatusOK, map[string]string{"status": route.Status})
 	}
@@ -3002,6 +3028,12 @@ func (c *SessionController) resumeRemoteSession(ctx echo.Context, route *reposit
 	if !sessionAllowed(ctx, entities.PermissionSessionResume, route.SessionID, route.UserID, route.Scope, route.TeamID) {
 		return echo.ErrForbidden
 	}
+	if route.ResumeFailure != "" && !c.canRetryResume(ctx.Request().Context(), route) {
+		return resumeFailureResponse(ctx, route)
+	}
+	if route.Status == "resuming" {
+		return sessionResumingResponse(ctx, route.SessionID)
+	}
 	resp, err := c.requestRemoteResume(ctx, route)
 	if err != nil {
 		return err
@@ -3049,11 +3081,19 @@ func (c *SessionController) requestRemoteResume(ctx echo.Context, route *reposit
 			defer clear()
 		}
 		previous := route.Status
+		failure := route.ResumeFailure
+		if failure != "" {
+			route.ResumeRetried = true
+			route.ResumeFailure = ""
+		}
 		if err := c.recordRemoteLifecycleStatus(ctx.Request().Context(), route, "resuming"); err != nil {
 			return nil, echo.ErrConflict
 		}
 		resp, err := c.runnerLifecycle(ctx.Request().Context(), route, "resume", id)
 		if err != nil || resp.StatusCode/100 != 2 {
+			if failure != "" {
+				route.ResumeFailure = failure + ". Retry failed; retry limit reached"
+			}
 			_ = c.recordRemoteLifecycleStatus(context.WithoutCancel(ctx.Request().Context()), route, previous)
 		}
 		return resp, err

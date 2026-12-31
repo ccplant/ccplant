@@ -53,6 +53,10 @@ type routeJSON struct {
 	InitialMessage             string                            `json:"initial_message,omitempty"`
 	Annotations                entities.SessionAnnotations       `json:"annotations,omitempty"`
 	Status                     string                            `json:"status,omitempty"`
+	ResumeRetried              bool                              `json:"resume_retried,omitempty"`
+	LastSavedAt                time.Time                         `json:"last_saved_at,omitempty"`
+	ResumeFailure              string                            `json:"resume_failure,omitempty"`
+	LastSuspendedAt            time.Time                         `json:"last_suspended_at,omitempty"`
 	StatusUpdatedAt            time.Time                         `json:"status_updated_at,omitempty"`
 	DeletionRequestID          string                            `json:"deletion_request_id,omitempty"`
 	ContextTemplateID          string                            `json:"context_template_id,omitempty"`
@@ -115,6 +119,10 @@ func (r *KubernetesSessionRouteRepository) Save(ctx context.Context, route *port
 		Annotations:                route.Annotations,
 		Status:                     route.Status,
 		StatusUpdatedAt:            route.StatusUpdatedAt,
+		ResumeRetried:              route.ResumeRetried,
+		LastSavedAt:                route.LastSavedAt,
+		ResumeFailure:              route.ResumeFailure,
+		LastSuspendedAt:            route.LastSuspendedAt,
 		DeletionRequestID:          route.DeletionRequestID,
 		ContextTemplateID:          route.ContextTemplateID,
 		SettingsName:               route.SettingsName,
@@ -275,6 +283,10 @@ func (r *KubernetesSessionRouteRepository) GetFresh(ctx context.Context, session
 		Annotations:                rj.Annotations,
 		Status:                     rj.Status,
 		StatusUpdatedAt:            rj.StatusUpdatedAt,
+		ResumeRetried:              rj.ResumeRetried,
+		LastSavedAt:                rj.LastSavedAt,
+		ResumeFailure:              rj.ResumeFailure,
+		LastSuspendedAt:            rj.LastSuspendedAt,
 		DeletionRequestID:          rj.DeletionRequestID,
 		ContextTemplateID:          rj.ContextTemplateID,
 		SettingsName:               rj.SettingsName,
@@ -466,6 +478,10 @@ func decodeSessionRoutes(secrets []corev1.Secret) []*portrepos.SessionRoute {
 			Annotations:                rj.Annotations,
 			Status:                     rj.Status,
 			StatusUpdatedAt:            rj.StatusUpdatedAt,
+			ResumeRetried:              rj.ResumeRetried,
+			LastSavedAt:                rj.LastSavedAt,
+			ResumeFailure:              rj.ResumeFailure,
+			LastSuspendedAt:            rj.LastSuspendedAt,
 			DeletionRequestID:          rj.DeletionRequestID,
 			ContextTemplateID:          rj.ContextTemplateID,
 			SettingsName:               rj.SettingsName,

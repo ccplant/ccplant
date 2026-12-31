@@ -639,6 +639,13 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: codex-acp
+  - id: api.session.resume-pod-loss
+    category: session
+    description: 再開後も Service が残る場合に実 Manager が消失・Evicted・起動中の Pod を区別し割当世代付きで報告する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestResumePodLoss
+    timeout: 2m
   - id: api.session.missing-runner-recovery
     category: session
     description: inventory から消えた未開始 runner の allocation を再キューし旧 runner を draining tombstone へ回収する

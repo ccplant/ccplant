@@ -6,12 +6,15 @@ import (
 	"log"
 	"sort"
 	"time"
+
+	sessionrunnercore "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 )
 
 type runnerHeartbeatScan struct{ last string }
 type runnerHeartbeatInventory struct {
-	IDs      *[]string         `json:"local_runner_ids,omitempty"`
-	Statuses map[string]string `json:"session_statuses,omitempty"`
+	ResumeObservations map[string]sessionrunnercore.ResumeProbe `json:"resume_observations,omitempty"`
+	IDs                *[]string                                `json:"local_runner_ids,omitempty"`
+	Statuses           map[string]string                        `json:"session_statuses,omitempty"`
 }
 
 // ListRunnerSessionIDs returns sorted IDs. Resume strictly after the last

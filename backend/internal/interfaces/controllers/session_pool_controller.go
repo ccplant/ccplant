@@ -1650,8 +1650,9 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context, stage *string
 	snapshot := ctx.Request().Header.Get(heartbeat.SnapshotHeader) == "true"
 	*stage = "decode_inventory"
 	var inventory struct {
-		LocalRunnerIDs  *[]string         `json:"local_runner_ids"`
-		SessionStatuses map[string]string `json:"session_statuses"`
+		ResumeObservations map[string]core.ResumeProbe `json:"resume_observations"`
+		LocalRunnerIDs     *[]string                   `json:"local_runner_ids"`
+		SessionStatuses    map[string]string           `json:"session_statuses"`
 	}
 	if !snapshot && ctx.Request().Body != nil && ctx.Request().Body != http.NoBody {
 		if err := ctx.Bind(&inventory); err != nil {
@@ -1744,7 +1745,7 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context, stage *string
 	}
 	*stage = "reconcile_session_routes"
 	var managerRoutes []*portrepos.SessionRoute
-	if c.routes != nil && len(inventory.SessionStatuses) > 0 {
+	if c.routes != nil && (len(inventory.SessionStatuses) > 0 || len(inventory.ResumeObservations) > 0 || len(localRunners) > 0) {
 		managerRoutes, err = c.routes.List(requestCtx, "")
 		if err != nil {
 			return sessionRunnerStoreError(err)
@@ -1752,6 +1753,14 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context, stage *string
 		if err := c.reconcileManagerSessionStatusesWithRoutes(requestCtx, manager.ID, inventory.SessionStatuses, managerRoutes); err != nil {
 			return sessionRunnerStoreError(err)
 		}
+	}
+	var resumeProbes map[string]core.ResumeProbe
+	if !snapshot && len(localRunners) > 0 {
+		// Keep optional checkpoint and control lookups inside a small shared
+		// budget. The next heartbeat can retry an incomplete observation.
+		probeCtx, cancel := context.WithTimeout(requestCtx, time.Second)
+		resumeProbes = c.reconcileResumes(probeCtx, manager.ID, managerRoutes, managerAllocations, localRunners, inventory.ResumeObservations)
+		cancel()
 	}
 	orphanedSessionIDs, err := c.orphanedManagerSessionIDsWithRoutes(requestCtx, manager.ID, inventory.SessionStatuses, managerRoutes, managerAllocations)
 	if err != nil {
@@ -1891,14 +1900,18 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context, stage *string
 		return err
 	}
 	*stage = "write_response"
-	return ctx.JSON(http.StatusOK, map[string]any{
+	response := map[string]any{
 		"ok": true, "at": c.now(), "manager_id": manager.ID, "pools": owned,
 		"registered_runner_ids":     registeredRunnerIDs,
 		"allocated_runner_ids":      allocatedRunnerIDs,
 		"allocated_runner_policies": allocatedRunnerPolicies,
 		"orphaned_session_ids":      orphanedSessionIDs,
 		"upstream_version":          buildinfo.Version,
-	})
+	}
+	if len(resumeProbes) > 0 {
+		response["resume_probes"] = resumeProbes
+	}
+	return ctx.JSON(http.StatusOK, response)
 }
 
 func (c *SessionPoolController) recordManagerHeartbeat(ctx context.Context, manager *core.Manager, ready bool) error {
@@ -1994,7 +2007,7 @@ func (c *SessionPoolController) reconcileManagerSessionStatusesWithRoutes(ctx co
 		if !ok || route.ManagerID != managerID || status == "" || route.DeletionRequestID != "" {
 			continue
 		}
-		if route.Status == "templated" || route.Status == "terminated" {
+		if route.ResumeFailure != "" || route.Status == "templated" || route.Status == "terminated" {
 			continue
 		}
 		if status == "stable" {
@@ -2108,7 +2121,7 @@ func (c *SessionPoolController) reconcileMissingManagerRunnersInner(ctx context.
 			if e != nil {
 				return nil, nil, e
 			}
-			if route != nil && route.Status == "resuming" && !route.StatusUpdatedAt.IsZero() &&
+			if route != nil && route.Status == "resuming" && route.DeletionRequestID == "" && (route.Generation == 0 || runtimeAllocationMatches(allocation, route, c.now())) && !route.StatusUpdatedAt.IsZero() &&
 				c.now().Sub(route.StatusUpdatedAt) >= missingResumingRunnerRecoveryDelay {
 				log.Printf("[SESSION_RUNNER] Recovering stale resuming session %s after runner %s disappeared from manager %s inventory", allocation.SessionID, allocation.RunnerID, managerID)
 				route.Status = "suspended"
@@ -2325,6 +2338,10 @@ func (c *SessionPoolController) prepareClaimRoute(ctx context.Context, allocatio
 	}
 	if route.Generation != allocation.Generation {
 		// A replacement must not inherit the previous runtime's completion TTL.
+		route.ResumeFailure = ""
+		route.ResumeRetried = false
+		route.LastSavedAt = time.Time{}
+		route.LastSuspendedAt = time.Time{}
 		route.Status = "starting"
 		route.StatusUpdatedAt = c.now()
 	}
@@ -2355,6 +2372,14 @@ func (c *SessionPoolController) repairManagerRoutes(ctx context.Context, manager
 		}
 		if route == nil || (route.RemoteSessionID != "" && route.Generation >= allocation.Generation) {
 			continue
+		}
+		if route.ResumeFailure != "" && route.Generation < allocation.Generation {
+			route.ResumeFailure = ""
+			route.ResumeRetried = false
+			route.LastSavedAt = time.Time{}
+			route.LastSuspendedAt = time.Time{}
+			route.Status = "starting"
+			route.StatusUpdatedAt = c.now()
 		}
 		route.ManagerID = managerID
 		route.RemoteSessionID = allocation.RunnerID

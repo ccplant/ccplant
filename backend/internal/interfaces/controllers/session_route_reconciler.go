@@ -203,6 +203,12 @@ func classifyRouteForReconcile(route *repositories.SessionRoute, facts routeReco
 		return "", false
 	}
 	last := routeLastChange(route)
+	if route.Status == "resuming" && route.Transport == repositories.SessionRouteTransportDirectRuntime {
+		return "", !last.IsZero() && now.Sub(last) >= missingResumingRunnerRecoveryDelay
+	}
+	if route.Status == "error" && route.ResumeFailure != "" {
+		return "", false
+	}
 	if !last.IsZero() && now.Sub(last) < opts.OrphanGrace {
 		return "", false
 	}
@@ -240,7 +246,11 @@ const (
 
 // Boolean-only tunnels cannot distinguish an absent lease from a failed read.
 func (c *SessionController) runtimeConnection(ctx context.Context, id string, result *SessionRouteReconcileResult) routeProbeOutcome {
-	checker, ok := c.esmControlTunnel.(interface {
+	return checkRuntimeConnection(ctx, c.esmControlTunnel, id, result)
+}
+
+func checkRuntimeConnection(ctx context.Context, tunnel ESMControlTunnel, id string, result *SessionRouteReconcileResult) routeProbeOutcome {
+	checker, ok := tunnel.(interface {
 		CheckConnected(context.Context, string) (bool, error)
 	})
 	if !ok {
@@ -248,7 +258,9 @@ func (c *SessionController) runtimeConnection(ctx context.Context, id string, re
 	}
 	connected, err := checker.CheckConnected(ctx, id)
 	if err != nil || ctx.Err() != nil {
-		result.ConnectionErrors++
+		if result != nil {
+			result.ConnectionErrors++
+		}
 		return probeUnknown
 	}
 	if !connected {
@@ -303,6 +315,12 @@ func (c *SessionController) probeRouteRuntime(ctx context.Context, route *reposi
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&payload)
 		log.Printf("[ROUTE_RECONCILE] [DRY-RUN] Session %s runtime reports %q (route status %q)", route.SessionID, payload.Status, route.Status)
 		return probeAnswered
+	}
+	if route.Status == "resuming" && route.Pool != "" {
+		store, _ := c.sessionRunnerStore.(sessionrunnercore.Store)
+		if _, ok := currentRuntimeAssignment(probeCtx, store, route, time.Now()); !ok {
+			return probeUnknown
+		}
 	}
 	c.rememberRemoteSessionStatus(probeCtx, route, resp)
 	return probeAnswered
@@ -387,7 +405,32 @@ func (c *SessionController) ReconcileSessionRoutes(ctx context.Context, opts Ses
 // disconnected for RuntimeDisconnectGrace. A runtime that answers is never ended here.
 func (c *SessionController) reconcileByLiveStatus(ctx context.Context, route *repositories.SessionRoute, observed runtimeObservation, allocation *sessionrunnercore.Allocation, now time.Time, opts SessionRouteReconcileOptions, disconnected map[runtimeObservation]bool, result *SessionRouteReconcileResult) string {
 	previous := route.Status
-	switch c.probeRouteRuntime(ctx, route, opts.DryRun, result) {
+	if previous == "resuming" && (!observed.matchesRoute(route) || (allocation != nil && !observed.matchesAllocation(allocation, now))) {
+		return ""
+	}
+	outcome := c.probeRouteRuntime(ctx, route, opts.DryRun, result)
+	if previous == "resuming" && route.Status == "resuming" {
+		if !opts.DryRun && !route.StatusUpdatedAt.IsZero() && now.Sub(route.StatusUpdatedAt) >= 3*missingResumingRunnerRecoveryDelay {
+			inspectResumeCheckpoint(ctx, c.sessionStateStore, route)
+			// A failed lookup leaves execution unknown. Positive evidence of a
+			// changed assignment, however, invalidates this entire observation.
+			if route.Pool != "" && c.sessionRunnerStore != nil {
+				a, err := c.sessionRunnerStore.GetAllocation(ctx, route.SessionID)
+				if err == nil && a != nil && !observed.matchesAllocation(a, now) {
+					return ""
+				}
+			}
+			route.ResumeFailure = "Resume timed out. Execution state is unknown"
+			if route.ResumeRetried {
+				route.ResumeFailure += ". Retry limit reached"
+			}
+			if err := c.recordRouteStatus(ctx, route, "error"); err != nil {
+				result.Failed++
+			}
+		}
+		return ""
+	}
+	switch outcome {
 	case probeAnswered:
 		if route.Status != previous {
 			log.Printf("[ROUTE_RECONCILE] Refreshed session %s status from runtime: %q -> %q", route.SessionID, previous, route.Status)
