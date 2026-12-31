@@ -12,8 +12,8 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
 )
 
-// SupportsWebhookProfileRoles requires the signed /start route.
-func (m *SessionManager) SupportsWebhookProfileRoles() bool {
+// SupportsSignedProfileRoles requires the signed /start route.
+func (m *SessionManager) SupportsSignedProfileRoles() bool {
 	return m.controlPath == "/internal/worker" && m.executionTokenKey != ""
 }
 
@@ -74,7 +74,8 @@ func (m *SessionManager) triggerStartRequest(id string, req *entities.RunServerR
 	}
 	claims := executiontoken.ExecutionClaims{
 		SlackBotID: req.Tags["slackbot_id"], ExecutionID: executionID, SessionID: id,
-		ScheduleID: req.Tags["schedule_id"], WebhookID: req.Tags["webhook_id"],
+		ScheduleProfileHash: req.ScheduleProfileHash,
+		ScheduleID:          req.Tags["schedule_id"], WebhookID: req.Tags["webhook_id"],
 		WebhookTriggerID: req.Tags["trigger_id"],
 		UserID:           req.UserID, TriggeredUserID: req.TriggeredUserID,
 		Scope: req.Scope, TeamID: req.TeamID, Teams: req.Teams,

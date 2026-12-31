@@ -200,7 +200,7 @@ func (uc *LaunchUseCase) Launch(ctx context.Context, sessionID string, req Launc
 
 func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req LaunchRequest) (LaunchResult, error) {
 	var inheritsWorkloadIdentity bool
-	var webhookRolesHash, webhookSecretRefsHash string
+	var scheduleProfileHash, webhookRolesHash, webhookSecretRefsHash string
 	// 0. Resolve session profile: merge profile config as base; explicit request fields override.
 	// When SessionProfileID is empty, fall back to the default profile for the user/team.
 	if uc.sessionProfileRepo != nil {
@@ -224,11 +224,21 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 			if len(cfg.APITokenRoles()) > 0 && req.ProfileAPIRoleCapability == "" {
 				// Only the signed /start path can re-resolve the profile and issue
 				// the session capability. Never send an unrestricted request locally.
-				manager, ok := uc.sessionManager.(interface{ SupportsWebhookProfileRoles() bool })
-				if !req.VerifiedWebhook || !ok || !manager.SupportsWebhookProfileRoles() || req.Tags["webhook_id"] == "" || profile.ID() == "" {
+				manager, ok := uc.sessionManager.(interface{ SupportsSignedProfileRoles() bool })
+				if !ok || !manager.SupportsSignedProfileRoles() || profile.ID() == "" {
 					return LaunchResult{}, fmt.Errorf("session profile API roles require an authenticated parent launch")
 				}
-				webhookRolesHash = executiontoken.WebhookProfileRolesDigest(profile.ID(), cfg.APITokenRoles(), cfg.AuthorizedTeamIDs())
+				switch {
+				case req.VerifiedWebhook && req.Tags["webhook_id"] != "":
+					webhookRolesHash = executiontoken.WebhookProfileRolesDigest(profile.ID(), cfg.APITokenRoles(), cfg.AuthorizedTeamIDs())
+				case req.AutonomousLaunch && req.Scope == entities.ScopeUser && req.TeamID == "" &&
+					req.TriggerExecutionID != "" && req.TriggerExpiresAt > 0 &&
+					req.Tags["schedule_id"] != "" && req.Tags["webhook_id"] == "" && req.Tags["slackbot_id"] == "":
+					scheduleProfileHash = auth.AuthorizeManualScheduleProfile(ctx, profile, cfg, req.UserID, req.SessionProfileID)
+				}
+				if webhookRolesHash == "" && scheduleProfileHash == "" {
+					return LaunchResult{}, fmt.Errorf("session profile API roles require an authenticated parent launch")
+				}
 				req.ReuseSession, req.ReuseMatchTags, req.ReuseMessage = false, nil, ""
 			}
 			applyProfileToLaunchRequest(cfg, &req)
@@ -355,6 +365,7 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 		ProfileAuthorizedTeamIDs: append([]string(nil), req.ProfileAuthorizedTeamIDs...),
 		ProfileAPIRoleCapability: req.ProfileAPIRoleCapability,
 		VerifiedGitHubRepository: req.VerifiedGitHubRepository,
+		ScheduleProfileHash:      scheduleProfileHash,
 		WebhookProfileRolesHash:  webhookRolesHash,
 		WebhookSecretRefsHash:    webhookSecretRefsHash,
 		ResolvedSessionProfileID: resolvedSessionProfileID,

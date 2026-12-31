@@ -175,6 +175,9 @@ func (m *KubernetesManager) AdmitStart(ctx context.Context, c executiontoken.Exe
 	}
 	var denied error
 	err := m.begin(ctx, c.ScheduleID, c.ExecutionID, c.SessionID, c.ExpiresAt, func(s *Schedule, p *PendingExecution) bool {
+		if c.ScheduleProfileHash != "" && !p.Manual {
+			return false
+		}
 		if s.UserID != c.UserID || s.TeamID != c.TeamID || s.GetScope() != c.Scope {
 			denied = ErrDispatchIdentity
 			return false

@@ -1,6 +1,6 @@
 # ccplant E2E
 
-`api.integration.storage-manifest-retry` はリポジトリの backend を Go でビルドし、`E2E_TARGET_API_URL` の Preview API にランダムな無効トークンで一覧取得を3回行います。401 後の待機と終了時の同期を確認します。リソースは作成しません。
+`api.integration.manual-schedule-profile-roles` は専用 Preview の `E2E_PARAM_POOL` と `E2E_PARAM_LIVE_SESSION=true` を使い、手動起動時のロール委譲拒否と所有者の起動成功を検証します。テスト用のトークン、セッション、スケジュール、プロファイルを終了時に削除します。
 
 `frontend.session.force-delete` はブラウザー内で削除失敗と実行中のセッションを模擬し、チャット一覧の強制削除の表示条件、キャンセル、確認後の削除リクエストと再取得を検証します。実際のセッションにはアクセスしません。
 
@@ -30,6 +30,8 @@
 実backendを検証するGo APIシナリオと、実frontendを検証するPlaywrightシナリオを、共通のAPI・worker・操作画面で実行します。
 `api.integration.slackbot-scope-authorization` は一時チームとチームトークンを作り、チーム SlackBot に対する所属内の操作と別チームからの拒否を確認します。Slack へ接続せず、作成したリソースは終了時に削除します。 また、停止中の個人 Bot を一時チームへ移譲し、API トークン失効と Slack ID・接続情報の独立した認可を確認する。
 `api.integration.storage-grant` は一時チーム、API トークン、個人・チームの object_snapshot を作成し、操作別権限、越境拒否、添付拒否、失効、削除済みファイルの再保存拒否を検証します。終了時に作成物を削除します。
+
+`api.integration.storage-manifest-retry` はリポジトリの backend を Go でビルドし、`E2E_TARGET_API_URL` の Preview API にランダムな無効トークンで一覧取得を3回行います。401 後の待機と終了時の同期を確認します。リソースは作成しません。
 
 `api.session.profile-write-grant` は汎用権限のみでの一覧・詳細・履歴・プレビュー拒否、失効済みトークンの拒否も検証します。本人の一時トークンに `session:create` と `session_profile:read` だけを付与し、個人 Profile の取得は成功して更新と削除は拒否されることを確認します。別スコープのチームトークンによる変更の拒否と、Profile の明示的な権限によるコピー先チームでの操作も確認します。作成したリソースは終了時に削除します。
 

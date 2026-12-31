@@ -386,6 +386,7 @@ type RunServerRequest struct {
 	ProfileAPIRoleCapability string
 	VerifiedGitHubRepository string `json:"-"`
 	WebhookSecretRefsHash    string `json:"-"`
+	ScheduleProfileHash      string `json:"-"`
 	WebhookProfileRolesHash  string `json:"-"`
 	// ProfileSecretIDs limits settings Secret access to the references stored on
 	// the resolved session profile. Empty fails closed for get-secret requests.

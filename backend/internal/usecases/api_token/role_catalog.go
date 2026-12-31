@@ -262,10 +262,10 @@ func (c *RoleCatalog) SessionPermissions(ctx context.Context, roles []string) ([
 	return c.sessionGrants(ctx, roles, actor.CanDelegateTokenPermission)
 }
 
-// WebhookSessionPermissions resolves roles already validated at profile save
-// and pinned by webhook admission. Limit re-expansion (including changes to
+// TriggerSessionPermissions resolves roles already validated at profile save
+// and pinned by trigger admission. Limit re-expansion (including changes to
 // custom roles) to ordinary non-admin permissions, even for an admin owner.
-func (c *RoleCatalog) WebhookSessionPermissions(ctx context.Context, roles []string) ([]entities.Permission, error) {
+func (c *RoleCatalog) TriggerSessionPermissions(ctx context.Context, roles []string) ([]entities.Permission, error) {
 	actor, ok := auth.AuthenticatedPrincipalFromContext(ctx)
 	if !ok || actor.StorageIdentity().UserID == "" || len(roles) == 0 || len(roles) > 128 {
 		return nil, auth.ErrAPITokenDenied
