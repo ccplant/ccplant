@@ -1398,6 +1398,13 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: codex-acp
+  - id: api.session.share-inventory
+    category: session
+    description: 15分周期の期限掃除が削除前に旧リンクの期限別件数と現行設定の件数だけを記録することを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestShareInventory
+    timeout: 18m
   - id: api.session.sharing
     category: session
     description: 通常のセッション URL に対するチーム限定共有、読み取りと書き込み、全ログインユーザーへの公開、取り消しを検証する
