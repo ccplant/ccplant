@@ -422,7 +422,6 @@ export default function SessionListView({ tagFilters, onSessionsUpdate, creating
       setError(null)
       setTemplateError(null)
       await agentAPI.saveSessionAsWorkspace(templateTarget.session_id, templateName.trim(), templateDescription.trim())
-      setSessions(current => current.filter(item => item.session_id !== templateTarget.session_id))
       setTemplateTarget(null)
       setSuccess('ワークスペースとして保存しました')
       setTimeout(() => setSuccess(null), 3000)
@@ -1352,7 +1351,7 @@ export default function SessionListView({ tagFilters, onSessionsUpdate, creating
                 <textarea value={templateDescription} onChange={(event) => setTemplateDescription(event.target.value)} rows={3} maxLength={500} placeholder="例: API改修を始めるための依存関係と開発ツールを準備済み" className="mt-1.5 w-full resize-none rounded-md border border-gray-300 bg-white px-3 py-2 text-gray-900 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-200 dark:border-gray-600 dark:bg-gray-950 dark:text-white dark:focus:ring-amber-900" />
               </label>
               <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
-                保存後、このセッションは終了して一覧から消えます。保存したワークスペースは専用画面から何度でも使用できます。
+                保存後もこのセッションで作業を続けられます。保存したワークスペースは専用画面から何度でも使用できます。
               </div>
               {templateError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{templateError}</p>}
             </div>
@@ -1360,7 +1359,7 @@ export default function SessionListView({ tagFilters, onSessionsUpdate, creating
               <button type="button" onClick={() => setTemplateTarget(null)} disabled={Boolean(suspendingSession)} className="rounded-md px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-200 disabled:opacity-50 dark:text-gray-300 dark:hover:bg-gray-800">キャンセル</button>
               <button type="submit" disabled={!templateName.trim() || Boolean(suspendingSession)} className="inline-flex min-w-32 items-center justify-center gap-2 rounded-md bg-amber-700 px-4 py-2 text-sm font-medium text-white hover:bg-amber-800 disabled:cursor-not-allowed disabled:opacity-50">
                 {suspendingSession && <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />}
-                {suspendingSession ? '保存中…' : '保存して終了'}
+                {suspendingSession ? '保存中…' : '保存する'}
               </button>
             </div>
           </form>

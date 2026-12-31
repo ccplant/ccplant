@@ -211,7 +211,7 @@
 
 - 実装: `backend/internal/domain/entities/session_context_template.go`, `backend/internal/interfaces/controllers/session_context_template_controller.go`
 - 主経路: `preparing -> ready`
-- 連動状態: source route が `templated` になる。
+- 連動状態: 元セッションとその route を維持する。
 - 検証候補:
   - snapshot 完了前に ready にならない。
   - ready でない template から session を開始できない。

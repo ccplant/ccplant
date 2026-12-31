@@ -499,9 +499,9 @@ ccplant session-manager install \
   --registration-token-file /path/to/token
 ```
 
-`api.session.context-template-state-machine` はKubernetes Session Manager上の実ACPセッションをsnapshot化し、templateが`ready`になった時点でsource routeが`templated`であることと、同じsnapshotから新しいsessionへ会話履歴を復元できることを確認します。previewでは `E2E_PARAM_POOL` にPR専用の永続化対応pool、`E2E_PARAM_LIVE_SESSION=true` を指定してください。`E2E_PARAM_AGENT_TYPE` の既定値は `codex-acp` です。課金されるチャットを1回送信し、source session、復元session、context templateは成功・失敗にかかわらず削除を試みます。
+`api.session.context-template-state-machine` はKubernetes Session Manager上の実ACPセッションをsnapshot化し、templateが`ready`になった時点でsourceのstatus APIが200を返すことと、同じsnapshotから新しいsessionへ会話履歴を復元できることを確認します。previewでは `E2E_PARAM_POOL` にPR専用の永続化対応pool、`E2E_PARAM_LIVE_SESSION=true` を指定してください。`E2E_PARAM_AGENT_TYPE` の既定値は `codex-acp` です。課金されるチャットを1回送信し、source session、復元session、context templateは成功・失敗にかかわらず削除を試みます。
 
-`api.session.workspace-save-restore` は Workspace 用 S3 が有効な Preview 専用 pool（#1212 の再現条件は session persistence 無効・volume なし）を `E2E_PARAM_POOL` に指定し、`E2E_PARAM_LIVE_SESSION=true` で実行します。`E2E_PARAM_AGENT_TYPE`（既定 codex-acp）で会話し、POST /sessions/:id/workspace の初回成功、一覧と旧 API での取得、元セッションの終了、context_template_id での会話復元を検証します。課金対象のプロンプトを2回送り、両セッションと Workspace の削除を試みます。
+`api.session.workspace-save-restore` は Workspace 用 S3 が有効な Preview 専用 pool（#1212 の再現条件は session persistence 無効・volume なし）を `E2E_PARAM_POOL` に指定し、`E2E_PARAM_LIVE_SESSION=true` で実行します。`E2E_PARAM_AGENT_TYPE`（既定 codex-acp）で会話し、POST /sessions/:id/workspace の初回成功、一覧と旧 API での取得、元セッションの継続、context_template_id での会話復元を検証します。課金対象のプロンプトを2回送り、両セッションと Workspace の削除を試みます。
 
 `api.session.source-clone` はKubernetes Session Manager上の実ACPセッションを `src_session_id` に指定して新しいsessionを起動し、自動作成されたworkspaceから会話履歴が復元されることと、source sessionが削除・template化されず稼働状態と会話を維持することを確認します。previewでは `E2E_PARAM_POOL` にPR専用の永続化対応pool、`E2E_PARAM_LIVE_SESSION=true` を指定してください。`E2E_PARAM_AGENT_TYPE` の既定値は `codex-acp` です。課金されるチャットを1回送信し、source session、clone session、workspaceは成功・失敗にかかわらず削除を試みます。
 
