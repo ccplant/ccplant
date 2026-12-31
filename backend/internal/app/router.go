@@ -415,6 +415,11 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 		sessionUsageController = controllers.NewSessionUsageController(repository, server.teamConfigRepo)
 	}
 
+	usageFeatures := controllers.UsageFeatures{
+		Model:   usageController != nil,
+		Runtime: sessionUsageController != nil,
+	}
+
 	teamAddonRepository := addonmodule.NewKVTeamAddonRepository(server.GetApplicationKVStore(), server.namespace)
 	systemAddonRepository := addonmodule.NewKVSystemAddonRepository(server.GetApplicationKVStore(), server.namespace)
 	addonManifestResolver := addonmodule.NewHTTPManifestResolver()
@@ -439,7 +444,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 			credentialsController:          credentialsController,
 			codexDeviceAuthController:      codexDeviceAuthController,
 			antigravityAuthController:      antigravityAuthController,
-			userController:                 controllers.NewUserController(server.teamConfigRepo),
+			userController:                 controllers.NewUserController(server.teamConfigRepo, usageFeatures),
 			shareController:                shareController,
 			apiTokenController:             apiTokenController,
 			adminLocalUserController:       adminLocalUserController,

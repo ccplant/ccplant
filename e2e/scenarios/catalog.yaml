@@ -324,7 +324,7 @@ scenarios:
     timeout: 1m
   - id: api.auth.current-user
     category: auth
-    description: 認証済みユーザー情報を取得できる
+    description: 認証済みユーザー情報とモデル利用量・稼働統計の有効状態を取得できる
     kind: go-test
     package: ./scenarios/api
     test: TestAuthenticatedUser
@@ -2429,6 +2429,13 @@ scenarios:
     description: 旧 /agents の転送と個人・チーム・管理者のエージェント設定への直アクセスを検証する
     kind: playwright
     tag: "@settings-agents-navigation"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.settings.usage-availability
+    category: settings
+    description: 個人・管理者の利用統計でモデルのみ、稼働のみ、両方無効の表示と要求先を検証する
+    kind: playwright
+    tag: "@usage-availability"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.settings.pools-scope-navigation

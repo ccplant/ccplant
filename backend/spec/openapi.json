@@ -12528,7 +12528,23 @@
       },
       "UserInfoResponse": {
         "type": "object",
+        "required": ["usage"],
         "properties": {
+          "usage": {
+            "type": "object",
+            "description": "Registered usage routes on this deployment. Each route still enforces its own permissions.",
+            "required": ["model", "runtime"],
+            "properties": {
+              "model": {
+                "type": "boolean",
+                "description": "Model usage summaries and Parquet export are enabled."
+              },
+              "runtime": {
+                "type": "boolean",
+                "description": "Session runtime dashboards are enabled."
+              }
+            }
+          },
           "id": {
             "type": "string",
             "description": "User ID"

@@ -1,7 +1,8 @@
 'use client'
 
 import { SettingsPageHeader } from '@/components/settings'
-import { useEffect, useMemo, useState } from 'react'
+import { UsageFeaturesContext } from '@/app/usage/UsageFeaturesContext'
+import { useContext, useEffect, useMemo, useState } from 'react'
 import { Download, Timer, Zap } from 'lucide-react'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { formatCompactNumber, formatDuration } from '@/app/usage/format'
@@ -30,34 +31,41 @@ function StatusMessage({ children, error = false }: { children: React.ReactNode;
 }
 
 export default function UsagePage() {
+  const features = useContext(UsageFeaturesContext)
   const { scopeKind, scopeId } = useSettingsScope()
   const selectedTeam = scopeKind === 'team' ? scopeId : undefined
-  const [view, setView] = useState<View>('model'); const [range, setRange] = useState<Range>('30d'); const [month, setMonth] = useState(monthValue); const [pool, setPool] = useState('')
+  const [selectedView, setView] = useState<View>('model'); const [range, setRange] = useState<Range>('30d'); const [month, setMonth] = useState(monthValue); const [pool, setPool] = useState('')
+  const view = features.model && features.runtime ? selectedView : features.model ? 'model' : 'runtime'
+  const enabled = features.model || features.runtime
   const [usage, setUsage] = useState<UsageSummary | null>(null); const [runtime, setRuntime] = useState<RuntimeDashboard | null>(null); const [loading, setLoading] = useState(true); const [error, setError] = useState('')
   const usageParams = useMemo(() => { const option = ranges.find(item => item.value === range) ?? ranges[1]; const params = new URLSearchParams({ from: new Date(Date.now() - option.days * 86_400_000).toISOString() }); if (selectedTeam) params.set('team_id', selectedTeam); return params }, [range, selectedTeam])
   const runtimeParams = useMemo(() => { const params = new URLSearchParams({ ...monthBounds(month), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', breakdown_limit: '20' }); if (selectedTeam) params.set('team_id', selectedTeam); if (pool) params.set('pool', pool); return params }, [month, pool, selectedTeam])
 
   useEffect(() => {
+    if (!enabled) return
     let active = true; const controller = new AbortController(); setLoading(true); setError(''); if (view === 'model') setUsage(null); else setRuntime(null)
     const load = async () => {
       try {
         const path = view === 'model' ? `/api/v1/usage?${usageParams}` : `/api/v1/session-usage/dashboard?${runtimeParams}`
         const response = await fetch(path, { signal: controller.signal, cache: 'no-store' })
-        if (!response.ok) { if (response.status === 404) throw new Error('この利用統計は環境で有効になっていません。'); if (response.status === 403) throw new Error('選択したチームの利用統計を表示する権限がありません。'); throw new Error('利用統計を取得できませんでした。もう一度お試しください。') }
+        if (!response.ok) { if (response.status === 403) throw new Error('選択したチームの利用統計を表示する権限がありません。'); throw new Error('利用統計を取得できませんでした。もう一度お試しください。') }
         const data = await response.json(); if (!active) return; if (view === 'model') setUsage(data); else setRuntime(data)
       } catch (caught) { if (active && !(caught instanceof DOMException && caught.name === 'AbortError')) setError(caught instanceof Error ? caught.message : '利用統計を取得できませんでした。') }
       finally { if (active) setLoading(false) }
     }
     void load(); const refresh = view === 'runtime' && month === monthValue() ? window.setInterval(load, 60_000) : undefined
     return () => { active = false; controller.abort(); if (refresh) window.clearInterval(refresh) }
-  }, [view, month, runtimeParams, usageParams])
+  }, [enabled, view, month, runtimeParams, usageParams])
+
+  if (!enabled) return <StatusMessage>利用統計は無効です。</StatusMessage>
 
   const usageTotal = usage ? totalTokens(usage) : 0
   return <section className="text-gray-900 dark:text-gray-100">
-      <SettingsPageHeader title="Usage" description="モデル利用量とセッション稼働時間を確認します。" />
+      <SettingsPageHeader title="Usage" description="利用統計を確認します。" />
       <div className="flex flex-col gap-4 border-b border-gray-200 pb-5 dark:border-gray-800 md:flex-row md:items-end md:justify-between">
         <div className="inline-flex w-fit rounded-lg bg-gray-200 p-1 dark:bg-gray-800" aria-label="利用統計の種類">
-          <ViewButton active={view === 'model'} onClick={() => setView('model')}>Model usage</ViewButton><ViewButton active={view === 'runtime'} onClick={() => setView('runtime')}>Session runtime</ViewButton>
+          {features.model && <ViewButton active={view === 'model'} onClick={() => setView('model')}>Model usage</ViewButton>}
+          {features.runtime && <ViewButton active={view === 'runtime'} onClick={() => setView('runtime')}>Session runtime</ViewButton>}
         </div>
         {view === 'model' ? <div className="flex items-center gap-2"><select aria-label="対象期間" value={range} onChange={event => setRange(event.target.value as Range)} className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900">{ranges.map(option => <option key={option.value} value={option.value}>過去{option.label}</option>)}</select><a href={`/api/v1/usage/export.parquet?${usageParams}`} className="inline-flex items-center gap-2 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-medium hover:border-blue-400 dark:border-gray-700 dark:bg-gray-900"><Download className="h-4 w-4" />Parquet</a></div>
           : <div className="flex flex-wrap items-center gap-2"><label htmlFor="runtime-month" className="text-sm text-gray-500">対象月</label><input id="runtime-month" type="month" value={month} max={monthValue()} onChange={event => setMonth(event.target.value)} className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900" />{runtime && runtime.available_pools.length > 1 && <select aria-label="Pool" value={pool} onChange={event => setPool(event.target.value)} className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900"><option value="">All pools</option>{runtime.available_pools.map(value => <option key={value}>{value}</option>)}</select>}</div>}
