@@ -1300,13 +1300,13 @@ export class AgentAPIProxyClient {
   /**
    * Delete a session
    */
-  async delete(sessionId: string): Promise<void> {
+  async delete(sessionId: string, options?: { force?: boolean }): Promise<void> {
     if (this.debug) {
       console.log(`[AgentAPIProxy] Attempting to delete session: ${sessionId}`);
     }
 
     // Use the correct agentapi-proxy endpoint: DELETE /sessions/{sessionId}
-    await this.makeRequest<void>(`/sessions/${sessionId}`, {
+    await this.makeRequest<void>(`/sessions/${encodeURIComponent(sessionId)}${options?.force ? '?finalize_failed=true' : ''}`, {
       method: 'DELETE',
     });
 

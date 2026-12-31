@@ -11,6 +11,13 @@ categories:
     description: 外部連携
 
 scenarios:
+  - id: frontend.session.force-delete
+    category: session
+    description: 削除失敗時のみ強制削除を表示し、確認と再取得を検証する
+    kind: playwright
+    tag: "@session-force-delete"
+    timeout: 2m
+    capabilities: [chromium]
   - id: api.auth.github-user-admin
     category: auth
     description: GitHub の数値ユーザー ID による管理者付与とチーム認可を検証する

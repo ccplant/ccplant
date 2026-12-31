@@ -1,5 +1,7 @@
 # ccplant E2E
 
+`frontend.session.force-delete` はブラウザー内で削除失敗と実行中のセッションを模擬し、チャット一覧の強制削除の表示条件、キャンセル、確認後の削除リクエストと再取得を検証します。実際のセッションにはアクセスしません。
+
 `api.integration.webhook-team-profile-secrets` は `E2E_PROXY_SERVER_BINARY` のローカル API と一時 DB にチーム、シークレット、プロファイル、Webhook を作り、署名付き PR 配信から割り当てまでを検証します。実ランナーは起動せず、終了時に一時 DB を破棄します。
 
 `api.auth.unified-token-api` は `E2E_PROXY_SERVER_BINARY` に指定した実 API の絶対パスと PATH 上の `redis-server` を使います。ローカルの GitHub fixture、一時 SQLite と Redis で旧キー経路の廃止、個人・チームのトークン権限、失効、期限切れを検証します。作成したチームとトークンはテスト終了時に削除します。

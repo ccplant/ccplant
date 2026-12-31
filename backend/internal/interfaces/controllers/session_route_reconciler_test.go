@@ -423,3 +423,37 @@ func TestDeleteRemoteSessionFromWorkerBypassesOwnership(t *testing.T) {
 		t.Fatalf("status=%d deleted=%t, want worker cleanup to finalize", rec.Code, routeRepo.deleted)
 	}
 }
+
+func TestForceDeleteFailedSession(t *testing.T) {
+	for _, tc := range []struct {
+		name, owner, status, pending string
+		want                         int
+	}{
+		{"failed", "user-1", "delete_failed", "", 204},
+		{"other owner", "user-2", "delete_failed", "", 403},
+		{"active", "user-1", "running", "", 409},
+		{"retry pending", "user-1", "delete_failed", "request", 409},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tunnel := &lifecycleTunnel{}
+			repo := &deletionRouteRepo{route: &repositories.SessionRoute{
+				SessionID: "public-id", RemoteSessionID: "runner-id", ManagerID: "manager-a",
+				UserID: tc.owner, Scope: string(entities.ScopeUser), Status: tc.status, DeletionRequestID: tc.pending,
+			}}
+			store := &allocationReader{}
+			controller := controllers.NewSessionController(
+				&routeSessionManagerProvider{manager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}, nil,
+				controllers.WithSessionRouteRepository(repo),
+				controllers.WithESMControlTunnel(tunnel),
+				controllers.WithSessionRunnerStore(store),
+			)
+			ctx, rec := routeContext(echo.New(), http.MethodDelete, "/sessions/public-id?finalize_failed=true", "public-id")
+			if err := controller.DeleteSession(ctx); err != nil {
+				ctx.Echo().HTTPErrorHandler(err, ctx)
+			}
+			if rec.Code != tc.want || repo.deleted != (tc.want == 204) || (store.deletedConfiguration == "public-id") != (tc.want == 204) || tunnel.enqueued || tunnel.path != "" {
+				t.Fatalf("status=%d deleted=%t configuration=%q tunnel=%+v", rec.Code, repo.deleted, store.deletedConfiguration, tunnel)
+			}
+		})
+	}
+}

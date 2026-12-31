@@ -2201,6 +2201,30 @@ func (c *SessionController) DeleteSession(ctx echo.Context) error {
 	}
 
 	session := c.getSessionManager().GetSession(sessionID)
+	if ctx.QueryParam("finalize_failed") == "true" {
+		if session != nil || c.sessionRouteRepo == nil {
+			return echo.NewHTTPError(http.StatusConflict, "No failed session route")
+		}
+		reqCtx := ctx.Request().Context()
+		route, err := freshSessionRoute(reqCtx, c.sessionRouteRepo, sessionID)
+		if err != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to look up session route").SetInternal(err)
+		}
+		if route == nil {
+			return ctx.NoContent(http.StatusNoContent)
+		}
+		if !sessionAllowed(ctx, entities.PermissionSessionTerminate, route.SessionID, route.UserID, route.Scope, route.TeamID) {
+			return echo.ErrForbidden
+		}
+		if route.Status != "delete_failed" || route.DeletionRequestID != "" {
+			return echo.NewHTTPError(http.StatusConflict, "Only failed deletions can be finalized")
+		}
+		const path = "force_delete_failed"
+		if err := c.finalizeRouteLocally(reqCtx, route, c.resolveSessionUsageDimensions(reqCtx, sessionID, path), path); err != nil {
+			return echo.NewHTTPError(http.StatusConflict, "Failed to finalize session route").SetInternal(err)
+		}
+		return ctx.NoContent(http.StatusNoContent)
+	}
 	uncreatedAllocation := false
 	if session == nil {
 		// Check if it's a remote session

@@ -14,6 +14,7 @@ import { formatDate, formatRelativeTime } from '../../utils/timeUtils'
 import { truncateText } from '../../utils/textUtils'
 import { useTeamScope } from '../../contexts/TeamScopeContext'
 import { isSnapshotCurrent } from '../../lib/sessionProgressMachine'
+import { actionClass } from '@/design-system'
 
 function createAgentStatusFromSession(session: Pick<Session, 'status' | 'updated_at'>): AgentStatus {
   switch (session.status) {
@@ -326,8 +327,11 @@ export default function SessionListView({ tagFilters, onSessionsUpdate, creating
   }
 
 
-  const deleteSession = async (sessionId: string) => {
-    if (!confirm('このセッションを削除してもよろしいですか？')) return
+  const deleteSession = async (sessionId: string, force = false) => {
+    const message = force
+      ? `セッション ${sessionId.slice(0, 8)} を強制削除しますか？管理情報を削除すると元に戻せません。外部の実行環境が稼働し続ける可能性があります。`
+      : 'このセッションを削除してもよろしいですか？'
+    if (!confirm(message)) return
 
     try {
       setDeletingSession(sessionId)
@@ -337,13 +341,13 @@ export default function SessionListView({ tagFilters, onSessionsUpdate, creating
       if (acpMode) {
         await acpClient.closeSession(sessionId)
       } else {
-        await agentAPI.delete!(sessionId)
+        await agentAPI.delete(sessionId, { force })
       }
 
       fetchSessions()
       onSessionsUpdate()
 
-      setSuccess('セッションを削除しました')
+      setSuccess(force ? 'セッションの管理情報を強制削除しました' : 'セッションを削除しました')
       setTimeout(() => setSuccess(null), 3000)
     } catch (err) {
       console.error('Failed to delete session:', err)
@@ -553,6 +557,9 @@ export default function SessionListView({ tagFilters, onSessionsUpdate, creating
     }
     if (session.status === 'suspending') {
       return { status: 'starting' as const, colorClass: 'bg-violet-500 animate-pulse', text: 'サスペンド中' }
+    }
+    if (session.status === 'delete_failed') {
+      return { status: 'error' as const, colorClass: 'bg-red-500', text: '削除失敗' }
     }
     if (session.status === 'terminating') {
       return { status: 'terminating' as const, colorClass: 'bg-gray-400 animate-pulse', text: '削除中' }
@@ -1005,7 +1012,9 @@ export default function SessionListView({ tagFilters, onSessionsUpdate, creating
                             title={`Agent: ${agentStatusInfo.text}`}
                           />
                           {/* 新規セッション/作成中/起動中バッジ */}
-                          {(isNew || session.status === 'creating' || session.status === 'starting' || session.status === 'error' || session.status === 'timeout') && (
+                          {session.status === 'delete_failed' ? (
+                            <span className="text-sm text-red-700 dark:text-red-300">{agentStatusInfo.text}</span>
+                          ) : (isNew || session.status === 'creating' || session.status === 'starting' || session.status === 'error' || session.status === 'timeout') && (
                             <span className={`inline-flex items-center px-2 py-0.5 text-xs font-medium rounded-full ${
                               session.status === 'error' || session.status === 'timeout'
                                 ? 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200'
@@ -1250,6 +1259,16 @@ export default function SessionListView({ tagFilters, onSessionsUpdate, creating
                           </div>
                         )}
                         
+                        {!acpMode && session.status === 'delete_failed' && (
+                          <button
+                            type="button"
+                            className={actionClass('danger')}
+                            disabled={deletingSession === session.session_id}
+                            onClick={() => deleteSession(session.session_id, true)}
+                          >
+                            強制削除
+                          </button>
+                        )}
                         <button
                           onClick={() => deleteSession(session.session_id)}
                           disabled={deletingSession === session.session_id}
