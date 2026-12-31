@@ -7738,51 +7738,6 @@
         }
       }
     },
-    "/internal/external-session-manager/runtime-profile": {
-      "get": {
-        "summary": "Get the parent runtime profile snapshot",
-        "description": "Returns the current content-addressed runtime profile after the allocation long-poll reports a new revision.",
-        "operationId": "getExternalSessionManagerRuntimeProfile",
-        "tags": [
-          "External Session Managers"
-        ],
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Current runtime profile snapshot",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "revision",
-                    "profile"
-                  ],
-                  "properties": {
-                    "revision": {
-                      "type": "string"
-                    },
-                    "profile": {
-                      "type": "object"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Invalid manager connection token"
-          },
-          "503": {
-            "description": "Runtime profile unavailable"
-          }
-        }
-      }
-    },
     "/internal/session-runtime/{sessionId}/requests": {
       "get": {
         "summary": "Long-poll direct runtime requests for a Session Pod",
