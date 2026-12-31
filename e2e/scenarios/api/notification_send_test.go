@@ -12,7 +12,8 @@ import (
 func TestNotificationSendFailures(t *testing.T) {
 	admin := client(t)
 	owner, id, _ := notificationFixture(t, admin, "notification:subscribe", "notification:unsubscribe", "notification:history", "notification:send")
-	limited, other, revoke := notificationFixture(t, admin, "session:read")
+	limited, other, revoke := notificationFixture(t, admin, "notification:history")
+	request(t, limited, http.MethodGet, "/notifications/history", nil, nil, http.StatusOK)
 	const send = "/notifications/send"
 	msg := map[string]string{"title": apitest.UniqueName(), "body": "fixture", "user_id": other}
 	request(t, limited, http.MethodPost, send, msg, nil, http.StatusForbidden)
