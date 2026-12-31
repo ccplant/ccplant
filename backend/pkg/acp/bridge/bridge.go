@@ -46,10 +46,11 @@ type rpcError struct {
 
 // sessionUpdateParams is the params envelope for a session/update notification.
 type sessionUpdateParams struct {
-	SessionId string            `json:"sessionId"`
-	Update    acp.SessionUpdate `json:"update"`
-	Time      time.Time         `json:"time"`
-	Replayed  bool              `json:"replayed,omitempty"`
+	SessionId   string            `json:"sessionId"`
+	Update      acp.SessionUpdate `json:"update"`
+	Time        time.Time         `json:"time"`
+	RewindStart *int              `json:"rewindStart,omitempty"`
+	Replayed    bool              `json:"replayed,omitempty"`
 }
 
 // ----------------------------------------------------------------------------
@@ -89,8 +90,10 @@ type Bridge struct {
 	promptCompletions   chan promptCompletion
 	taskStopCompletions chan asyncTaskStopCompletion
 	runDone             chan struct{}
-	outputFile          string // path to append conversation history in acp-posts format
-	historyFile         string // raw JSON-RPC JSONL used to restore GET /messages
+	outputFile          string       // path to append conversation history in acp-posts format
+	historyFile         string       // raw JSON-RPC JSONL used to restore GET /messages
+	operationMu         sync.RWMutex // excludes rewind and fork from other session operations
+	updateMu            sync.Mutex   // serializes queued updates with rewind publication
 
 	subsMu       sync.Mutex
 	subs         []*subscriber
@@ -105,6 +108,11 @@ type Bridge struct {
 	lastUserMessageIdx      int
 	userMessageIndices      []int // history indices of each user_message_chunk
 	lastHistoryWasUserChunk bool
+	liveRewindStart         int                    // guarded by updateMu
+	rewindPoints            map[string]rewindPoint // guarded by histMu
+	rewindResult            *rewindRecord
+	lastSuccessfulRewind    string
+	rewindUncertain         bool
 	restoredHistory         bool
 	cursorMu                sync.RWMutex
 	cursorFile              string
@@ -113,7 +121,6 @@ type Bridge struct {
 	restoredSubagentEvents  map[string]int
 	subagentHistoryIndices  []int
 	restoredCursors         map[string]struct{}
-	forkMu                  sync.Mutex
 	restoredCompactions     map[string]struct{}
 
 	// Agent-initiated RPCs (e.g. session/request_permission):
@@ -134,7 +141,7 @@ type Bridge struct {
 	// Mirrors the agentapi status convention so the proxy can watch GET /events.
 	statusMu            sync.RWMutex
 	currentStatus       string
-	promptRunning       bool
+	activePrompts       int
 	promptFailed        bool
 	asyncTasks          map[string]asyncTask // active tasks only
 	backgroundSubagents map[string]struct{}  // live native children, keyed by child session ID
@@ -158,6 +165,7 @@ func (b *Bridge) SetHistoryFile(path string) error {
 	if err != nil {
 		return err
 	}
+	var pending *rewindRecord
 	for _, line := range bytes.Split(data, []byte{'\n'}) {
 		line = bytes.TrimSpace(line)
 		if len(line) == 0 || !json.Valid(line) {
@@ -170,11 +178,72 @@ func (b *Bridge) SetHistoryFile(path string) error {
 		if isPromptContextCanceledErrorRaw(raw) {
 			continue
 		}
-		if isUserMessageRaw(raw) {
-			b.promptFailed = false
-			b.lastUserMessageIdx = len(b.history)
-			b.userMessageIndices = append(b.userMessageIndices, len(b.history))
+		var entry struct {
+			Method string       `json:"method"`
+			Params rewindRecord `json:"params"`
 		}
+		_ = json.Unmarshal(raw, &entry)
+		if entry.Params.SessionID != b.sessionId &&
+			(entry.Method == rewindPendingEvent || (entry.Method == rewindEvent && entry.Params.Result.Rewound)) {
+			return errors.New("ACP rewind journal belongs to a different provider session")
+		}
+		if entry.Params.SessionID == b.sessionId {
+			switch entry.Method {
+			case rewindPendingEvent:
+				pending = &entry.Params
+			case rewindEvent:
+				if entry.Params.Result.Rewound || entry.Params.Start != nil {
+					if !entry.Params.Result.Rewound || entry.Params.Start == nil || pending == nil ||
+						entry.Params.CheckpointID == "" || pending.CheckpointID != entry.Params.CheckpointID ||
+						pending.CursorID != entry.Params.CursorID {
+						return errors.New("ACP history contains a rewind without a verified workspace checkpoint")
+					}
+					if *entry.Params.Start < 0 || *entry.Params.Start >= len(b.history) {
+						return errors.New("invalid ACP rewind history position")
+					}
+					b.discardHistoryLocked(*entry.Params.Start)
+					b.clearHistoricalFileReportsLocked(*entry.Params.Start)
+					b.lastSuccessfulRewind = entry.Params.CursorID
+				}
+				pending = nil
+				b.rewindResult = &entry.Params
+			}
+		}
+		b.history = append(b.history, raw)
+	}
+	if pending != nil {
+		return errors.New("ACP history contains a rewind with an unknown outcome")
+	}
+	b.rebuildHistoryLocked()
+	b.restoredHistory = len(b.history) > 0
+	if b.promptFailed {
+		b.currentStatus = "error"
+	}
+	return nil
+}
+
+func (b *Bridge) rebuildHistoryLocked() {
+	b.userMessageIndices = nil
+	b.subagentHistoryIndices = nil
+	b.restoredSubagentEvents = nil
+	b.lastUserMessageIdx = -1
+	b.lastHistoryWasUserChunk = false
+	b.promptFailed = false
+	b.rewindPoints = make(map[string]rewindPoint)
+	b.restoredCursors = make(map[string]struct{})
+	b.restoredCompactions = make(map[string]struct{})
+	b.lifecycle = newLifecycleGuard()
+	clear(b.finishedTasks)
+	clear(b.asyncTasks)
+	clear(b.taskHistory)
+	for index, raw := range b.history {
+		isUser := isUserMessageRaw(raw)
+		if isUser && !b.lastHistoryWasUserChunk {
+			b.promptFailed = false
+			b.lastUserMessageIdx = index
+			b.userMessageIndices = append(b.userMessageIndices, index)
+		}
+		b.lastHistoryWasUserChunk = isUser
 		var envelope struct {
 			Params sessionUpdateParams `json:"params"`
 			Result json.RawMessage     `json:"result"`
@@ -183,13 +252,8 @@ func (b *Bridge) SetHistoryFile(path string) error {
 		_ = json.Unmarshal(raw, &envelope)
 		update := envelope.Params.Update
 		if (update.Kind == acp.SessionUpdateKindCursorUpdate || update.Kind.IsAsyncTask()) && envelope.Params.SessionId != b.sessionId {
+			b.history[index] = discardedEvent
 			continue
-		}
-		if update.Kind == acp.SessionUpdateKindCursorUpdate && update.CursorID != "" {
-			if b.restoredCursors == nil {
-				b.restoredCursors = make(map[string]struct{})
-			}
-			b.restoredCursors[update.CursorID] = struct{}{}
 		}
 		var result acp.PromptResult
 		if json.Unmarshal(envelope.Result, &result) == nil && result.StopReason != "" {
@@ -198,13 +262,13 @@ func (b *Bridge) SetHistoryFile(path string) error {
 			b.promptFailed = acp.SessionFailureSeverity(rpcErrorMeta(envelope.Error.Data)) == "error"
 		}
 		if event := envelope.Params.Update.Subagent; event != nil && envelope.Params.SessionId == b.sessionId {
-			b.subagentHistoryIndices = append(b.subagentHistoryIndices, len(b.history))
+			b.subagentHistoryIndices = append(b.subagentHistoryIndices, index)
 			update, announcement := acp.SubagentHistoryEvent(event.Update)
 			if announcement {
 				// History can describe a prior connection's activity. Only a
 				// new announcement can confirm capabilities on this connection.
 				event.Update = update
-				raw, _ = json.Marshal(jsonRPCMsg{
+				b.history[index], _ = json.Marshal(jsonRPCMsg{
 					JSONRPC: "2.0", Method: "session/update", Params: envelope.Params,
 				})
 			} else {
@@ -227,24 +291,19 @@ func (b *Bridge) SetHistoryFile(path string) error {
 					if historical, err := json.Marshal(jsonRPCMsg{
 						JSONRPC: "2.0", Method: "session/update", Params: envelope.Params,
 					}); err == nil {
-						raw = historical
+						b.history[index] = historical
 					}
+				}
+				if update.Kind == acp.SessionUpdateKindCursorUpdate && update.CursorID != "" {
+					b.restoredCursors[update.CursorID] = struct{}{}
+					b.recordRewindPointLocked(envelope.Params, index)
 				}
 			}
 			if id := envelope.Params.Update.CompactionID; id != "" {
-				if b.restoredCompactions == nil {
-					b.restoredCompactions = make(map[string]struct{})
-				}
 				b.restoredCompactions[id] = struct{}{}
 			}
 		}
-		b.history = append(b.history, raw)
 	}
-	b.restoredHistory = len(b.history) > 0
-	if b.promptFailed {
-		b.currentStatus = "error"
-	}
-	return nil
 }
 
 func isPromptContextCanceledErrorRaw(raw json.RawMessage) bool {
@@ -313,6 +372,7 @@ func New(client *acp.Client, sessionId string, verbose bool, outputFile string, 
 		finishedTasks:       make(map[string]struct{}),
 		taskHistory:         make(map[[sha256.Size]byte]struct{}),
 		lastUserMessageIdx:  -1,
+		liveRewindStart:     -1,
 		lifecycle:           newLifecycleGuard(),
 	}
 }
@@ -367,8 +427,9 @@ func (b *Bridge) appendToOutputFile(text string) {
 
 // UserPromptInfo describes one user prompt turn for GET /messages metadata.
 type UserPromptInfo struct {
-	Index   int    `json:"index"`
-	Preview string `json:"preview,omitempty"`
+	Index          int    `json:"index"`
+	Preview        string `json:"preview,omitempty"`
+	RewindCursorID string `json:"rewindCursorId,omitempty"`
 }
 
 // Messages returns a snapshot of broadcasted JSON-RPC messages from the last
@@ -385,6 +446,10 @@ func (b *Bridge) Messages() []json.RawMessage {
 func (b *Bridge) MessagesSnapshot() ([]json.RawMessage, int) {
 	b.histMu.RLock()
 	defer b.histMu.RUnlock()
+	return b.messagesSnapshotLocked(), len(b.history) - 1
+}
+
+func (b *Bridge) messagesSnapshotLocked() []json.RawMessage {
 	start := max(b.lastUserMessageIdx, 0)
 	// Announcements and child conversations can span several root turns.
 	// Include their earlier history alongside the latest root turn.
@@ -393,7 +458,7 @@ func (b *Bridge) MessagesSnapshot() ([]json.RawMessage, int) {
 	for _, index := range b.subagentHistoryIndices[:earlier] {
 		messages = append(messages, b.history[index])
 	}
-	return append(messages, b.history[start:]...), len(b.history) - 1
+	return append(messages, b.history[start:]...)
 }
 
 // UserPromptCount returns the number of user prompts recorded in history.
@@ -431,11 +496,26 @@ func (b *Bridge) UserPromptInfos() []UserPromptInfo {
 	b.histMu.RLock()
 	defer b.histMu.RUnlock()
 
+	return b.userPromptInfosLocked()
+}
+
+func (b *Bridge) userPromptInfosLocked() []UserPromptInfo {
 	infos := make([]UserPromptInfo, len(b.userMessageIndices))
+	cursors := make(map[int]string, len(b.rewindPoints))
+	if b.supportsRewind() {
+		b.cursorMu.RLock()
+		for _, cursor := range b.cursors {
+			if point, ok := b.rewindPoints[cursor.ID]; ok && point.checkpointID == cursor.rewindCheckpoint {
+				cursors[point.start] = cursor.ID
+			}
+		}
+		b.cursorMu.RUnlock()
+	}
 	for i, histIdx := range b.userMessageIndices {
 		infos[i] = UserPromptInfo{
-			Index:   i,
-			Preview: userPromptPreviewFromRawLocked(b.history[histIdx]),
+			Index:          i,
+			Preview:        userPromptPreviewFromRawLocked(b.history[histIdx]),
+			RewindCursorID: cursors[histIdx],
 		}
 	}
 	return infos
@@ -548,22 +628,30 @@ func (b *Bridge) setStatus(status string) {
 	b.notifyStatusChange(prev, status)
 }
 
-// setPromptRunning updates prompt activity independently of live background work.
-func (b *Bridge) setPromptRunning(running bool) {
-	b.setPromptActivity(running, false)
-}
-
-func (b *Bridge) setPromptActivity(running, failed bool) {
+// startPrompt records a prompt before it is handed to the adapter and
+// returns whether there were other prompts in flight.
+func (b *Bridge) startPrompt() bool {
 	b.statusMu.Lock()
 	defer b.statusMu.Unlock()
-	b.promptRunning = running
+	b.activePrompts++
+	b.promptFailed = false
+	b.updateActivityStatusLocked()
+	return b.activePrompts > 1
+}
+
+func (b *Bridge) completePrompt(failed bool) {
+	b.statusMu.Lock()
+	defer b.statusMu.Unlock()
+	if b.activePrompts > 0 {
+		b.activePrompts--
+	}
 	b.promptFailed = failed
 	b.updateActivityStatusLocked()
 }
 
 func (b *Bridge) updateActivityStatusLocked() {
 	status := "stable"
-	if b.promptRunning || len(b.asyncTasks) > 0 || len(b.backgroundSubagents) > 0 {
+	if b.activePrompts > 0 || len(b.asyncTasks) > 0 || len(b.backgroundSubagents) > 0 {
 		status = "running"
 	} else if b.promptFailed {
 		status = "error"
@@ -743,7 +831,15 @@ func (b *Bridge) Run(ctx context.Context) {
 			return
 
 		case _, ok := <-b.acp.UpdatesReady():
-			b.drainUpdates()
+			b.updateMu.Lock()
+			b.drainUpdatesLocked()
+			b.statusMu.RLock()
+			promptRunning := b.activePrompts > 0
+			b.statusMu.RUnlock()
+			if !promptRunning || !ok {
+				b.flushChunkBuffer()
+			}
+			b.updateMu.Unlock()
 			if !ok {
 				b.flushChunkBuffer()
 				return
@@ -773,18 +869,6 @@ func (b *Bridge) Run(ctx context.Context) {
 	}
 }
 
-func (b *Bridge) drainUpdates() {
-	for _, update := range b.acp.TakeUpdates() {
-		b.emitUpdate(update)
-	}
-	b.statusMu.RLock()
-	promptRunning := b.promptRunning
-	b.statusMu.RUnlock()
-	if !promptRunning {
-		b.flushChunkBuffer()
-	}
-}
-
 // isChunkKind reports whether kind is a streaming chunk that should be buffered.
 func isChunkKind(kind acp.SessionUpdateKind) bool {
 	return kind == acp.SessionUpdateKindAgentMessageChunk ||
@@ -796,7 +880,25 @@ func isChunkKind(kind acp.SessionUpdateKind) bool {
 // them as a single batched session/update when the kind changes or a non-chunk
 // event arrives.  Non-chunk events (tool_call, plan, …) are broadcast immediately
 // after the pending chunk buffer is flushed.
+func (b *Bridge) drainUpdates() {
+	b.updateMu.Lock()
+	defer b.updateMu.Unlock()
+	b.drainUpdatesLocked()
+}
+
+func (b *Bridge) drainUpdatesLocked() {
+	for _, update := range b.acp.TakeUpdates() {
+		b.emitUpdateLocked(update)
+	}
+}
+
 func (b *Bridge) emitUpdate(update acp.SessionUpdate) {
+	b.updateMu.Lock()
+	defer b.updateMu.Unlock()
+	b.emitUpdateLocked(update)
+}
+
+func (b *Bridge) emitUpdateLocked(update acp.SessionUpdate) {
 	if update.SourceSessionId != "" && update.SourceSessionId != b.sessionId {
 		if b.verbose {
 			log.Printf("[bridge] rejected update owned by a foreign session kind=%s", update.Kind)
@@ -847,14 +949,23 @@ func (b *Bridge) emitUpdate(update acp.SessionUpdate) {
 		}
 		b.cursorMu.Lock()
 		next := slices.DeleteFunc(slices.Clone(b.cursors), func(cursor Cursor) bool { return cursor.ID == update.CursorID })
-		next = append(next, Cursor{ID: update.CursorID, Fork: update.CursorCapabilities["fork"] != nil})
+		next = append(next, Cursor{
+			ID: update.CursorID, Fork: update.CursorCapabilities["fork"] != nil,
+			rewindCheckpoint: update.WorkspaceRewindCheckpoint(),
+		})
 		if err := b.persistCursors(next); err != nil {
 			log.Printf("[bridge] failed to persist ACP cursors: %v", err)
 		}
 		b.cursors = next
 		b.cursorMu.Unlock()
-		if _, exists := b.restoredCursors[update.CursorID]; update.Replayed && exists {
-			return
+		_, restored := b.restoredCursors[update.CursorID]
+		if update.Replayed && restored {
+			b.histMu.RLock()
+			point, active := b.rewindPoints[update.CursorID]
+			b.histMu.RUnlock()
+			if !active || point.checkpointID == update.WorkspaceRewindCheckpoint() {
+				return
+			}
 		}
 	}
 
@@ -931,9 +1042,10 @@ func (b *Bridge) emitUpdate(update acp.SessionUpdate) {
 		JSONRPC: "2.0",
 		Method:  "session/update",
 		Params: sessionUpdateParams{
-			SessionId: b.sessionId,
-			Update:    update,
-			Time:      time.Now(),
+			SessionId:   b.sessionId,
+			Update:      update,
+			Time:        time.Now(),
+			RewindStart: b.rewindStart(update),
 		},
 	}
 	b.broadcast(msg)
@@ -1045,13 +1157,20 @@ func (b *Bridge) handlePermissionRequest(req acp.PermissionRequest) {
 // clientID is the raw JSON-RPC id from the HTTP client; the result (or error)
 // is emitted via SSE with that same id so the client can correlate the response.
 func (b *Bridge) SendPrompt(clientID json.RawMessage, prompt []acp.ContentBlock) error {
-	b.forkMu.Lock()
-	defer b.forkMu.Unlock()
+	if !b.operationMu.TryRLock() {
+		return errors.New("session rewind or prompt submission in progress")
+	}
+	defer b.operationMu.RUnlock()
+	if b.rewindUncertain {
+		return errors.New("session rewind outcome is unknown")
+	}
 	b.gatewayMu.Lock()
 	defer b.gatewayMu.Unlock()
 	if b.gateway.Status == "submitting" {
 		return fmt.Errorf("gateway authentication is in progress")
 	}
+	b.updateMu.Lock()
+	defer b.updateMu.Unlock()
 	promptCtx := b.serverCtx
 	bridgeRunning := promptCtx != nil
 	if !bridgeRunning {
@@ -1060,12 +1179,22 @@ func (b *Bridge) SendPrompt(clientID json.RawMessage, prompt []acp.ContentBlock)
 
 	log.Printf("[bridge] SendPrompt (session=%s, clientID=%s, blocks=%d)", b.sessionId, clientID, len(prompt))
 
+	b.histMu.RLock()
+	start := len(b.history)
+	b.histMu.RUnlock()
+	overlap := b.startPrompt()
+	b.liveRewindStart = -1
+	if !overlap {
+		b.liveRewindStart = start
+	}
+
 	// Broadcast the user's prompt blocks as synthetic session/update notifications.
 	// The ACP server does not echo user messages, so we emit it here to ensure
 	// it appears in both the SSE live stream and GET /messages history.
 	for _, block := range prompt {
 		userContentRaw, err := json.Marshal(block)
 		if err != nil {
+			b.completePrompt(true)
 			return fmt.Errorf("marshal prompt content block: %w", err)
 		}
 		b.broadcast(jsonRPCMsg{
@@ -1081,7 +1210,6 @@ func (b *Bridge) SendPrompt(clientID json.RawMessage, prompt []acp.ContentBlock)
 			},
 		})
 	}
-	b.setPromptRunning(true)
 
 	go func() {
 		result, err := b.acp.PromptWithResult(promptCtx, prompt)
@@ -1112,7 +1240,7 @@ func (b *Bridge) finishPrompt(clientID json.RawMessage, result acp.PromptResult,
 	if severity != "" {
 		b.emitUpdate(acp.SessionUpdate{Kind: acp.SessionUpdateKindSessionInfoUpdate, Meta: result.Meta})
 	}
-	defer b.setPromptActivity(false, severity == "error")
+	defer b.completePrompt(severity == "error")
 
 	if err != nil {
 		// A client cancellation or server shutdown interrupts the in-flight ACP
@@ -1178,6 +1306,10 @@ func (b *Bridge) HandleReply(id int64, result json.RawMessage) error {
 // The result is also emitted as a config_option_update notification so live UI clients
 // observe the same configuration state that the HTTP caller receives.
 func (b *Bridge) SetSessionConfigOption(ctx context.Context, params acp.SessionSetConfigOptionParams) (acp.SessionSetConfigOptionResult, error) {
+	if !b.operationMu.TryRLock() {
+		return acp.SessionSetConfigOptionResult{}, errors.New("session operation in progress")
+	}
+	defer b.operationMu.RUnlock()
 	result, err := b.acp.SetSessionConfigOption(ctx, params)
 	if err != nil {
 		return acp.SessionSetConfigOptionResult{}, err
@@ -1201,6 +1333,10 @@ func (b *Bridge) SetSessionConfigOption(ctx context.Context, params acp.SessionS
 
 // Cancel cancels the current agent turn.
 func (b *Bridge) Cancel(ctx context.Context) error {
+	if !b.operationMu.TryRLock() {
+		return errors.New("session operation in progress")
+	}
+	defer b.operationMu.RUnlock()
 	b.cancelElicitationsFor(b.sessionId)
 	b.cancelPermissionsFor(b.sessionId)
 	var agentErr error
@@ -1321,8 +1457,13 @@ func (b *Bridge) broadcast(msg jsonRPCMsg) {
 		b.userMessageIndices = append(b.userMessageIndices, len(b.history))
 	}
 	b.lastHistoryWasUserChunk = isUserChunk
-	if params, ok := msg.Params.(sessionUpdateParams); ok && params.Update.Subagent != nil {
-		b.subagentHistoryIndices = append(b.subagentHistoryIndices, len(b.history))
+	if params, ok := msg.Params.(sessionUpdateParams); ok {
+		if params.Update.Kind == acp.SessionUpdateKindCursorUpdate {
+			b.recordRewindPointLocked(params, len(b.history))
+		}
+		if params.Update.Subagent != nil {
+			b.subagentHistoryIndices = append(b.subagentHistoryIndices, len(b.history))
+		}
 	}
 	b.history = append(b.history, raw)
 	if b.historyFile != "" {

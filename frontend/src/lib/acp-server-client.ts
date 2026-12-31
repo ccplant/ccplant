@@ -108,6 +108,7 @@ export interface ACPPromptContentBlock {
 }
 
 export interface ACPServerEventCallbacks {
+  onRewind?: (cursorId: string) => void;
   onSessionReset?: (sessionId: string) => void;
   onMessage: (message: SessionMessage) => void;
   onChunk?: (msgId: number, text: string) => void;
@@ -455,6 +456,11 @@ export class ACPServerClient {
           callbacks.onMessage(work);
         }
 
+        if (msg.method === '_ccplant/rewind_result') {
+          const result = msg.params as { cursorId?: string; result?: { rewound?: boolean } };
+          if (result?.cursorId && result.result?.rewound) callbacks.onRewind?.(result.cursorId);
+          return;
+        }
         if (msg.method === '_ccplant/permission_state' && Array.isArray(msg.params)) {
           callbacks.onPermissionState?.(permissionSnapshot(msg.params));
           return;

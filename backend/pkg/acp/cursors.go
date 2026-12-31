@@ -24,7 +24,7 @@ func (c *Client) ForkSession(ctx context.Context, cursorID string) (string, erro
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return "", err
 	}
-	if result.SessionId == "" || result.SessionId == sessionID {
+	if result.SessionId == "" || c.OwnsSession(result.SessionId) {
 		return "", fmt.Errorf("adapter returned an invalid fork session ID")
 	}
 	// session/fork opens the child in this adapter. Release its writer lock

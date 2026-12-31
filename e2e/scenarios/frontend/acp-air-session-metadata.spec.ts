@@ -92,3 +92,75 @@ test('AIR known models label available config choices and refresh on reload @acp
   await expect(models.getByRole('option')).toHaveText(['Updated Daily Model', 'custom-unknown'])
   await expect(models).toHaveValue('custom-unknown')
 })
+
+test('AIR rewind requires confirmation, shows a refusal, and refreshes the conversation @acp-air-rewind', async ({ page, baseURL }) => {
+  const id = 'air-rewind-fixture'
+  const sessionId = 'agent-session'
+  const retained = 'Keep this prompt'
+  const discarded = 'Discard this prompt'
+  await mockSession(page, baseURL!, id)
+  await page.route(`**/api/v1/${id}/session`, route => route.fulfill({
+    json: { sessionId, status: 'ready', supportsRewind: true },
+  }))
+  const update = (text: string) => ({ jsonrpc: '2.0', method: 'session/update', params: {
+    sessionId, update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text } },
+  } })
+  let rewound = false
+  let calls = 0
+  await page.route(`**/api/v1/${id}/messages*`, route => route.fulfill({
+    json: {
+      messages: rewound ? [update(retained)] : [update(retained), update(discarded)],
+      userPrompts: rewound ? [{ index: 0, preview: retained }] : [
+        { index: 0, preview: retained },
+        { index: 1, preview: discarded, rewindCursorId: 'before:two' },
+      ],
+      lastEventId: rewound ? 5 : 3,
+      lastSuccessfulRewindCursorId: rewound ? 'before:two' : undefined,
+    },
+  }))
+  await page.route(`**/api/v1/${id}/rpc`, route => {
+    const rpc = route.request().postDataJSON()
+    expect(rpc.method).toBe('_session/rewind')
+    expect(rpc.params).toEqual({ sessionId, cursorId: 'before:two', confirmed: true })
+    calls++
+    rewound = calls === 3
+    return route.fulfill({
+      json: { jsonrpc: '2.0', id: rpc.id, result: rewound ? { rewound } : { rewound, reason: calls === 1 ? 'backgroundWork' : 'workspaceConflict' } },
+    })
+  })
+
+  await page.goto(`/sessions/${id}`, { waitUntil: 'domcontentloaded' })
+  const discardedMessage = page.getByText(discarded, { exact: true })
+  await expect(discardedMessage).toBeVisible({ timeout: 25_000 })
+  await page.getByRole('button', { name: 'その他の操作' }).click()
+  await page.getByRole('button', { name: 'セッション情報', exact: true }).click()
+  await page.getByRole('button', { name: '巻き戻し地点を読み込む' }).click()
+  await page.getByRole('combobox', { name: '巻き戻し地点' }).selectOption('before:two')
+  const rewind = page.getByRole('button', { name: '会話を巻き戻す' })
+  page.once('dialog', async dialog => {
+    expect(dialog.message()).toContain(discarded)
+    expect(dialog.message()).toContain('元に戻せません')
+    expect(dialog.message()).toContain('ワークスペースをその直前のチェックポイントに戻します')
+    await dialog.dismiss()
+  })
+  await rewind.click()
+  expect(calls).toBe(0)
+  await expect(discardedMessage).toBeVisible()
+
+  page.once('dialog', dialog => dialog.accept())
+  await rewind.click()
+  await expect(page.getByText('バックグラウンドタスクやサブエージェントが完了してから再試行してください。')).toBeVisible()
+  await expect(discardedMessage).toBeVisible()
+
+  page.once('dialog', dialog => dialog.accept())
+  await rewind.click()
+  await expect(page.getByText('ワークスペースに競合する変更があるため、巻き戻しを中止しました。')).toBeVisible()
+  await expect(discardedMessage).toBeVisible()
+
+  page.once('dialog', dialog => dialog.accept())
+  await rewind.click()
+  await expect(page.getByText(retained, { exact: true })).toBeVisible()
+  await expect(discardedMessage).toHaveCount(0)
+  await expect(page.getByText('会話を巻き戻しました。ワークスペースをチェックポイントに戻しました。')).toBeVisible()
+  expect(calls).toBe(3)
+})

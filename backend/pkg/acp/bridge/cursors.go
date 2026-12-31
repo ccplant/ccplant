@@ -6,12 +6,15 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+
+	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
 )
 
 // Cursor is a position the adapter has advertised for this session.
 type Cursor struct {
-	ID   string `json:"cursorId"`
-	Fork bool   `json:"fork"`
+	ID               string `json:"cursorId"`
+	Fork             bool   `json:"fork"`
+	rewindCheckpoint string // re-advertised by this adapter process
 }
 
 type cursorState struct {
@@ -92,4 +95,29 @@ func (b *Bridge) revokeCursor(id string) {
 // Ready closes after the startup replay has been consumed.
 func (b *Bridge) Ready() <-chan struct{} {
 	return b.ready
+}
+
+// pruneCursorsAfterRewind keeps positions advertised in the retained transcript.
+// The caller holds updateMu and histMu while committing the rewind.
+func (b *Bridge) pruneCursorsAfterRewind(start int) error {
+	b.cursorMu.Lock()
+	defer b.cursorMu.Unlock()
+	if len(b.cursors) == 0 {
+		return nil
+	}
+	retained := make(map[string]struct{})
+	for _, raw := range b.history[:start] {
+		var envelope struct {
+			Params sessionUpdateParams `json:"params"`
+		}
+		if json.Unmarshal(raw, &envelope) == nil && envelope.Params.SessionId == b.sessionId &&
+			envelope.Params.Update.Kind == acp.SessionUpdateKindCursorUpdate {
+			retained[envelope.Params.Update.CursorID] = struct{}{}
+		}
+	}
+	b.cursors = slices.DeleteFunc(b.cursors, func(cursor Cursor) bool {
+		_, keep := retained[cursor.ID]
+		return !keep
+	})
+	return b.persistCursors(b.cursors)
 }

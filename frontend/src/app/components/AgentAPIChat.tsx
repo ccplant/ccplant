@@ -11,6 +11,8 @@ import SessionChatHeading from './SessionChatHeading';
 import { createAgentAPIProxyClientFromStorage, ACPSessionInfo, ACPConfigOption, ACPUserPromptInfo, SessionSecretMetadata } from '../../lib/agentapi-proxy-client';
 import { AgentAPIProxyError } from '../../lib/agentapi-proxy-client';
 import { createACPServerClientFromStorage, ACPServerClient } from '../../lib/acp-server-client';
+import ACPRewindControls from './ACPRewindControls';
+import { Alert } from '@/design-system';
 import { ACPElicitationCard } from './ACPElicitationCard';
 import type { ACPElicitation, ACPElicitationResult } from '@/lib/acp-elicitation';
 import { getACPServerEnabled } from '../../types/settings';
@@ -457,6 +459,18 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
     pushNotificationManager.initialize().catch(console.error);
   }, []);
   
+  const [historyRevision, setHistoryRevision] = useState(0);
+  const [rewindNoticeSession, setRewindNoticeSession] = useState<string | null>(null);
+  const lastRewindRef = useRef<{ sessionId: string | null; cursorId: string } | null>(null);
+  const refreshAfterRewind = useCallback((cursorId: string) => {
+    if (lastRewindRef.current?.sessionId === sessionId && lastRewindRef.current.cursorId === cursorId) return;
+    lastRewindRef.current = { sessionId, cursorId };
+    setRewindNoticeSession(sessionId);
+    acpEventSourceRef.current?.close();
+    acpEventSourceRef.current = null;
+    setHistoryRevision(revision => revision + 1);
+  }, [sessionId]);
+
   // Initialize chat when agentAPI is ready - optimized for faster loading
   useEffect(() => {
     if (agentAPI && sessionId) {
@@ -491,6 +505,7 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
             if (agentAPIRef.current) {
               // Shared callback object used for both normal ACP and early-ACP-fallback paths.
               const acpCallbacks = {
+                  onRewind: refreshAfterRewind,
                   onSessionReset: (id: string) => {
                     setMessages([]);
                     setACPInfo(info => ({ ...info, sessionId: id, status: info?.status ?? 'ready', protocolVersion: 2 }));
@@ -648,6 +663,9 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
                 }
                 setMessages(historyResult.messages);
                 setACPUserPrompts(historyResult.userPrompts);
+                if (historyResult.lastSuccessfulRewindCursorId) {
+                  lastRewindRef.current = { sessionId, cursorId: historyResult.lastSuccessfulRewindCursorId };
+                }
                 setLoadedACPStartPromptIndex(historyResult.userPromptIndex ?? getLatestACPUserPromptIndex(historyResult.userPrompts));
                 console.log(`[ACP] initializeChat: restored ${historyResult.messages.length} messages from bridge history`);
 
@@ -840,7 +858,7 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
       };
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, agentAPI, acpServerEnabled, forkId, refreshACPCursors]);
+  }, [sessionId, agentAPI, acpServerEnabled, forkId, refreshACPCursors, historyRevision, refreshAfterRewind]);
 
   const [messages, setMessages] = useState<SessionMessage[]>([]);
   const [hasMoreMessages, setHasMoreMessages] = useState(true);
@@ -1724,6 +1742,11 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
       // 1. Fetch fresh message history from the bridge
       try {
         const latestResult = await agentAPIRef.current!.getACPMessageHistory(sessionId, activeACPSessionId);
+        const rewindCursor = latestResult.lastSuccessfulRewindCursorId;
+        if (rewindCursor && (lastRewindRef.current?.sessionId !== sessionId || lastRewindRef.current.cursorId !== rewindCursor)) {
+          refreshAfterRewind(rewindCursor);
+          return;
+        }
         const latestPromptIndex = latestResult.userPromptIndex ?? getLatestACPUserPromptIndex(latestResult.userPrompts);
         const currentStartIndex = loadedACPStartPromptIndexRef.current;
 
@@ -1771,6 +1794,7 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
       setMessageSSEConnectionStatus('connecting');
 
       const reconnectCallbacks = {
+          onRewind: refreshAfterRewind,
           onCursorUpdate: refreshACPCursors,
           onMessage: (msg: SessionMessage) => {
             setMessages(prev => [...prev, msg]);
@@ -1856,7 +1880,7 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
     };
 
     reconnectACP();
-  }, [isPageVisible, activeACPSessionId, acpInfo?.protocolVersion, sessionId, acpServerEnabled, applyACPConfigOptions, receivePermission, refreshACPCursors, forkId]);
+  }, [isPageVisible, activeACPSessionId, acpInfo?.protocolVersion, sessionId, acpServerEnabled, applyACPConfigOptions, receivePermission, refreshACPCursors, forkId, refreshAfterRewind]);
 
   // Handle new messages and auto-scroll
   useEffect(() => {
@@ -2589,6 +2613,9 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
 
       {/* Input */}
       <div className="bg-white dark:bg-gray-900 border-t border-gray-200 dark:border-gray-700 px-4 sm:px-6 py-3 flex-shrink-0">
+        {sessionId && rewindNoticeSession === sessionId && (
+          <Alert tone="success" role="status" className="mb-3">会話を巻き戻しました。ワークスペースをチェックポイントに戻しました。</Alert>
+        )}
         {/* Control Panel */}
         {showControlPanel && (
           <div className="mb-4 p-3 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-md">
@@ -2689,6 +2716,17 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
                   : ''}
               </span>
             </div>
+            {sessionId && agentAPI && acpInfo?.supportsRewind && (
+              <ACPRewindControls
+                key={sessionId}
+                client={agentAPI}
+                sessionId={sessionId}
+                acpSessionId={acpInfo?.sessionId}
+                disabled={agentStatus?.status === 'running' || !isInitialLoadComplete}
+                revision={historyRevision}
+                onRewind={refreshAfterRewind}
+              />
+            )}
             {acpInfo && (
               <>
                 <div className="grid grid-cols-[7.5rem_minmax(0,1fr)] gap-2">

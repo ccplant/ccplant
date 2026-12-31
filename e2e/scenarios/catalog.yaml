@@ -1360,6 +1360,19 @@ scenarios:
       pool: ""
       manager_namespace: ""
       local_ccplant_binary: ""
+  - id: api.session.acp-air-rewind
+    category: session
+    description: AIR rewind の negotiation、明示確認、background work の拒否、ワークスペースと会話履歴の整合、再起動後の復元を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPAIRSessionRewind
+    timeout: 6m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      local_ccplant_binary: ""
   - id: api.session.acp-air-native-subagents
     category: session
     description: Codex と Claude の AIR 子セッションの所有権、通知と終了の伝播、履歴復元、および Pi のフォールバックを検証する

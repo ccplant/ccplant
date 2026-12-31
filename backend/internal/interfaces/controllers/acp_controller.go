@@ -152,7 +152,7 @@ func (c *ACPController) HandleRPC(ctx echo.Context) error {
 	case "_ccplant/gateway_auth/start", "_ccplant/gateway_auth/status", "_ccplant/gateway_auth/complete", "_ccplant/gateway_auth/cancel":
 		ctx.Response().Header().Set("Cache-Control", "no-store")
 		return c.proxyToBridge(ctx, req)
-	case "session/prompt", "session/cancel", "session/set_config_option", "_session/async_task/stop", "_session/subagent/cancel":
+	case "session/prompt", "session/cancel", "session/set_config_option", "_session/async_task/stop", "_session/subagent/cancel", "_session/rewind":
 		return c.proxyToBridge(ctx, req)
 	default:
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32601, "Method not found: "+req.Method))
@@ -588,12 +588,12 @@ func (c *ACPController) proxyToBridge(ctx echo.Context, req acpRequest) error {
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		if req.Method == "session/set_config_option" || req.Method == "_session/async_task/stop" || isGatewayAuthRPC(req.Method) {
+		if req.Method == "session/set_config_option" || req.Method == "_session/rewind" || req.Method == "_session/async_task/stop" || isGatewayAuthRPC(req.Method) {
 			var rpcResp acpResponse
 			if err := json.NewDecoder(resp.Body).Decode(&rpcResp); err != nil {
 				return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, "failed to decode bridge response: "+err.Error()))
 			}
-			if req.Method == "session/set_config_option" || isGatewayAuthRPC(req.Method) || rpcResp.Error != nil {
+			if req.Method != "_session/async_task/stop" || rpcResp.Error != nil {
 				return ctx.JSON(http.StatusOK, rpcResp)
 			}
 		}
@@ -749,12 +749,12 @@ func (c *ACPController) proxyToOutboundBridge(ctx echo.Context, route *portrepos
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, fmt.Sprintf("bridge error (HTTP %d)", resp.StatusCode)))
 	}
 	log.Printf("[ACP] %s routed over outbound runtime (proxySessionId=%s bridgeSessionId=%s)", req.Method, proxySessionID, info.SessionID)
-	if req.Method == "session/set_config_option" || req.Method == "_session/async_task/stop" || isGatewayAuthRPC(req.Method) {
+	if req.Method == "session/set_config_option" || req.Method == "_session/rewind" || req.Method == "_session/async_task/stop" || isGatewayAuthRPC(req.Method) {
 		var rpcResp acpResponse
 		if err := json.NewDecoder(resp.Body).Decode(&rpcResp); err != nil {
 			return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, "failed to decode bridge response"))
 		}
-		if req.Method == "session/set_config_option" || isGatewayAuthRPC(req.Method) || rpcResp.Error != nil {
+		if req.Method != "_session/async_task/stop" || rpcResp.Error != nil {
 			return ctx.JSON(http.StatusOK, rpcResp)
 		}
 	}

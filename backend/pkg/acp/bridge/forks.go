@@ -104,8 +104,16 @@ func (s *Server) handleFork(c echo.Context, env rpcEnvelope) error {
 	if env.ID == nil || json.Unmarshal(env.Params, &params) != nil || params.SessionID != b.SessionID() || params.CursorID == "" {
 		return c.JSON(http.StatusBadRequest, rpcErrorResp(env.ID, -32602, "invalid cursor fork params"))
 	}
-	b.forkMu.Lock()
-	defer b.forkMu.Unlock()
+	if !b.operationMu.TryLock() {
+		return c.JSON(http.StatusConflict, rpcErrorResp(env.ID, -32000, "session operation in progress"))
+	}
+	defer b.operationMu.Unlock()
+	if b.rewindUncertain {
+		return c.JSON(http.StatusConflict, rpcErrorResp(env.ID, -32000, "session rewind outcome is unknown"))
+	}
+	if b.acp != nil {
+		b.drainUpdates()
+	}
 	if s.forks == nil || b.acp == nil || !slices.Contains(b.Cursors(), Cursor{ID: params.CursorID, Fork: true}) {
 		return c.JSON(http.StatusBadRequest, rpcErrorResp(env.ID, -32602, "cursor cannot be forked"))
 	}

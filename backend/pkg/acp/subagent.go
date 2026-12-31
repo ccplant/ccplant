@@ -12,10 +12,12 @@ type SubagentEvent struct {
 }
 
 type subagentSession struct {
-	parent    string
-	canCancel bool
-	airEnded  bool
-	state     json.RawMessage
+	parent     string
+	canCancel  bool
+	airEnded   bool
+	state      json.RawMessage
+	active     bool
+	asyncTasks map[string]struct{}
 }
 
 // subagentTree holds connection-local ownership for all ACP dialects.
@@ -84,6 +86,29 @@ func (tree subagentTree) acceptsMessage(root, source string, raw json.RawMessage
 func (tree subagentTree) canCancel(id string) bool {
 	child := tree[id]
 	return child.canCancel && !child.airEnded
+}
+
+// HasActiveSubagentWork reports live work for children owned by this root.
+func (c *Client) HasActiveSubagentWork() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for _, child := range c.children {
+		if child.active || len(child.asyncTasks) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// RetainSubagents drops ownership of children removed by a conversation cut.
+func (c *Client) RetainSubagents(retained map[string]struct{}) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for id := range c.children {
+		if _, keep := retained[id]; !keep {
+			delete(c.children, id)
+		}
+	}
 }
 
 func (c *Client) OwnsSession(id string) bool {
@@ -160,13 +185,49 @@ func (c *Client) routeSessionUpdate(source string, raw json.RawMessage) (Session
 	switch discriminator.Kind {
 	case "subagent_update":
 		var patch subagentPatch
+		var state struct {
+			Status string `json:"state"`
+		}
 		replaying := c.loadingSession.Load()
 		if json.Unmarshal(raw, &patch) != nil ||
+			(patch.State != nil && json.Unmarshal(patch.State, &state) != nil) ||
 			!c.children.announce(root, source, patch, !replaying, airUpdate, airTerminal || (background && replaying)) {
 			return SessionUpdate{}, false
 		}
+		session := c.children[patch.ID]
 		if replaying {
 			raw, _ = SubagentHistoryEvent(raw)
+		} else {
+			switch state.Status {
+			case "running", "requires_action":
+				session.active = true
+			case "idle":
+				session.active = false
+			}
+		}
+		if airTerminal {
+			session.active = false
+		}
+		c.children[patch.ID] = session
+	case SessionUpdateKindAsyncTaskSpawned, SessionUpdateKindAsyncTaskStateUpdate, SessionUpdateKindAsyncTaskProgress:
+		if child && !c.loadingSession.Load() {
+			var update SessionUpdate
+			if json.Unmarshal(raw, &update) == nil && update.AsyncTaskId != "" {
+				session := c.children[source]
+				switch update.AsyncState {
+				case "completed", "failed", "stopped", "cancelled":
+					delete(session.asyncTasks, update.AsyncTaskId)
+				default:
+					if update.Kind == SessionUpdateKindAsyncTaskSpawned || update.AsyncState == "queued" ||
+						update.AsyncState == "running" || update.AsyncState == "paused" {
+						if session.asyncTasks == nil {
+							session.asyncTasks = make(map[string]struct{})
+						}
+						session.asyncTasks[update.AsyncTaskId] = struct{}{}
+					}
+				}
+				c.children[source] = session
+			}
 		}
 	case "session_message":
 		if !c.children.acceptsMessage(root, source, raw, c.loadingSession.Load()) {

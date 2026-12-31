@@ -276,6 +276,7 @@ export interface ACPCursor {
 }
 
 export interface ACPSessionInfo {
+  supportsRewind?: boolean;
   cursors?: ACPCursor[];
   cursorForks?: boolean;
   protocolVersion?: number;
@@ -415,12 +416,19 @@ export interface ACPJSONRPCMessage {
   error?: { code: number; message: string; data?: unknown };
 }
 
+export interface ACPRewindResult {
+  rewound: boolean;
+  reason?: string;
+}
+
 export interface ACPUserPromptInfo {
+  rewindCursorId?: string;
   index: number;
   preview?: string;
 }
 
 export interface ACPMessageHistoryResult {
+  lastSuccessfulRewindCursorId?: string;
   messages: SessionMessage[];
   lastEventId?: number;
   userPromptCount: number;
@@ -441,6 +449,7 @@ export interface ACPInitializationSubscription extends EventSubscription {
 
 /** Callbacks for subscribeToACPSessionEvents. */
 export interface ACPSessionCallbacks {
+  onRewind?: (cursorId: string) => void;
   onSessionReset?: (sessionId: string) => void;
   /** Called for each complete or streaming agent message. */
   onMessage: (message: SessionMessage) => void;
@@ -3226,6 +3235,7 @@ export class AgentAPIProxyClient {
       userPromptCount?: number;
       userPromptIndex?: number;
       userPrompts?: ACPUserPromptInfo[];
+      lastSuccessfulRewindCursorId?: string;
     }>(this.withACPFork(`/${sessionId}/messages?view=browser${query}`));
 
     const rawMessages = resp?.messages ?? [];
@@ -3242,6 +3252,7 @@ export class AgentAPIProxyClient {
       userPromptCount: resp?.userPromptCount ?? 0,
       userPromptIndex: resp?.userPromptIndex,
       userPrompts: resp?.userPrompts ?? [],
+      lastSuccessfulRewindCursorId: resp?.lastSuccessfulRewindCursorId,
     };
   }
 
@@ -3323,6 +3334,12 @@ export class AgentAPIProxyClient {
 
         if (this.debug) {
           console.log('[AgentAPIProxy] ACP SSE message:', msg);
+        }
+
+        if (msg.method === '_ccplant/rewind_result') {
+          const result = msg.params as { cursorId?: string; result?: ACPRewindResult };
+          if (result?.cursorId && result.result?.rewound) callbacks.onRewind?.(result.cursorId);
+          return;
         }
 
         if (msg.method === 'session/baseline') {
@@ -3712,6 +3729,23 @@ export class AgentAPIProxyClient {
         params: { sessionId: acpSessionId },
       }),
     });
+  }
+
+  async rewindACPSession(sessionId: string, acpSessionId: string, cursorId: string): Promise<ACPRewindResult> {
+    const response = await this.makeRequest<{ result?: ACPRewindResult; error?: { message: string } }>(
+      this.withACPFork(`/${sessionId}/rpc`),
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: Date.now(),
+          method: '_session/rewind',
+          params: { sessionId: acpSessionId, cursorId, confirmed: true },
+        }),
+      }
+    );
+    if (!response.result) throw new Error(response.error?.message || '巻き戻し結果を確認できませんでした');
+    return response.result;
   }
 
   async cancelACPSubagent(sessionId: string, childId: string): Promise<void> {

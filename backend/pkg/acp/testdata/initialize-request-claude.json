@@ -21,7 +21,7 @@
         "air": {
           "version": 1,
           "capabilities": [
-            "asyncTasks", "recommendedValue", "sessionFailure", "diffPatch", "agentFileChangeReport", "customInstructions", "nativeSubagentSessions", "backgroundSubagents"
+            "asyncTasks", "ccplantWorkspaceRewindV1", "recommendedValue", "sessionFailure", "diffPatch", "agentFileChangeReport", "customInstructions", "nativeSubagentSessions", "backgroundSubagents"
           ]
         }
       },

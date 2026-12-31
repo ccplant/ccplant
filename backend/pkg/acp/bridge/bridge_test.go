@@ -46,13 +46,13 @@ func TestSubscribeStatusStartsWithCurrentStatusAndDoesNotMissNextTransition(t *t
 
 func TestAsyncTaskKeepsStatusRunningAfterPromptFinishes(t *testing.T) {
 	b := New(nil, "session", false, "", false)
-	b.setPromptRunning(true)
+	b.startPrompt()
 	b.emitUpdate(acp.SessionUpdate{
 		Kind:        acp.SessionUpdateKindAsyncTaskSpawned,
 		AsyncTaskId: "schedule-worker-1",
 	})
 
-	b.setPromptRunning(false)
+	b.completePrompt(false)
 	if got := b.Status(); got != "running" {
 		t.Fatalf("status after prompt finished with live async task = %q, want running", got)
 	}
@@ -69,7 +69,7 @@ func TestAsyncTaskKeepsStatusRunningAfterPromptFinishes(t *testing.T) {
 
 func TestAsyncTaskTerminalDoesNotEndRunningPrompt(t *testing.T) {
 	b := New(nil, "session", false, "", false)
-	b.setPromptRunning(true)
+	b.startPrompt()
 	b.emitUpdate(acp.SessionUpdate{
 		Kind:        acp.SessionUpdateKindAsyncTaskSpawned,
 		AsyncTaskId: "schedule-worker-1",
@@ -634,7 +634,7 @@ func TestTypedPromptFailurePersistsAndRestoresStatus(t *testing.T) {
 			if err := b.SetHistoryFile(path); err != nil {
 				t.Fatal(err)
 			}
-			b.setPromptRunning(true)
+			b.startPrompt()
 			result := acp.PromptResult{StopReason: acp.StopReasonEndTurn}
 			var promptErr error
 			if transport == "result" {
@@ -658,7 +658,7 @@ func TestTypedPromptFailurePersistsAndRestoresStatus(t *testing.T) {
 				!bytes.Contains(messages[0], []byte(meta)) {
 				t.Fatalf("unexpected history: %s", messages)
 			}
-			restored.setPromptRunning(true)
+			restored.startPrompt()
 			restored.finishPrompt(json.RawMessage(`2`), acp.PromptResult{StopReason: acp.StopReasonEndTurn}, nil)
 			if got := restored.Status(); got != "stable" {
 				t.Fatalf("successful retry status = %q", got)

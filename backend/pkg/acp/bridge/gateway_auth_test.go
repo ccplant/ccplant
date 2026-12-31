@@ -114,6 +114,9 @@ func TestGatewayAuthRoundTrip(t *testing.T) {
 
 	pending = post("start", "current", "", true)
 	require.Equal(t, "submitting", post("complete", "current", pending.ID, true).Status)
+	result, err := b.Rewind(ctx, "cursor")
+	require.NoError(t, err)
+	require.Equal(t, acp.RewindResult{Reason: "busy"}, result)
 	post("complete", "current", pending.ID, false)
 	authenticate := read()
 	require.JSONEq(t, `"authenticate"`, string(authenticate["method"]))

@@ -529,8 +529,8 @@ func (t outboundACPTestTunnel) Do(_ context.Context, _, _, _ string, req *http.R
 	return http.DefaultClient.Do(req)
 }
 
-func TestACPController_BuiltInRPCUsesOutboundRuntime(t *testing.T) {
-	var rpcSessionID string
+func TestACPController_BuiltInRPCUsesScopedOutboundRuntime(t *testing.T) {
+	forwarded := make(chan string, 4)
 	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case http.MethodGet + " /session":
@@ -543,12 +543,12 @@ func TestACPController_BuiltInRPCUsesOutboundRuntime(t *testing.T) {
 				} `json:"params"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&request)
-			rpcSessionID = request.Params.SessionID
+			forwarded <- request.Params.SessionID
 			if request.Method == "_session/async_task/stop" {
-				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"background work cannot be stopped"}}`))
+				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"background work cannot be stopped"}}`))
 				return
 			}
-			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]bool{"rewound": true}})
 		default:
 			http.NotFound(w, r)
 		}
@@ -568,24 +568,41 @@ func TestACPController_BuiltInRPCUsesOutboundRuntime(t *testing.T) {
 	)
 	ctrl.SetESMControlTunnel(outboundACPTestTunnel{target: runtimeURL})
 	e := echo.New()
-	body := `{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"built-in","prompt":[]}}`
-	c, rec := setupEchoContext(e, http.MethodPost, "/acp", body, "user1")
-	if err := ctrl.HandleRPC(c); err != nil {
-		t.Fatal(err)
-	}
-	if rec.Code != http.StatusOK || rpcSessionID != "bridge-session" {
-		t.Fatalf("status=%d rpc session=%q body=%s", rec.Code, rpcSessionID, rec.Body.String())
-	}
-	rpcSessionID = ""
-	body = `{"jsonrpc":"2.0","id":2,"method":"_session/async_task/stop","params":{"sessionId":"built-in","workType":"tool_call","asyncTaskId":"job"}}`
-	c, rec = setupEchoContext(e, http.MethodPost, "/acp", body, "user1")
-	if err := ctrl.HandleRPC(c); err != nil {
-		t.Fatal(err)
-	}
-	response := parseRPCResponse(t, rec)
-	rpcError, ok := response["error"].(map[string]interface{})
-	if rec.Code != http.StatusOK || rpcSessionID != "bridge-session" || !ok || rpcError["code"] != float64(-32602) {
-		t.Fatalf("status=%d rpc session=%q body=%s", rec.Code, rpcSessionID, rec.Body.String())
+	for _, tc := range []struct {
+		method string
+		userID string
+		params string
+		want   string
+	}{
+		{"session/prompt", "user1", `"prompt":[]`, `"result"`},
+		{"_session/rewind", "user2", `"cursorId":"before:1","confirmed":true`, `"permission denied"`},
+		{"_session/rewind", "user1", `"cursorId":"before:1","confirmed":true`, `"rewound":true`},
+		{"_session/async_task/stop", "user1", `"workType":"tool_call","asyncTaskId":"job"`, `"code":-32602`},
+	} {
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q,"params":{"sessionId":"built-in",%s}}`, tc.method, tc.params)
+		c, rec := setupEchoContext(e, http.MethodPost, "/acp", body, tc.userID)
+		if err := ctrl.HandleRPC(c); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tc.want) {
+			t.Fatalf("%s for %s: status=%d body=%s", tc.method, tc.userID, rec.Code, rec.Body.String())
+		}
+		if tc.userID == "user2" {
+			select {
+			case id := <-forwarded:
+				t.Fatalf("unauthorized rewind forwarded to %q", id)
+			default:
+			}
+			continue
+		}
+		select {
+		case id := <-forwarded:
+			if id != "bridge-session" {
+				t.Fatalf("%s forwarded with session ID %q", tc.method, id)
+			}
+		default:
+			t.Fatalf("%s did not reach the bridge", tc.method)
+		}
 	}
 }
 

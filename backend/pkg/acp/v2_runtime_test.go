@@ -187,3 +187,49 @@ func TestV2BrowserHistoryAndSSEOrderBackgroundWorkWithTerminals(t *testing.T) {
 	require.True(t, found)
 	require.Contains(t, afterTerminal, `"backgroundWork":[{"sessionUpdate":"background_foreground_state","state":"idle"`)
 }
+
+func TestV2RewindCannotChangePendingWork(t *testing.T) {
+	runtime := V2Runtime{
+		path: filepath.Join(t.TempDir(), "journal.json"), changed: make(chan struct{}), failed: make(chan struct{}),
+	}
+	require.NoError(t, runtime.completeOpen("session/new", "", json.RawMessage(`{"sessionId":"active"}`), false, nil))
+	for _, update := range []string{
+		`{"sessionId":"active","update":{"sessionUpdate":"tool_call","toolCallId":"queued","status":"pending"}}`,
+		`{"sessionId":"active","update":{"sessionUpdate":"tool_call_update","toolCallId":"paused","status":"paused"}}`,
+		`{"sessionId":"active","update":{"sessionUpdate":"subagent_update","sessionId":"child","state":{"state":"idle","background":[]}}}`,
+		`{"sessionId":"child","update":{"sessionUpdate":"subagent_update","sessionId":"nested","state":{"state":"running"}}}`,
+		`{"sessionId":"active","update":{"sessionUpdate":"state_update","state":"idle","background":[{"type":"tool_call","toolCallId":"queued"},{"type":"tool_call","toolCallId":"paused"}]}}`,
+	} {
+		runtime.receive(json.RawMessage(update))
+	}
+	// Idle foreground and non-busy work still have records to preserve.
+	require.False(t, runtime.journal.work.Busy())
+	require.Len(t, runtime.journal.work.listed, 2)
+	require.Equal(t, "child", runtime.subagents.snapshot()["nested"].ParentSessionID)
+
+	history := func(query string) string {
+		response := httptest.NewRecorder()
+		runtime.messages(response, httptest.NewRequest("GET", "/messages?"+query, nil))
+		return response.Body.String()
+	}
+	nativeBefore, browserBefore := history("format=history"), history("view=browser")
+	require.Contains(t, browserBefore, `"state":"queued"`)
+	require.Contains(t, browserBefore, `"state":"paused"`)
+	diskBefore, err := os.ReadFile(runtime.path)
+	require.NoError(t, err)
+	childrenBefore := runtime.subagents.snapshot()
+	for _, method := range []string{"_session/rewind", "_ccplant/workspace_rewind"} {
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest("POST", "/rpc", strings.NewReader(
+			`{"jsonrpc":"2.0","id":1,"method":"`+method+`","params":{"sessionId":"active","cursorId":"cursor","checkpointId":"checkpoint","confirmed":true}}`))
+		runtime.handleRPC(response, request)
+		require.JSONEq(t, `{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"unsupported ACP v2 runtime method"}}`, response.Body.String())
+	}
+	require.Equal(t, nativeBefore, history("format=history"))
+	require.Equal(t, browserBefore, history("view=browser"))
+	require.Equal(t, childrenBefore, runtime.subagents.snapshot())
+	require.Len(t, runtime.journal.work.listed, 2)
+	diskAfter, err := os.ReadFile(runtime.path)
+	require.NoError(t, err)
+	require.Equal(t, diskBefore, diskAfter)
+}

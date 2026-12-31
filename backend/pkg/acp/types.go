@@ -65,7 +65,7 @@ func airCapabilitiesMeta(extra ...string) map[string]interface{} {
 		"jetbrains": map[string]interface{}{
 			"air": map[string]interface{}{
 				"version":      1,
-				"capabilities": append([]string{"asyncTasks", "recommendedValue", "sessionFailure", "diffPatch", fileChangeReportCapability, customInstructionsCapability, nativeSubagentSessionsCapability}, extra...),
+				"capabilities": append([]string{"asyncTasks", workspaceRewindCapability, "recommendedValue", "sessionFailure", "diffPatch", fileChangeReportCapability, customInstructionsCapability, nativeSubagentSessionsCapability}, extra...),
 			},
 		},
 	}
