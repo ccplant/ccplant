@@ -46,16 +46,16 @@ func newSuspendTestManager(t *testing.T, objects ...runtime.Object) *KubernetesS
 	pvcEnabled := true
 	client := fake.NewSimpleClientset(objects...)
 	cfg := &config.Config{
-		KubernetesSession:  config.KubernetesSessionConfig{Namespace: "test-ns", BasePort: 9000, PVCEnabled: &pvcEnabled},
-		SessionPersistence: config.SessionPersistenceConfig{Backend: "volume", SuspendAfter: "1h"},
+		KubernetesSession: config.KubernetesSessionConfig{Namespace: "test-ns", BasePort: 9000, PVCEnabled: &pvcEnabled},
 	}
 	manager, err := NewKubernetesSessionManagerWithClient(cfg, false, logger.NewLogger(), client)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if manager.suspendCancel != nil {
-		manager.suspendCancel()
-	}
+	// These tests explicitly drive reconciliation after installing the fake
+	// sessions. Enabling persistence at construction starts an immediate pass
+	// that can still be restoring sessions after cancellation.
+	cfg.SessionPersistence = config.SessionPersistenceConfig{Backend: "volume", SuspendAfter: "1h"}
 	return manager
 }
 
