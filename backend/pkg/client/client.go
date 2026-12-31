@@ -729,8 +729,32 @@ type HTTPStatusError struct {
 	Body       string
 }
 
+const lookupUnavailable = "Session lookup is temporarily unavailable"
+
+// Never classify a proxy error by a substring or echo arbitrary response text.
+func (e *HTTPStatusError) notificationMessage() string {
+	body := strings.TrimSpace(e.Body)
+	var response map[string]string
+	if json.Unmarshal([]byte(body), &response) == nil && len(response) == 1 {
+		body = response["message"]
+	}
+	switch body {
+	case lookupUnavailable, "Notification destination lookup failed", "Notification history write failed",
+		"Notification delivery failed", "Notification target revalidation failed":
+		return body
+	}
+	return ""
+}
+
+func (e *HTTPStatusError) NotificationLookupUnavailable() bool {
+	return e.StatusCode == http.StatusServiceUnavailable && e.notificationMessage() == lookupUnavailable
+}
+
 func (e *HTTPStatusError) Error() string {
-	return fmt.Sprintf("server returned status %d: %s", e.StatusCode, e.Body)
+	if message := e.notificationMessage(); message != "" {
+		return fmt.Sprintf("server returned status %d: %s", e.StatusCode, message)
+	}
+	return fmt.Sprintf("server returned status %d", e.StatusCode)
 }
 
 // SendNotification sends a push notification via the API.
@@ -749,6 +773,7 @@ func (c *Client) SendNotification(ctx context.Context, req *SendNotificationRequ
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
+	httpReq.GetBody = nil // Never replay this POST on 307/308.
 	httpReq.Header.Set("Content-Type", "application/json")
 
 	if err := c.applyMiddlewares(httpReq); err != nil {
@@ -764,7 +789,10 @@ func (c *Client) SendNotification(ctx context.Context, req *SendNotificationRequ
 	}()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4097))
+		if readErr != nil || len(body) > 4096 {
+			body = nil
+		}
 		return nil, &HTTPStatusError{StatusCode: resp.StatusCode, Body: string(body)}
 	}
 

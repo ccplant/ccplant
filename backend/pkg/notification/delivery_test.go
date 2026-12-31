@@ -2,8 +2,13 @@ package notification
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
+	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/require"
 )
 
@@ -61,4 +66,45 @@ func TestNotificationRetry(t *testing.T) {
 			}
 		})
 	}
+}
+
+type unavailableHistory struct{ Store }
+
+func (unavailableHistory) History(context.Context, string, func([]NotificationHistory) ([]NotificationHistory, error)) ([]NotificationHistory, error) {
+	return nil, errors.New("storage offline")
+}
+
+func TestNotificationDeliveredOnce(t *testing.T) {
+	var posts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/conversations.open":
+			_, _ = w.Write([]byte(`{"ok":true,"channel":{"id":"D1"}}`))
+		case "/chat.postMessage":
+			posts.Add(1)
+			_, _ = w.Write([]byte(`{"ok":true,"channel":"D1","ts":"123.1"}`))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(400)
+		}
+	}))
+	defer server.Close()
+	ctx := t.Context()
+	store := NewJSONStorage(t.TempDir())
+	sub := Subscription{UserID: "alice", ID: "sub", Type: SubscriptionTypeSlack, Endpoint: "U1", Active: true}
+	_, _, err := store.Subscriptions(ctx, "alice", func([]Subscription) ([]Subscription, error) { return []Subscription{sub}, nil })
+	require.NoError(t, err)
+	s := Service{store: store, slack: &SlackService{client: slack.New("fixture", slack.OptionAPIURL(server.URL+"/"))}, preferences: func(context.Context, string) (Preferences, error) { return Preferences{Slack: "U1"}, nil }}
+	g := deliveryGrant{ctx: ctx, issuer: "alice", owner: "alice"}
+	send := func() error { return s.deliver(g, "title", "body", "manual", map[string]any{}) }
+	require.NoError(t, send())
+	require.EqualValues(t, 1, posts.Load())
+	rows, err := store.History(ctx, "alice", nil)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.True(t, rows[0].Delivered)
+	s.store = unavailableHistory{store}
+	require.ErrorIs(t, send(), ErrHistoryWrite)
+	require.EqualValues(t, 2, posts.Load())
 }
