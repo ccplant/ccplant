@@ -3,6 +3,7 @@ package sessioncontrol
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -31,6 +32,13 @@ func NewRedisStore(client *redis.Client) *RedisStore {
 // connection rather than reaching Redis.
 func NewRedisStoreWithBlockingClient(client, blockingClient *redis.Client) *RedisStore {
 	return &RedisStore{client: client, blockingClient: blockingClient}
+}
+
+func (s *RedisStore) Close() error {
+	if s.client == s.blockingClient {
+		return s.client.Close()
+	}
+	return errors.Join(s.client.Close(), s.blockingClient.Close())
 }
 
 func commandKey(sessionID string) string { return "agentapi:session:{" + sessionID + "}:commands" }

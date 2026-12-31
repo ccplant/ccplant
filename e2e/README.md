@@ -195,6 +195,8 @@ ACP v2 runtime のブラウザーは `/messages?view=browser` と `/sse?view=bro
 
 `api.integration.session-manager-heartbeat-recovery` は対象 preview image から取り出した `ccplant` の絶対パスを `E2E_MANAGER_BINARY` に指定します。Kubernetes Lease と親 API はループバックの fixture を使い、起動時の 503、heartbeat の無応答と 503、複数 pool を返した後の再送、liveness および進行時刻メトリクスを検証します。プロセスと fixture は終了時に停止し、クラスタ資源や認証情報は使いません。
 
+`api.integration.redis-control-startup-recovery` は対象 Preview の ccplant-server の絶対パスを `E2E_PROXY_SERVER_BINARY` に指定し、一時 DB を共有する API を2つ起動します。片方の Redis を遅れて起動し、API を再起動せずに Manager の生存通知と制御コマンド待機が回復することを検証します。PATH 上に `redis-server` が必要です。
+
 `api.integration.worker-control-startup-backoff` は `E2E_WORKER_BINARY` に指定した `ccplant`（preview 検証では preview image のバイナリ）を `worker` コマンドで起動します。隔離した control API が最初の 2 回に 502 を返し、同一プロセスが間隔を広げて再試行し、API 復旧後に lease 取得を開始することを確認します。
 
 ## ローカル起動

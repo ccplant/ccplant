@@ -852,6 +852,9 @@ const (
 )
 
 func buildSessionControlStore(cfg *config.Config) sessioncontrol.Store {
+	if cfg.Redis.Addr == "" {
+		return nil
+	}
 	commandPoolSize := cfg.Redis.SessionControlPoolSize
 	if commandPoolSize <= 0 {
 		commandPoolSize = defaultSessionControlPoolSize
@@ -879,21 +882,12 @@ func buildSessionControlStore(cfg *config.Config) sessioncontrol.Store {
 	if cfg.Redis.TLSEnabled {
 		opts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
-	client := redis.NewClient(opts)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := client.Ping(ctx).Err(); err != nil {
-		log.Printf("[SESSION_CONTROL] Disabled: Redis ping failed: %v", err)
-		_ = client.Close()
-		return nil
-	}
-	log.Printf("[SESSION_CONTROL] Redis Streams control channel enabled (command_pool_size=%d, blocking_pool_size=%d)",
-		commandPoolSize, blockingPoolSize)
+	client := newControlRedisClient(opts, "SESSION_CONTROL")
 	blockingOpts := *opts
 	blockingOpts.ReadTimeout = 35 * time.Second
 	blockingOpts.PoolSize = blockingPoolSize
 	blockingOpts.MaxActiveConns = blockingPoolSize
-	blockingClient := redis.NewClient(&blockingOpts)
+	blockingClient := newControlRedisClient(&blockingOpts, "SESSION_CONTROL_BLOCKING")
 	return infrasessioncontrol.NewRedisStoreWithBlockingClient(client, blockingClient)
 }
 
@@ -913,19 +907,14 @@ func buildSessionAllocationNotifier(cfg *config.Config) (sessionrunnercore.Alloc
 	if cfg.Redis.TLSEnabled {
 		opts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
-	client := redis.NewClient(opts)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := client.Ping(ctx).Err(); err != nil {
-		log.Printf("[SESSION_POOL] Redis unavailable; runner allocation notifications are process-local: %v", err)
-		_ = client.Close()
-		return local, nil
-	}
-	log.Printf("[SESSION_POOL] Redis runner allocation notifications enabled")
+	client := newControlRedisClient(opts, "SESSION_POOL")
 	return infrasessionrunner.NewRedisAllocationNotifier(client), client
 }
 
 func buildESMControlStore(cfg *config.Config) esmcontrol.Store {
+	if cfg.Redis.Addr == "" {
+		return nil
+	}
 	opts := &redis.Options{Addr: cfg.Redis.Addr, Password: cfg.Redis.Password, DB: cfg.Redis.DB, ReadTimeout: 35 * time.Second}
 	if d, err := time.ParseDuration(cfg.Redis.DialTimeout); err == nil && d > 0 {
 		opts.DialTimeout = d
@@ -936,15 +925,7 @@ func buildESMControlStore(cfg *config.Config) esmcontrol.Store {
 	if cfg.Redis.TLSEnabled {
 		opts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
-	client := redis.NewClient(opts)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := client.Ping(ctx).Err(); err != nil {
-		log.Printf("[ESM_CONTROL] Disabled: Redis ping failed: %v", err)
-		_ = client.Close()
-		return nil
-	}
-	log.Printf("[ESM_CONTROL] Outbound manager tunnel enabled")
+	client := newControlRedisClient(opts, "ESM_CONTROL")
 	return infraesmcontrol.NewRedisStore(client)
 }
 
@@ -2124,14 +2105,19 @@ func (s *Server) Shutdown(timeout time.Duration) error {
 		s.sessionCountWorkers.Wait()
 		sessionCountErr = s.sessionCountRepo.Close()
 	}
-	var notifierErr error
+	var controlErr error
 	if s.sessionAllocationRedis != nil {
-		notifierErr = s.sessionAllocationRedis.Close()
+		controlErr = s.sessionAllocationRedis.Close()
+	}
+	for _, store := range []any{s.sessionControlStore, s.esmControlStore, s.routeStatusBus} {
+		if closer, ok := store.(io.Closer); ok {
+			controlErr = errors.Join(controlErr, closer.Close())
+		}
 	}
 	if s.kvStore != nil {
-		return errors.Join(managerErr, usageErr, sessionCountErr, notifierErr, s.kvStore.Close())
+		return errors.Join(managerErr, usageErr, sessionCountErr, controlErr, s.kvStore.Close())
 	}
-	return errors.Join(managerErr, usageErr, sessionCountErr, notifierErr)
+	return errors.Join(managerErr, usageErr, sessionCountErr, controlErr)
 }
 
 // GetEcho returns the Echo instance for external access
@@ -2311,24 +2297,11 @@ func buildStatusEventRepository(cfg *config.Config) portrepos.StatusEventReposit
 		opts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
 
-	client := redis.NewClient(opts)
-
-	// Verify connectivity at startup (non-fatal: a misconfigured Redis falls
-	// back to noop so the proxy can still serve requests).
-	pingCtx, pingCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer pingCancel()
-	if err := client.Ping(pingCtx).Err(); err != nil {
-		log.Printf("[SERVER] Warning: Redis ping failed (%s) – falling back to noop status event repository: %v",
-			cfg.Redis.Addr, err)
-		_ = client.Close()
-		return repositories.NewNoopStatusRepository()
-	}
-
+	client := newControlRedisClient(opts, "ROUTE_STATUS")
 	podID, _ := os.Hostname()
 	if podID == "" {
 		podID = "unknown"
 	}
-	log.Printf("[SERVER] Redis status event repository connected: addr=%s podID=%s", cfg.Redis.Addr, podID)
 	return repositories.NewRedisStatusRepository(client, podID)
 }
 

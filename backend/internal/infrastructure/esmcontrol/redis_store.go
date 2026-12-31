@@ -35,6 +35,8 @@ func NewRedisStore(client *redis.Client) *RedisStore {
 	}
 }
 
+func (s *RedisStore) Close() error { return s.client.Close() }
+
 func commandKey(managerID string) string {
 	return "agentapi:esm:{" + managerID + "}:commands"
 }

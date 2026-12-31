@@ -54,6 +54,8 @@ func NewRedisStatusRepository(client *redis.Client, podID string) *RedisStatusRe
 	}
 }
 
+func (r *RedisStatusRepository) Close() error { return r.client.Close() }
+
 func statusKey(sessionID string) string {
 	return redisStatusKeyPrefix + sessionID
 }
