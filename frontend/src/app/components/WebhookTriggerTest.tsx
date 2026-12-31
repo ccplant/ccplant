@@ -246,7 +246,7 @@ export default function WebhookTriggerTest({ webhook }: WebhookTriggerTestProps)
                     <div>
                       <p className="text-sm font-medium text-gray-700 dark:text-gray-300">Session Created:</p>
                       <a
-                        href={`/agentapi?session=${result.session_id}`}
+                        href={`/sessions/${encodeURIComponent(result.session_id)}`}
                         className="text-sm text-blue-600 dark:text-blue-400 hover:underline"
                       >
                         {result.session_id}

@@ -2400,6 +2400,14 @@ scenarios:
     tag: "@session-opening"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.session.legacy-session
+    category: session
+    description: 旧チャット URL のログイン復帰、フォーク表示、共有権限と Webhook 結果リンクを検証する
+    kind: playwright
+    file: legacy-session.spec.ts
+    tag: "@legacy-session"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.session.sharing
     category: session
     description: セッション共有設定と通常 URL の表示、共有相手の権限に応じた履歴閲覧とメッセージ送信を検証する
