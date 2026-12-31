@@ -514,6 +514,13 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
+  - id: api.smoke.manager-allocation-openapi
+    category: smoke
+    description: 公開 OpenAPI から旧 Manager の割り当てパスが除外され、Pool 一覧とセッション作成が残ることを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestManagerAllocationOpenAPI
+    timeout: 1m
   - id: api.session.allocation-request-state-machine
     category: session
     description: Kubernetes-backed session allocation要求が競合claimを排他し不正な完了遷移を拒否する
