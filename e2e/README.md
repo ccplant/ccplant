@@ -540,6 +540,10 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 
 `api.session.one-time-secret` は専用 Preview の pool と live_session=true で実行します。使い捨ての個人セッションで自動生成した値だけを消費し、v19 の権限分離、越境拒否、再認可時の有効期限上限と二重更新、トークン失効を確認します。
 
+`api.auth.scia-google-status` は個人トークンを発行できる GitHub 認証で短期トークンを2つ作成し、SCIA の新旧照会と認可 URL 発行・解除の権限拒否を確認して削除する。SCIA 無効でも実行可能。
+
+`frontend.settings.scia-google-status` はブラウザー内で一覧 API を差し替え、無効・未接続・接続済みの表示を確認する。Google への接続や設定変更は行わない。
+
 ### api.auth.google-connection-permissions
 
 専用 Preview で一時的な管理者・一般ユーザー、各トークン、ログイン画面に表示しない架空の Google 接続を作成する。旧権限の拒否、管理者要件、本人の連携開始、接続無効化、state の再利用拒否、トークン削除後の拒否を検証する。実在ユーザーは連携しない。無効化後にダミーのコードで callback を呼び、外部交換前に拒否されることを確認する。作成した主体、接続、トークン、ユーザーは終了時に削除する。

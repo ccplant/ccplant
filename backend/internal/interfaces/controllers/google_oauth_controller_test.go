@@ -241,6 +241,7 @@ func TestGetStatusDoesNotIncludeIdentityProofInOAuthStartURL(t *testing.T) {
 
 	controller := NewGoogleOAuthController(config.SciaConfig{
 		Enabled:          true,
+		ProxyURL:         "https://proxy.example.com",
 		OAuthInternalURL: scia.URL,
 		PublicBaseURL:    "https://agentapi.example.com",
 	}, nil, "").WithIdentitySecret("test-secret")
@@ -260,6 +261,9 @@ func TestGetStatusDoesNotIncludeIdentityProofInOAuthStartURL(t *testing.T) {
 	var body GoogleOAuthStatusResponse
 	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
 		t.Fatal(err)
+	}
+	if !body.Enabled || !body.HealthOK || !body.ClientConfigured || !body.ProxyConfigured || body.Credential != "alice-example.google" {
+		t.Fatal("missing legacy Google configuration or health status")
 	}
 	if body.UserNamespace != "alice-example" {
 		t.Fatalf("user_namespace = %q", body.UserNamespace)
@@ -351,5 +355,30 @@ func TestGetIntegrationsMarksConnectedPerCredentialToken(t *testing.T) {
 	}
 	if connected["alice.todoist"] {
 		t.Fatalf("todoist connected = true, want false")
+	}
+}
+
+func TestGetStatusDisabledKeepsCredentialWithoutReportingConfiguration(t *testing.T) {
+	controller := NewGoogleOAuthController(config.SciaConfig{
+		Credential: "custom.google",
+		ProxyURL:   "https://proxy.example.com",
+	}, nil, "")
+	rec := httptest.NewRecorder()
+	ctx := echo.New().NewContext(httptest.NewRequest(http.MethodGet, "/integrations/google-oauth/status", nil), rec)
+	ctx.Set("internal_user", entities.NewUser("alice", entities.UserTypeRegular, "alice"))
+	if err := controller.GetStatus(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"enabled", "health_ok", "client_configured", "proxy_configured", "connected"} {
+		if body[key] != false {
+			t.Errorf("expected explicit false for %s", key)
+		}
+	}
+	if body["credential"] != "custom.google" || body["user_namespace"] != "alice" {
+		t.Error("disabled status lost legacy credential metadata")
 	}
 }

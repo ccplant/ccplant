@@ -54,20 +54,6 @@ export interface ModelConnection {
  model_aliases?: Partial<Record<'sonnet' | 'opus' | 'haiku', string>> | null;
 }
 
-
-export interface GoogleOAuthStatus {
-  enabled: boolean;
-  health_ok: boolean;
-  health_status?: string;
-  client_configured: boolean;
-  connected: boolean;
-  credential?: string;
-  user_namespace?: string;
-  oauth_start_url?: string;
-  authorization_url_endpoint?: string;
-  proxy_configured: boolean;
-}
-
 export interface IntegrationScope {
   id: string;
   name: string;
