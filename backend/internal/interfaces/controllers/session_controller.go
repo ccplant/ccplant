@@ -3225,6 +3225,10 @@ func refreshedParentRuntime(ctx echo.Context, persisted *sessionsettings.ParentR
 
 // deleteRemoteSession deletes a session on External Session Manager via the session manager API.
 func (c *SessionController) deleteRemoteSession(ctx echo.Context, route *repositories.SessionRoute) error {
+	return c.deleteRemoteSessionChecked(ctx, route, nil)
+}
+
+func (c *SessionController) deleteRemoteSessionChecked(ctx echo.Context, route *repositories.SessionRoute, confirm func() (bool, error)) error {
 	sessionID := ctx.Param("sessionId")
 	// Routed sessions never reach the managed-session ownership check in
 	// DeleteSession, and the manager does not re-authorize the forwarded user.
@@ -3264,7 +3268,16 @@ func (c *SessionController) deleteRemoteSession(ctx echo.Context, route *reposit
 		})
 	}
 
-	useTunnel := c.esmControlTunnel != nil && c.esmControlTunnel.IsConnected(ctx.Request().Context(), route.ManagerID)
+	var useTunnel bool
+	if confirm != nil {
+		var err error
+		useTunnel, err = confirm()
+		if err != nil {
+			return err
+		}
+	} else {
+		useTunnel = c.esmControlTunnel != nil && c.esmControlTunnel.IsConnected(ctx.Request().Context(), route.ManagerID)
+	}
 	if !useTunnel {
 		// The parent's routes are authoritative. On every heartbeat a manager
 		// receives orphaned_session_ids for workloads that no longer have a route
@@ -3332,19 +3345,46 @@ func (c *SessionController) deleteRemoteSession(ctx echo.Context, route *reposit
 		if !ttlRouteCurrent(ctx, route) {
 			return echo.ErrForbidden
 		}
-		requestID, err := enqueuer.Enqueue(ctx.Request().Context(), route.ManagerID, route.SessionID, route.RemoteSessionID, req)
-		if err != nil {
-			log.Printf("[REMOTE_DELETE] Failed to enqueue direct-runtime deletion %s: %v", sessionID, err)
-			return echo.NewHTTPError(http.StatusBadGateway, "Failed to queue external session deletion")
-		}
-		route.DeletionRequestID = requestID
-		route.Status = "terminating"
-		route.StatusUpdatedAt = time.Now()
 		if c.sessionRouteRepo == nil {
 			return echo.NewHTTPError(http.StatusServiceUnavailable, "Session route repository is unavailable")
 		}
-		if err := c.sessionRouteRepo.Save(ctx.Request().Context(), route); err != nil {
-			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to persist session deletion state")
+		persist := func(requestID string) error {
+			next := route
+			if confirm != nil {
+				snapshot := *route
+				next = &snapshot
+			}
+			next.DeletionRequestID = requestID
+			next.Status = "terminating"
+			next.StatusUpdatedAt = time.Now()
+			if err := c.sessionRouteRepo.Save(ctx.Request().Context(), next); err != nil {
+				return err
+			}
+			route = next
+			return nil
+		}
+		if confirm != nil {
+			// A manager may consume a DELETE as soon as it is enqueued. Commit
+			// the observed route revision first, so a conflict publishes nothing.
+			queue, ok := enqueuer.(interface {
+				EnqueueAfterCommit(context.Context, string, string, string, *http.Request, func(string) error) (string, error)
+			})
+			if !ok {
+				return errRuntimeLossUnconfirmed
+			}
+			_, err = queue.EnqueueAfterCommit(ctx.Request().Context(), route.ManagerID, route.SessionID, route.RemoteSessionID, req, persist)
+		} else {
+			var requestID string
+			requestID, err = enqueuer.Enqueue(ctx.Request().Context(), route.ManagerID, route.SessionID, route.RemoteSessionID, req)
+			if err == nil {
+				if err := persist(requestID); err != nil {
+					return echo.NewHTTPError(http.StatusInternalServerError, "Failed to persist session deletion state")
+				}
+			}
+		}
+		if err != nil {
+			log.Printf("[REMOTE_DELETE] Failed to enqueue direct-runtime deletion %s: %v", sessionID, err)
+			return echo.NewHTTPError(http.StatusBadGateway, "Failed to queue external session deletion")
 		}
 		c.recordSessionStatusUsage(ctx.Request().Context(), repositories.SessionStatusEvent{SessionID: route.SessionID, Status: route.Status, Timestamp: route.StatusUpdatedAt})
 		// The manager may have posted its final frame before Save made the

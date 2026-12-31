@@ -19,11 +19,16 @@ type Tunnel struct{ store core.Store }
 func NewTunnel(store core.Store) *Tunnel { return &Tunnel{store: store} }
 
 func (t *Tunnel) IsConnected(ctx context.Context, managerID string) bool {
+	connected, err := t.CheckConnected(ctx, managerID)
+	return err == nil && connected
+}
+
+// CheckConnected preserves lookup failures when callers need proof of absence.
+func (t *Tunnel) CheckConnected(ctx context.Context, managerID string) (bool, error) {
 	if t == nil || t.store == nil || managerID == "" {
-		return false
+		return false, fmt.Errorf("missing control store or connection ID")
 	}
-	ok, err := t.store.IsManagerConnected(ctx, managerID)
-	return err == nil && ok
+	return t.store.IsManagerConnected(ctx, managerID)
 }
 
 func (t *Tunnel) Do(ctx context.Context, managerID, sessionID, remoteSessionID string, req *http.Request) (*http.Response, error) {
@@ -74,6 +79,12 @@ func (t *Tunnel) Do(ctx context.Context, managerID, sessionID, remoteSessionID s
 // operations use this so slow Kubernetes termination cannot be cut off by an HTTP
 // proxy timeout; the manager resumes the durable command after reconnecting.
 func (t *Tunnel) Enqueue(ctx context.Context, managerID, sessionID, remoteSessionID string, req *http.Request) (string, error) {
+	return t.EnqueueAfterCommit(ctx, managerID, sessionID, remoteSessionID, req, nil)
+}
+
+// EnqueueAfterCommit lets a conditional deletion persist its request ID before
+// the command becomes visible to a polling manager.
+func (t *Tunnel) EnqueueAfterCommit(ctx context.Context, managerID, sessionID, remoteSessionID string, req *http.Request, commit func(string) error) (string, error) {
 	// Durable commands cross an HTTP polling boundary, so explicitly persist the
 	// W3C trace context in the command headers for extraction by the runtime.
 	telemetry.InjectHTTP(ctx, req)
@@ -100,6 +111,11 @@ func (t *Tunnel) Enqueue(ctx context.Context, managerID, sessionID, remoteSessio
 	}
 	if command.Path == core.SandboxDomainsPath && !command.BindSandboxDomains(req) {
 		return "", fmt.Errorf("missing sandbox domain authorization")
+	}
+	if commit != nil {
+		if err := commit(command.ID); err != nil {
+			return "", err
+		}
 	}
 	if _, err := t.store.EnqueueCommand(ctx, managerID, command); err != nil {
 		return "", err

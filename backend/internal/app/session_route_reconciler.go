@@ -39,9 +39,9 @@ func (s *Server) StartSessionRouteReconciler(ctx context.Context) {
 			for _, n := range result.Finalized {
 				finalized += n
 			}
-			if finalized > 0 || result.Failed > 0 || result.ConfigurationsDeleted > 0 {
-				log.Printf("[ROUTE_RECONCILE] Pass complete: scanned=%d finalized=%v failed=%d configurations_deleted=%d dry_run=%t",
-					result.Scanned, result.Finalized, result.Failed, result.ConfigurationsDeleted, opts.DryRun)
+			if result.ConnectionErrors > 0 || finalized > 0 || result.Failed > 0 || result.ConfigurationsDeleted > 0 {
+				log.Printf("[ROUTE_RECONCILE] Pass complete: scanned=%d connection_errors=%d finalized=%v failed=%d configurations_deleted=%d dry_run=%t",
+					result.Scanned, result.ConnectionErrors, result.Finalized, result.Failed, result.ConfigurationsDeleted, opts.DryRun)
 			}
 		}
 		pass()
