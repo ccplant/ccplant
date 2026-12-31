@@ -30,15 +30,15 @@ func TestESMControlAuthorizesUnifiedManagerConnectionToken(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/internal/external-session-manager/control/commands", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	ctx := echo.New().NewContext(req, httptest.NewRecorder())
-	managerID, ok := controller.authorize(ctx)
-	if !ok || managerID != manager.ID {
-		t.Fatalf("authorize() = (%q, %v), want (%q, true)", managerID, ok, manager.ID)
+	managerID, err := controller.authorize(ctx)
+	if err != nil || managerID != manager.ID {
+		t.Fatalf("authorize() = (%q, %v), want (%q, nil)", managerID, err, manager.ID)
 	}
 
 	req = httptest.NewRequest(http.MethodGet, "/internal/external-session-manager/control/commands", nil)
 	req.Header.Set("Authorization", "Bearer wrong-token")
 	ctx = echo.New().NewContext(req, httptest.NewRecorder())
-	if managerID, ok := controller.authorize(ctx); ok {
+	if managerID, err := controller.authorize(ctx); err == nil {
 		t.Fatalf("authorize() accepted wrong token for manager %q", managerID)
 	}
 }
@@ -83,5 +83,17 @@ func TestESMControlRechecksLongPoll(t *testing.T) {
 		if result.Code != http.StatusUnauthorized {
 			t.Fatal(result.Code)
 		}
+	}
+}
+
+func (s unavailableRegistrationStore) ListManagers(context.Context) ([]*core.Manager, error) {
+	return nil, s.err
+}
+
+func TestESMControlRegistrationUnavailable(t *testing.T) {
+	controller := NewESMControlController(nil, nil, unavailableRegistrationStore{err: context.DeadlineExceeded})
+	result := callSessionPoolHandler(t, controller.WaitCommands, http.MethodGet, "/", nil, nil, map[string]string{"Authorization": "Bearer test"})
+	if result.Code != http.StatusServiceUnavailable {
+		t.Fatal(result.Code)
 	}
 }

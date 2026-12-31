@@ -31,28 +31,31 @@ func NewESMControlController(store core.Store, provisioner *ProvisionerControlle
 	return controller
 }
 
-func (c *ESMControlController) authorize(ctx echo.Context) (string, bool) {
+func (c *ESMControlController) authorize(ctx echo.Context) (string, error) {
 	if c == nil {
-		return "", false
+		return "", echo.ErrUnauthorized
 	}
 	req := ctx.Request()
 	pathID := ctx.Param("managerId")
-	if len(req.Header.Values("Authorization")) > 1 || len(req.Header.Values("X-Session-Manager-Token")) > 1 || req.Context().Err() != nil {
-		return "", false
+	if len(req.Header.Values("Authorization")) > 1 || len(req.Header.Values("X-Session-Manager-Token")) > 1 {
+		return "", echo.ErrUnauthorized
+	}
+	if err := req.Context().Err(); err != nil {
+		return "", echo.NewHTTPError(http.StatusServiceUnavailable).SetInternal(err)
 	}
 	token := req.Header.Get("X-Session-Manager-Token")
 	if token == "" {
 		token = bearerToken(req)
 	}
 	if token == "" {
-		return "", false
+		return "", echo.ErrUnauthorized
 	}
 	known := map[string]bool{}
 	found := ""
 	if c.managers != nil {
 		managers, err := c.managers.ListManagers(req.Context())
 		if err != nil {
-			return "", false
+			return "", echo.NewHTTPError(http.StatusServiceUnavailable).SetInternal(err)
 		}
 		for _, m := range managers {
 			if m == nil || m.ID == "" {
@@ -61,20 +64,26 @@ func (c *ESMControlController) authorize(ctx echo.Context) (string, bool) {
 			known[m.ID] = true
 			if verifySessionRunnerToken(m.ConnectionTokenHash, token) {
 				if !m.Enabled || found != "" {
-					return "", false
+					return "", echo.ErrUnauthorized
 				}
 				found = m.ID
 			}
 		}
 	}
 	if found != "" {
-		return found, pathID == "" || pathID == found
+		if pathID != "" && pathID != found {
+			return "", echo.ErrUnauthorized
+		}
+		return found, nil
 	}
 	if c.provisioner == nil {
-		return "", false
+		return "", echo.ErrUnauthorized
 	}
 	id, _, ok := c.provisioner.authorizedExternalManager(ctx)
-	return id, ok && id != "" && !known[id] && (pathID == "" || id == pathID)
+	if !ok || id == "" || known[id] || (pathID != "" && id != pathID) {
+		return "", echo.ErrUnauthorized
+	}
+	return id, nil
 }
 
 type esmGrant struct {
@@ -82,13 +91,26 @@ type esmGrant struct {
 	manager, method string
 }
 
-func (c *ESMControlController) issue(ctx echo.Context, method string) (esmGrant, bool) {
-	id, ok := c.authorize(ctx)
-	return esmGrant{ctx.Request(), id, method}, ok && ctx.Request().Method == method
+func (c *ESMControlController) issue(ctx echo.Context, method string) (esmGrant, error) {
+	if ctx.Request().Method != method {
+		return esmGrant{}, echo.ErrUnauthorized
+	}
+	id, err := c.authorize(ctx)
+	if err != nil {
+		return esmGrant{}, err
+	}
+	return esmGrant{ctx.Request(), id, method}, nil
 }
-func (g esmGrant) valid(c *ESMControlController, ctx echo.Context, method string) bool {
-	current, ok := c.issue(ctx, method)
-	return ok && current == g
+
+func (g esmGrant) validate(c *ESMControlController, ctx echo.Context, method string) error {
+	current, err := c.issue(ctx, method)
+	if err != nil {
+		return err
+	}
+	if current != g {
+		return echo.ErrUnauthorized
+	}
+	return nil
 }
 
 func (c *ESMControlController) SetSessionController(sessions *SessionController) {
@@ -166,17 +188,17 @@ func managementCommand(cmd core.Command, id string) bool {
 }
 
 func (c *ESMControlController) WaitCommands(ctx echo.Context) error {
-	grant, ok := c.issue(ctx, http.MethodGet)
-	managerID := grant.manager
-	if !ok {
-		return ctx.NoContent(http.StatusUnauthorized)
+	grant, err := c.issue(ctx, http.MethodGet)
+	if err != nil {
+		return err
 	}
+	managerID := grant.manager
 	commands, err := c.store.ReadCommands(ctx.Request().Context(), managerID, ctx.QueryParam("after"), parseWait(ctx.QueryParam("wait")), parseControlCount(ctx.QueryParam("count")))
 	if err != nil {
 		return ctx.JSON(http.StatusServiceUnavailable, map[string]string{"error": "manager control unavailable"})
 	}
-	if !grant.valid(c, ctx, http.MethodGet) {
-		return ctx.NoContent(http.StatusUnauthorized)
+	if err := grant.validate(c, ctx, http.MethodGet); err != nil {
+		return err
 	}
 	if len(commands) == 0 {
 		return ctx.NoContent(http.StatusNoContent)
@@ -210,18 +232,18 @@ func (c *ESMControlController) WaitCommands(ctx echo.Context) error {
 		}
 		allowed = append(allowed, cmd)
 	}
-	if !grant.valid(c, ctx, http.MethodGet) {
-		return ctx.NoContent(http.StatusUnauthorized)
+	if err := grant.validate(c, ctx, http.MethodGet); err != nil {
+		return err
 	}
 	return ctx.JSON(http.StatusOK, map[string]interface{}{"commands": allowed, "next_cursor": cursor})
 }
 
 func (c *ESMControlController) AppendFrames(ctx echo.Context) error {
-	grant, ok := c.issue(ctx, http.MethodPost)
-	managerID := grant.manager
-	if !ok {
-		return ctx.NoContent(http.StatusUnauthorized)
+	grant, err := c.issue(ctx, http.MethodPost)
+	if err != nil {
+		return err
 	}
+	managerID := grant.manager
 	var request struct {
 		Frames []core.ResponseFrame `json:"frames"`
 	}
@@ -269,8 +291,8 @@ func (c *ESMControlController) AppendFrames(ctx echo.Context) error {
 		}
 		checked[stream] = true
 	}
-	if !grant.valid(c, ctx, http.MethodPost) {
-		return ctx.NoContent(http.StatusUnauthorized)
+	if err := grant.validate(c, ctx, http.MethodPost); err != nil {
+		return err
 	}
 	last, err := telemetry.Operation(ctx.Request().Context(), "esmcontrol.Store.AppendFrames", func(operationCtx context.Context) (string, error) {
 		return c.store.AppendFrames(operationCtx, requestID, request.Frames)

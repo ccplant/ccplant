@@ -1350,6 +1350,9 @@ type runnerRegisterRequest struct {
 func (c *SessionPoolController) RegisterRunner(ctx echo.Context) error {
 	managerID := ctx.Request().Header.Get("X-Session-Manager-ID")
 	manager, err := c.store.GetManager(ctx.Request().Context(), managerID)
+	if err != nil && !errors.Is(err, core.ErrNotFound) {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "manager registration unavailable").SetInternal(err)
+	}
 	if err != nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "invalid manager")
 	}
@@ -2206,6 +2209,9 @@ func (c *SessionPoolController) authenticateManager(ctx echo.Context) (*core.Man
 	token := bearerToken(req)
 	if id != "" && token != "" && len(req.Header.Values("Authorization")) == 1 {
 		m, err := c.store.GetManager(req.Context(), id)
+		if err != nil && !errors.Is(err, core.ErrNotFound) {
+			return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "manager registration unavailable").SetInternal(err)
+		}
 		if err == nil && m != nil && m.ID == id && m.Enabled && verifySessionRunnerToken(m.ConnectionTokenHash, token) {
 			return m, nil
 		}
@@ -2219,6 +2225,10 @@ func (c *SessionPoolController) authenticateRunner(ctx echo.Context) (*core.Runn
 		return c.store.GetRunner(operationCtx, runnerID)
 	}, telemetry.String("session_runner.id", runnerID))
 	grant := runnerServiceGrant[heartbeatRunnerOp]{request: ctx.Request(), identity: core.IdentityOf(runner)}
+	// A 401 retires the polling runner. Temporary lookup failures must be retryable.
+	if err != nil && !errors.Is(err, core.ErrNotFound) {
+		return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "runner registration unavailable").SetInternal(err)
+	}
 	if err != nil || !grant.matches(ctx.Request(), runner) {
 		return nil, echo.NewHTTPError(http.StatusUnauthorized, "invalid runner token")
 	}
