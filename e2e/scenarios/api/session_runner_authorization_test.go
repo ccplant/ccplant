@@ -56,7 +56,8 @@ func TestSessionRunnerAuthorization(t *testing.T) {
 	managerRunnerRequest(t, owner, enrolled.Connection, id, "", http.MethodPost, register, input, &created, http.StatusCreated)
 	target := inventory + "/" + url.PathEscape(rid)
 	query := "?manager_id=" + url.QueryEscape(id)
-	cleanupAuthorizationResource(t, owner, target+query+"&force=true")
+	// Deleting the dedicated manager also deletes its runners. Admin deletion
+	// would wait for a control worker that this synthetic manager does not run.
 	if created.Credential == "" {
 		t.Fatal("missing runner credential")
 	}
@@ -100,7 +101,6 @@ func TestSessionRunnerAuthorization(t *testing.T) {
 			Credential string `json:"runner_token"`
 		}
 		managerRunnerRequest(t, owner, enrolled.Connection, id, "", http.MethodPost, register, map[string]string{"runner_id": idle, "pool": pool}, &runner, http.StatusCreated)
-		cleanupAuthorizationResource(t, owner, inventory+"/"+url.PathEscape(idle)+query+"&force=true")
 		poll := func(want int) {
 			t.Helper()
 			managerRunnerRequest(t, owner, runner.Credential, "", idle, http.MethodGet, next, nil, nil, want)
