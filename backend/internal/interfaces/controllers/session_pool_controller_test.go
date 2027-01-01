@@ -2878,3 +2878,50 @@ func TestRegistrationLookupErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestRunnerDisabledSupplyRetiresOnlyIdle(t *testing.T) {
+	for _, tc := range []struct {
+		name                                   string
+		poolEnabled, supplierEnabled, draining bool
+	}{
+		{"poll_supplier_disabled", true, false, false},
+		{"poll_supplier_draining", true, true, true},
+		{"poll_pool_disabled", false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			store := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
+			token, hash, err := newSessionRunnerToken()
+			requireNoError(t, err)
+			manager := &core.Manager{ID: "manager-a", Enabled: true, ConnectionTokenHash: hash, LastHeartbeatAt: time.Now()}
+			requireNoError(t, store.CreateManager(ctx, manager))
+			requireNoError(t, store.CreateLogicalPool(ctx, &core.LogicalPool{Name: "linux", Enabled: tc.poolEnabled}))
+			requireNoError(t, store.CreatePoolSupplier(ctx, &core.PoolSupplier{Pool: "linux", ManagerID: manager.ID, Enabled: tc.supplierEnabled, Draining: tc.draining}))
+			c := NewSessionPoolController(store, nil)
+			for _, status := range []core.RunnerStatus{core.RunnerIdle, core.RunnerClaiming, core.RunnerRunning} {
+				r := &core.Runner{ID: string(status), ManagerID: manager.ID, Pool: "linux", Status: status, TokenHash: hash}
+				requireNoError(t, store.CreateRunner(ctx, r))
+			}
+			req := httptest.NewRequest(http.MethodGet, "/internal/session-runners/allocations/next?wait=0s", nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("X-Session-Runner-ID", "idle")
+			stage := ""
+			err = c.claimRunnerAllocation(echo.New().NewContext(req, httptest.NewRecorder()), &stage)
+			var he *echo.HTTPError
+			if !errors.As(err, &he) || he.Code != http.StatusForbidden || stage != tc.name {
+				t.Fatalf("poll stage=%s error=%v", stage, err)
+			}
+			result := callSessionPoolHandler(t, c.HeartbeatManager, http.MethodPost, "/internal/session-managers/manager-a/heartbeat", nil, map[string]string{"id": manager.ID}, map[string]string{"Authorization": "Bearer " + token})
+			if result.Code != http.StatusOK {
+				t.Fatal(result.Body.String())
+			}
+			for id, want := range map[string]core.RunnerStatus{"idle": core.RunnerDraining, "claiming": core.RunnerClaiming, "running": core.RunnerRunning} {
+				runner, err := store.GetRunner(ctx, id)
+				requireNoError(t, err)
+				if runner.Status != want {
+					t.Fatalf("%s got %s, want %s", id, runner.Status, want)
+				}
+			}
+		})
+	}
+}

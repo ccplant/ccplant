@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -291,4 +292,17 @@ func TestRunnerWorkerRestart(t *testing.T) {
 			require.NotEqual(t, runner.ID, replacement.ID)
 		})
 	}
+}
+
+func TestRunnerWorkerHeartbeatPausesAfterUnauthorized(t *testing.T) {
+	var requests atomic.Int32
+	parent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer parent.Close()
+	worker := NewRunnerWorker(&heartbeatManager{}, parent.URL, "manager", "token")
+	worker.reconcile(t.Context())
+	worker.reconcile(t.Context())
+	require.EqualValues(t, 1, requests.Load())
 }

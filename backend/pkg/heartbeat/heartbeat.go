@@ -117,3 +117,21 @@ func (o *Observer) Send(ctx context.Context, client *http.Client, req *http.Requ
 	o.lastSuccess, o.failures = now, 0
 	return status, nil
 }
+
+// ManagerBackoff belongs to one heartbeat loop. Keep probing for re-enablement
+// without restarting the manager or interrupting existing sessions.
+type ManagerBackoff struct {
+	delay time.Duration
+	next  time.Time
+}
+
+func (b *ManagerBackoff) Ready(now time.Time) bool { return !now.Before(b.next) }
+
+func (b *ManagerBackoff) Observe(status int, now time.Time) {
+	if status != http.StatusUnauthorized {
+		*b = ManagerBackoff{}
+		return
+	}
+	b.delay = min(5*time.Minute, max(time.Minute, 2*b.delay))
+	b.next = now.Add(b.delay)
+}

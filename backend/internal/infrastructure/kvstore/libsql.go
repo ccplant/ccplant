@@ -504,7 +504,9 @@ func (s *LibSQLStore) Get(ctx context.Context, kind Kind, namespace, key string)
 		args = append([]any{kind}, args...)
 	}
 	statement := fmt.Sprintf(`SELECT version, metadata, owner_scope, value FROM %s WHERE %s`, table, where)
-	err := s.db.QueryRowContext(ctx, statement, args...).Scan(&record.Version, &metadata, &record.OwnerScope, &record.Value)
+	err := s.readWithReconnect(ctx, func() error {
+		return s.db.QueryRowContext(ctx, statement, args...).Scan(&record.Version, &metadata, &record.OwnerScope, &record.Value)
+	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return Record{}, ErrNotFound
 	}
@@ -628,9 +630,15 @@ func (s *LibSQLStore) listOnce(ctx context.Context, query Query, scan bool) ([]R
 		return records, nil
 	}
 	// Administrative scans combine tables. Application lists execute one SELECT.
-	rows, err := s.db.QueryContext(ctx, strings.Join(statements, " UNION ALL "), args...)
+	statement := strings.Join(statements, " UNION ALL ")
+	var rows *sql.Rows
+	err = s.readWithReconnect(ctx, func() error {
+		var queryErr error
+		rows, queryErr = s.db.QueryContext(ctx, statement, args...)
+		return queryErr
+	})
 	if err != nil {
-		return nil, fmt.Errorf("list libSQL records: %w", err)
+		return nil, fmt.Errorf("list libSQL records: %w", s.markTransientRead(err))
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
@@ -836,16 +844,30 @@ func unmarshalRecordMetadata(data []byte) (map[string]string, error) {
 
 // go-libsql formats native Hrana failures as plain strings. Match the
 // diagnostic prefix and status, so a response body cannot trigger a retry.
-var transientLibSQLRead = regexp.MustCompile(
-	"^[0-9]+: Error (?:preparing|executing) statement: Hrana: `(?:" +
-		"api error: `status=(?:408|429|502|503|504) [^\n]*, body=|" +
-		"http error: `(?:connection closed before message completed|connection reset by peer|" +
-		"connection error: Connection reset by peer \\(os error [0-9]+\\)|operation timed out)``)")
+const hranaPrefix = "^[0-9]+: Error (?:preparing|executing) statement: Hrana: `"
+
+var transientHranaStatus = regexp.MustCompile(hranaPrefix + "api error: `status=(?:408|429|502|503|504) [^\n]*, body=")
+var transientHranaTransport = regexp.MustCompile(hranaPrefix + "http error: `(?:connection closed before message completed|connection reset by peer|" +
+	"connection error: Connection reset by peer \\(os error [0-9]+\\)|operation timed out)``")
 
 func (s *LibSQLStore) markTransientRead(err error) error {
 	_, diagnostic, found := strings.Cut(err.Error(), "\nerror code = ")
-	if s.remote && found && transientLibSQLRead.MatchString(diagnostic) {
+	if s.remote && found && (transientHranaTransport.MatchString(diagnostic) || transientHranaStatus.MatchString(diagnostic)) {
 		return fmt.Errorf("%w: %w", ErrTransientRead, err)
+	}
+	return err
+}
+
+// Retry a broken Hrana transport once before returning any rows. Leave
+// HTTP responses (including throttling) to the caller's backoff policy.
+func (s *LibSQLStore) readWithReconnect(ctx context.Context, read func() error) error {
+	err := read()
+	if err == nil || !s.remote || ctx.Err() != nil {
+		return err
+	}
+	_, diagnostic, found := strings.Cut(err.Error(), "\nerror code = ")
+	if found && transientHranaTransport.MatchString(diagnostic) {
+		return read()
 	}
 	return err
 }

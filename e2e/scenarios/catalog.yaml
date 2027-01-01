@@ -129,7 +129,7 @@ scenarios:
     timeout: 3m
   - id: api.settings.runner-authorization
     category: settings
-    description: 専用の一時 Manager とプールで Runner 登録、一覧権限、越境拒否、退役、再登録競合と失効を検証する
+    description: 専用の一時 Manager とプールで Runner 登録、一覧権限、越境拒否、退役、再登録競合と失効を検証する。Supplier 無効化前後と heartbeat 後の待機 Runner の応答も確認する
     kind: go-test
     package: ./scenarios/api
     test: TestSessionRunnerAuthorization

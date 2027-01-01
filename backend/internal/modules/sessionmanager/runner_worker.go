@@ -36,6 +36,7 @@ type RunnerWorker struct {
 	runnerDir                  string
 	saved                      map[string][]idleRunner
 	heartbeat                  heartbeat.Observer
+	backoff                    heartbeat.ManagerBackoff
 }
 
 type directSessionManager interface {
@@ -100,6 +101,9 @@ func (w *RunnerWorker) reconcileOnce(ctx context.Context) {
 	// Native managers communicate only with the backend. The backend owns the
 	// shared Redis connection used for liveness, pool state, and control traffic.
 	started := time.Now()
+	if !w.backoff.Ready(started) {
+		return
+	}
 	sessions := w.manager.ListSessions(entities.SessionFilter{})
 	statuses := make(map[string]string, len(sessions))
 	for _, session := range sessions {
@@ -115,7 +119,9 @@ func (w *RunnerWorker) reconcileOnce(ctx context.Context) {
 		Pools              []runnerPool `json:"pools"`
 		OrphanedSessionIDs []string     `json:"orphaned_session_ids"`
 	}
-	if _, err := w.heartbeat.Send(ctx, w.client, req, err, heartbeat.Manager, w.managerID, started, &result); err != nil {
+	status, err := w.heartbeat.Send(ctx, w.client, req, err, heartbeat.Manager, w.managerID, started, &result)
+	w.backoff.Observe(status, started)
+	if err != nil {
 		return
 	}
 	cleanupOrphanedSessions(w.manager, result.OrphanedSessionIDs)

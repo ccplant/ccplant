@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -46,13 +47,25 @@ func NewControlWorker(upstreamURL, connectionToken, upstreamAuth, localURL, inst
 	}
 }
 
+var errControlUnauthorized = errors.New("HTTP 401")
+
+// A worker uses a fixed token. Slow repeated rejections while still allowing recovery.
+func controlRejectionDelay(previous time.Duration, err error) time.Duration {
+	if !errors.Is(err, errControlUnauthorized) {
+		return 0
+	}
+	return min(time.Minute, max(5*time.Second, previous*2))
+}
+
 func (w *ControlWorker) Start(ctx context.Context) {
 	cursor := "0-0"
+	var rejectedDelay time.Duration
 	for ctx.Err() == nil {
 		commands, next, err := w.poll(ctx, cursor)
+		rejectedDelay = controlRejectionDelay(rejectedDelay, err)
 		if err != nil {
 			log.Printf("[ESM_CONTROL] command poll failed: %v", err)
-			sleepOrDone(ctx, 5*time.Second)
+			sleepOrDone(ctx, max(5*time.Second, rejectedDelay))
 			continue
 		}
 		for _, command := range commands {
@@ -109,6 +122,9 @@ func (w *ControlWorker) poll(ctx context.Context, cursor string) ([]core.Command
 		return nil, cursor, nil
 	}
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusUnauthorized {
+			return nil, cursor, errControlUnauthorized
+		}
 		return nil, cursor, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	var result struct {

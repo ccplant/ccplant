@@ -147,3 +147,16 @@ func TestControlWorkerPollsAndReturnsResponseFrames(t *testing.T) {
 		t.Fatal("response lost command identity")
 	}
 }
+
+func TestControlUnauthorizedBackoff(t *testing.T) {
+	var delay time.Duration
+	for _, want := range []time.Duration{5, 10, 20, 40, 60, 60} {
+		delay = controlRejectionDelay(delay, errControlUnauthorized)
+		if delay != want*time.Second {
+			t.Fatalf("delay %v, want %vs", delay, want)
+		}
+	}
+	if controlRejectionDelay(delay, context.DeadlineExceeded) != 0 {
+		t.Fatal("transport failure inherited auth delay")
+	}
+}

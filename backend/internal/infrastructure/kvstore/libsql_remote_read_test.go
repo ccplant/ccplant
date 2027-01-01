@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -67,4 +68,27 @@ func TestRemoteLibSQLReadErrorClassification(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRemoteLibSQLReconnect(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1)%2 == 1 {
+			panic(http.ErrAbortHandler)
+		}
+		http.Error(w, "stop", http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	db, err := libsqlpool.Open(server.URL, "")
+	require.NoError(t, err)
+	defer func() { require.NoError(t, db.Close()) }()
+	store := &LibSQLStore{db: db, remote: true}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err = store.Get(ctx, KindSecret, "fixture", "github-broker-fixture")
+	require.ErrorContains(t, err, "status=401")
+	require.EqualValues(t, 2, calls.Load())
+	_, err = store.List(ctx, Query{Kind: KindSecret, Namespace: "fixture", LabelSelector: "app=fixture"})
+	require.ErrorContains(t, err, "status=401")
+	require.EqualValues(t, 4, calls.Load())
 }

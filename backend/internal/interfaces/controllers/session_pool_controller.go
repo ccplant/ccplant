@@ -1453,7 +1453,17 @@ func (c *SessionPoolController) claimRunnerAllocation(ctx echo.Context, stage *s
 				return core.ErrUnauthorized
 			}
 			*stage = "validate_poll_supply"
-			if !c.runnerSupply(check, current, poll.managerCredential, true) {
+			owner, err := c.store.GetManager(check, current.ManagerID)
+			if err != nil || owner == nil {
+				*stage = "poll_manager_lookup_failed"
+				return core.ErrUnauthorized
+			}
+			if owner.ConnectionTokenHash != poll.managerCredential {
+				*stage = "poll_manager_credential_changed"
+				return core.ErrUnauthorized
+			}
+			if reason, err := c.runnerSupplyDecision(check, current, owner, true, nil); err != nil {
+				*stage = reason
 				return core.ErrUnauthorized
 			}
 			*stage = "poll_allocation"
@@ -1837,18 +1847,21 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context, stage *string
 			copy.Enabled = copy.Enabled && logicalPoolEnabled[pool.Pool]
 			for _, runner := range runnersByPool[pool.Pool] {
 				age := c.now().Sub(runner.LastSeen)
-				if canRetire && runner.Status == core.RunnerIdle && !protectedRunners[runner.ID] && age > sessionRunnerHeartbeatTTL {
-					err := telemetry.LoggedOperationErr(requestCtx, "session_pool.heartbeat.retire_stale_runner", func(operationCtx context.Context) error {
+				if canRetire && runner.Status == core.RunnerIdle && !protectedRunners[runner.ID] && (!copy.Enabled || copy.Draining || age > sessionRunnerHeartbeatTTL) {
+					err := telemetry.LoggedOperationErr(requestCtx, "session_pool.heartbeat.retire_idle_runner", func(operationCtx context.Context) error {
 						return c.store.RetireRunner(core.WithStaleRunnerFence(operationCtx, runner), manager.ID, runner.ID)
 					}, telemetry.String("session_manager.id", manager.ID), telemetry.String("session_runner.id", runner.ID))
 					if err == nil {
-						slog.Warn("runner retired after heartbeat expiry", "manager_id", manager.ID, "runner_id", runner.ID,
+						slog.Info("idle runner retired", "enabled", copy.Enabled, "draining", copy.Draining, "manager_id", manager.ID, "runner_id", runner.ID,
 							"pool", runner.Pool, "last_seen_at", runner.LastSeen, "age_ms", age.Milliseconds(),
 							"ttl_ms", sessionRunnerHeartbeatTTL.Milliseconds(), "heartbeat_id", heartbeat.RequestID(ctx.Request()))
-					} else if !errors.Is(err, core.ErrConflict) {
+						continue
+					}
+					if !errors.Is(err, core.ErrConflict) {
 						return sessionRunnerStoreError(err)
 					}
-					continue
+					// A concurrent claim or refresh won the fence. Preserve it until the next inventory.
+					protectedRunners[runner.ID] = true
 				}
 				if runner.Status == core.RunnerDraining {
 					continue

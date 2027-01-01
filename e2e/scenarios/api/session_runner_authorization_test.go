@@ -56,7 +56,8 @@ func TestSessionRunnerAuthorization(t *testing.T) {
 	managerRunnerRequest(t, owner, enrolled.Connection, id, "", http.MethodPost, register, input, &created, http.StatusCreated)
 	target := inventory + "/" + url.PathEscape(rid)
 	query := "?manager_id=" + url.QueryEscape(id)
-	cleanupAuthorizationResource(t, owner, target+query+"&force=true")
+	// Deleting the dedicated manager also deletes its runners. Admin deletion
+	// would wait for a control worker that this synthetic manager does not run.
 	if created.Credential == "" {
 		t.Fatal("missing runner credential")
 	}
@@ -90,6 +91,26 @@ func TestSessionRunnerAuthorization(t *testing.T) {
 	managerRunnerRequest(t, owner, enrolled.Connection, id, "", http.MethodPost, retire, nil, nil, http.StatusNoContent)
 	managerRunnerRequest(t, owner, created.Credential, "", rid, http.MethodGet, next, nil, nil, http.StatusUnauthorized)
 	managerRunnerRequest(t, owner, enrolled.Connection, id, "", http.MethodPost, register, input, nil, http.StatusConflict)
+	t.Run("disabled supplier retires fresh idle runner", func(t *testing.T) {
+		heartbeat := func() {
+			managerRunnerRequest(t, owner, enrolled.Connection, id, "", http.MethodPost, "/internal/session-managers/"+url.PathEscape(id)+"/heartbeat", map[string]any{}, nil, http.StatusOK)
+		}
+		heartbeat()
+		idle := apitest.UniqueName()
+		var runner struct {
+			Credential string `json:"runner_token"`
+		}
+		managerRunnerRequest(t, owner, enrolled.Connection, id, "", http.MethodPost, register, map[string]string{"runner_id": idle, "pool": pool}, &runner, http.StatusCreated)
+		poll := func(want int) {
+			t.Helper()
+			managerRunnerRequest(t, owner, runner.Credential, "", idle, http.MethodGet, next, nil, nil, want)
+		}
+		poll(http.StatusNoContent)
+		request(t, owner, http.MethodPatch, supplier, map[string]bool{"enabled": false}, nil, http.StatusOK)
+		poll(http.StatusForbidden)
+		heartbeat()
+		poll(http.StatusUnauthorized)
+	})
 	request(t, owner, http.MethodDelete, revoke, nil, nil, http.StatusNoContent)
 	request(t, reader, http.MethodGet, inventory, nil, nil, http.StatusUnauthorized)
 }
