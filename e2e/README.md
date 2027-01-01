@@ -692,3 +692,7 @@ umask 022
 待機中の強制終了後に同じ ID・認証情報で割り当てを受けること、稼働中の強制終了後も
 元の provisioner と経路が生きていること、削除後に別のランナーを使えることを検証します。
 外部 API は使用せず、プロセスと一時ディレクトリを終了時に回収します。
+
+### Supplier 無効化時の Runner 回収
+
+`api.settings.runner-authorization` はシナリオ専用の Supplier を無効化し、待機 Runner のポーリングが 204 → 403 → Manager heartbeat 後に 401 となることを検証します。作成した Runner、Supplier、Pool、Manager は終了時に削除します。

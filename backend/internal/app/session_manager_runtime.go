@@ -616,11 +616,15 @@ func runSessionRunnerManagerHeartbeat(ctx context.Context, upstream, managerID, 
 func managerHeartbeatAttempt(upstream, managerID, token string, cfg *config.Config, manager *services.KubernetesSessionManager, progress func(string)) func(context.Context) {
 	client := utils.NewHTTPClient(utils.HTTPClientConfig{Timeout: 10 * time.Second})
 	var observer heartbeat.Observer
+	var backoff heartbeat.ManagerBackoff
 	var scan runnerHeartbeatScan
 	var inventoryHealth metrics.Episode
 	var probes map[string]sessionrunnercore.ResumeProbe
 	return func(ctx context.Context) {
 		started := time.Now()
+		if !backoff.Ready(started) {
+			return
+		}
 		progress("list local runner inventory")
 		observations := make(map[string]sessionrunnercore.ResumeProbe)
 		inventory, ready := scan.collect(ctx, manager.ListRunnerSessionIDs, func(ctx context.Context, id string) (string, error) {
@@ -664,7 +668,9 @@ func managerHeartbeatAttempt(upstream, managerID, token string, cfg *config.Conf
 			AllocatedRunnerPolicies map[string]sessionsettings.SessionMeta   `json:"allocated_runner_policies"`
 		}
 		progress("send parent heartbeat")
-		if _, err := observer.Send(ctx, client, req, err, heartbeat.Manager, managerID, started, &result); err == nil {
+		status, err := observer.Send(ctx, client, req, err, heartbeat.Manager, managerID, started, &result)
+		backoff.Observe(status, started)
+		if err == nil {
 			if result.ManagerID != "" && result.ManagerID != managerID {
 				log.Printf("[SESSION_MANAGER] Resolved registered manager ID %s (configured as %s)", result.ManagerID, managerID)
 				managerID = result.ManagerID

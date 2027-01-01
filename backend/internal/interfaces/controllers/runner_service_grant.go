@@ -64,8 +64,13 @@ func (c *SessionPoolController) runnerSupplyForAllocation(ctx context.Context, r
 // Recovery distinguishes a temporary control-plane outage from a revoked
 // assignment. Existing registration and claim callers deny either failure.
 func (c *SessionPoolController) checkRunnerSupply(ctx context.Context, r *core.Runner, manager *core.Manager, poll bool, requirements map[string]string) error {
+	_, err := c.runnerSupplyDecision(ctx, r, manager, poll, requirements)
+	return err
+}
+
+func (c *SessionPoolController) runnerSupplyDecision(ctx context.Context, r *core.Runner, manager *core.Manager, poll bool, requirements map[string]string) (string, error) {
 	if manager.ID != r.ManagerID || !manager.Enabled || manager.Draining {
-		return core.ErrUnauthorized
+		return "poll_manager_unavailable", core.ErrUnauthorized
 	}
 	if poll {
 		// Only recovery accepts a running runner. Its existing assignment
@@ -80,28 +85,37 @@ func (c *SessionPoolController) checkRunnerSupply(ctx context.Context, r *core.R
 				available, err = core.AllocationReady(ctx, c.liveness, manager.ID)
 			}
 			if err != nil {
-				return err
+				return "poll_liveness_lookup_failed", err
 			}
 		}
 		if !available {
-			return echo.ErrServiceUnavailable
+			return "poll_manager_not_ready", echo.ErrServiceUnavailable
 		}
 	}
 	pool, err := c.store.GetLogicalPool(ctx, r.Pool)
 	if err != nil {
-		return err
+		return "poll_pool_lookup_failed", err
 	}
-	if pool == nil || pool.Name != r.Pool || !pool.Enabled || !core.NativeIsolationMatches(pool.Labels, manager) || !core.NativeIsolationMatches(requirements, manager) {
-		return core.ErrUnauthorized
+	if pool == nil || pool.Name != r.Pool || !core.NativeIsolationMatches(pool.Labels, manager) || !core.NativeIsolationMatches(requirements, manager) {
+		return "poll_pool_unavailable", core.ErrUnauthorized
+	}
+	if !pool.Enabled {
+		return "poll_pool_disabled", core.ErrUnauthorized
 	}
 	supplier, err := c.store.GetPoolSupplier(ctx, r.ManagerID, r.Pool)
 	if err != nil {
-		return err
+		return "poll_supplier_lookup_failed", err
 	}
-	if supplier == nil || supplier.Pool != r.Pool || supplier.ManagerID != r.ManagerID || !supplier.Enabled || supplier.Draining {
-		return core.ErrUnauthorized
+	if supplier == nil || supplier.Pool != r.Pool || supplier.ManagerID != r.ManagerID {
+		return "poll_supplier_unavailable", core.ErrUnauthorized
 	}
-	return nil
+	if !supplier.Enabled {
+		return "poll_supplier_disabled", core.ErrUnauthorized
+	}
+	if supplier.Draining {
+		return "poll_supplier_draining", core.ErrUnauthorized
+	}
+	return "", nil
 }
 
 func (c *SessionPoolController) withRunnerPool(ctx context.Context, pool string, action func(context.Context) error) error {

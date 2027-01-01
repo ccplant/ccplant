@@ -168,3 +168,19 @@ func TestStartupPurgeRetries503AndPreservesAllocatedRunner(t *testing.T) {
 		t.Fatalf("allocated Service was removed: %v", err)
 	}
 }
+
+func TestManagerHeartbeatPausesAfterUnauthorized(t *testing.T) {
+	var requests atomic.Int32
+	parent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer parent.Close()
+	cfg, manager := newHeartbeatTestManager(t, fake.NewSimpleClientset())
+	attempt := managerHeartbeatAttempt(parent.URL, "manager", "test", cfg, manager, func(string) {})
+	attempt(t.Context())
+	attempt(t.Context())
+	if requests.Load() != 1 {
+		t.Fatalf("heartbeat requests = %d, want one", requests.Load())
+	}
+}
