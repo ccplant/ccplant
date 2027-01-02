@@ -21,20 +21,34 @@ type migrationResult struct {
 }
 
 func newMigrateProfileInputsCommand(opts *adminOptions) *cobra.Command {
-	var apply bool
+	var apply, all, includeTeams bool
 	command := &cobra.Command{
-		Use:   "migrate-profile-inputs PROFILE_ID [PROFILE_ID...]",
+		Use:   "migrate-profile-inputs (--all | PROFILE_ID [PROFILE_ID...])",
 		Short: "Preview migration of profile environment and MCP inputs to Secrets",
-		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, ids []string) error {
-			for _, id := range ids {
-				if id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/\\\r\n\t") {
-					return errors.New("invalid profile ID")
-				}
+			if all == (len(ids) > 0) {
+				return errors.New("specify either --all or one or more profile IDs")
+			}
+			if includeTeams && !all {
+				return errors.New("--include-teams requires --all")
 			}
 			api, err := opts.api()
 			if err != nil {
 				return err
+			}
+			if all {
+				ids, err = api.profileMigrationIDs(cmd.Context(), includeTeams)
+				if err != nil {
+					return err
+				}
+				if len(ids) == 0 && !opts.json {
+					cmd.Println("No matching profiles")
+				}
+			}
+			for _, id := range ids {
+				if id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/\\\r\n\t") {
+					return errors.New("invalid profile ID")
+				}
 			}
 			results := make([]migrationResult, 0, len(ids))
 			failed := 0
@@ -70,6 +84,8 @@ func newMigrateProfileInputsCommand(opts *adminOptions) *cobra.Command {
 			return nil
 		},
 	}
+	command.Flags().BoolVar(&all, "all", false, "select all personal profiles of the authenticated user")
+	command.Flags().BoolVar(&includeTeams, "include-teams", false, "also select all visible team profiles with --all")
 	command.Flags().BoolVar(&apply, "apply", false, "write Secrets and create a new revision for each changed profile")
 	return command
 }
@@ -100,4 +116,34 @@ func (a *adminAPI) migrateInputs(ctx context.Context, id string, apply bool, res
 	}
 	result.Inputs, result.Applied = *response.Inputs, *response.Applied
 	return nil
+}
+
+func (a *adminAPI) profileMigrationIDs(ctx context.Context, includeTeams bool) ([]string, error) {
+	var list struct {
+		Profiles []struct {
+			ID    string `json:"id"`
+			Scope string `json:"scope"`
+		} `json:"session_profiles"`
+	}
+	query := url.Values{"scope": {"user"}, "include_available_team_profiles": {strconv.FormatBool(includeTeams)}}
+	// List errors may contain response bodies. Do not print those to the terminal.
+	if a.get(ctx, "/session-profiles", query, &list) != nil || list.Profiles == nil {
+		return nil, errors.New("could not list session profiles")
+	}
+	seen := make(map[string]bool)
+	var ids []string
+	for _, p := range list.Profiles {
+		// The personal listing also returns enabled team profiles. Legacy personal
+		// profiles may have no scope field.
+		personal := p.Scope == "" || p.Scope == "user"
+		team := includeTeams && p.Scope == "team"
+		if !personal && !team {
+			continue
+		}
+		if !seen[p.ID] {
+			ids = append(ids, p.ID)
+			seen[p.ID] = true
+		}
+	}
+	return ids, nil
 }

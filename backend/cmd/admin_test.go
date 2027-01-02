@@ -333,3 +333,54 @@ func TestAdminMigrateProfileInputs(t *testing.T) {
 		t.Fatalf("apply: %q %v", out, err)
 	}
 }
+
+func TestAdminMigrateAllProfileInputs(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer secret" {
+			t.Error("missing authentication")
+		}
+		if r.URL.Path == "/session-profiles" {
+			if r.Method != http.MethodGet || r.URL.Query().Get("scope") != "user" {
+				t.Error("expected personal listing")
+			}
+			extra := ""
+			if r.URL.Query().Get("include_available_team_profiles") == "true" {
+				extra = `,{"id":"available","scope":"team"}`
+			}
+			_, _ = w.Write([]byte(`{"session_profiles":[{"id":"mine","scope":"user"},{"id":"legacy"},{"id":"mine","scope":"user"},{"id":"shared","scope":"team"}` + extra + `]}`))
+			return
+		}
+		if r.Method != http.MethodPost {
+			t.Error("expected migration POST")
+		}
+		_, _ = w.Write([]byte(`{"inputs":1,"applied":` + r.URL.Query().Get("apply") + `}`))
+	}))
+	defer server.Close()
+	out, err := executeAdmin(t, server, "migrate-profile-inputs", "--all")
+	if err != nil || strings.Count(out, "preview") != 2 || !strings.Contains(out, "mine") || !strings.Contains(out, "legacy") || strings.Contains(out, "shared") {
+		t.Fatalf("personal: %q %v", out, err)
+	}
+	out, err = executeAdmin(t, server, "migrate-profile-inputs", "--all", "--include-teams", "--apply")
+	if err != nil || strings.Count(out, "migrated") != 4 || !strings.Contains(out, "available") || !strings.Contains(out, "shared") {
+		t.Fatalf("with teams: %q %v", out, err)
+	}
+	for _, args := range [][]string{{}, {"--all", "mine"}, {"--include-teams", "mine"}} {
+		if _, err := executeAdmin(t, server, append([]string{"migrate-profile-inputs"}, args...)...); err == nil {
+			t.Errorf("accepted invalid selection %v", args)
+		}
+	}
+}
+
+func TestAdminMigrateAllListFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Error("unexpected write")
+		}
+		http.Error(w, "fixture-sensitive", http.StatusForbidden)
+	}))
+	defer server.Close()
+	out, err := executeAdmin(t, server, "migrate-profile-inputs", "--all", "--apply")
+	if err == nil || strings.Contains(out+err.Error(), "fixture-sensitive") {
+		t.Fatal("expected sanitized listing failure")
+	}
+}

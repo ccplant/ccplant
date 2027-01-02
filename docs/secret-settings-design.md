@@ -457,9 +457,20 @@ Secret に次の KV を登録する。セッションプロファイルの「認
 
 ### 保存済みプロファイルをまとめて移行する
 
-全実行サーバーが Secret 参照を解決できることを確認し、移行 API 対応版のサーバーと CLI を使用する。対象は指定したプロファイルの現行版に直接保存された環境変数、MCP の環境変数と HTTP ヘッダーのうち、空文字と既存の参照を除いた項目。プロファイル名の代わりに `GET /session-profiles` で確認した ID を指定する。
+全実行サーバーが Secret 参照を解決できることを確認し、移行 API 対応版のサーバーと CLI を使用する。対象は指定したプロファイルの現行版に直接保存された環境変数、MCP の環境変数と HTTP ヘッダーのうち、空文字と既存の参照を除いた項目。個別に選択する場合は `GET /session-profiles` で確認した ID を指定する。
+
+`--all` は認証ユーザーの個人プロファイル全件を対象とする。個人利用を有効にしたチームのプロファイルも既定では除外する。`--include-teams` を併用すると、個人利用の有効・無効にかかわらず一覧 API で参照できるチームのプロファイルも含める。他ユーザーの個人プロファイルは含まない。ID 指定と `--all` は併用できない。
 
 ```sh
+# 個人全件
+ccplant admin migrate-profile-inputs --all
+ccplant admin migrate-profile-inputs --all --apply
+
+# 個人全件と参照可能なチーム全件
+ccplant admin migrate-profile-inputs --all --include-teams
+ccplant admin migrate-profile-inputs --all --include-teams --apply
+
+# ID 指定
 ccplant admin migrate-profile-inputs "$PROFILE_ID_1" "$PROFILE_ID_2"
 ccplant admin migrate-profile-inputs --apply "$PROFILE_ID_1" "$PROFILE_ID_2"
 ```
