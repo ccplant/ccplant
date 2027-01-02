@@ -55,6 +55,7 @@ type SessionProfileConfigRequest struct {
 	CodexConnection        json.RawMessage               `json:"codex_connection,omitempty"`
 	ClaudeConnection       json.RawMessage               `json:"claude_connection,omitempty"`
 	PiConnection           json.RawMessage               `json:"pi_connection,omitempty"`
+	RemoveEnvironmentKeys  []string                      `json:"remove_environment_keys,omitempty"`
 	Environment            map[string]string             `json:"environment,omitempty"`
 	Tags                   map[string]string             `json:"tags,omitempty"`
 	Pool                   string                        `json:"pool,omitempty"`
@@ -739,11 +740,7 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 			config.SetCompatibleAPISecretID(previous.CompatibleAPISecretID())
 			config.SetCompatibleAPISecretIDs(previous.CompatibleAPISecretIDs())
 		}
-		if req.Config.Environment == nil {
-			config.SetEnvironment(previous.Environment())
-		} else {
-			config.SetEnvironment(mergeProfileSecretMap(previous.Environment(), req.Config.Environment))
-		}
+		config.SetEnvironment(mergeProfileSecretMap(previous.Environment(), req.Config.Environment, req.Config.RemoveEnvironmentKeys))
 		if req.Config.Files == nil {
 			config.SetProfileFiles(previous.ProfileFiles())
 		} else {
@@ -1204,10 +1201,13 @@ func profileSortedMapKeys(values map[string]string) []string {
 	return keys
 }
 
-func mergeProfileSecretMap(existing, provided map[string]string) map[string]string {
+func mergeProfileSecretMap(existing, provided map[string]string, removed []string) map[string]string {
 	merged := make(map[string]string, len(existing)+len(provided))
 	for key, value := range existing {
 		merged[key] = value
+	}
+	for _, key := range removed {
+		delete(merged, key)
 	}
 	for key, value := range provided {
 		merged[key] = value

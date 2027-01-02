@@ -496,3 +496,17 @@ describe('SessionProfileEditor API token roles', () => {
     expect(mocks.update.mock.calls[1][1].config.api_token_roles).toEqual([])
   })
 })
+
+it.each([['DROP'], ['DROP', 'KEEP', 'CODEX_MODEL', 'ANTHROPIC_MODEL']])(
+  'only removes explicitly deleted profile environment keys (%s)',
+  async (...keys) => {
+    render(<SessionProfileEditor section="environment" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{
+      id: 'profile', name: 'Environment', created_at: '', updated_at: '', config: { environment_keys: keys },
+    }} />)
+    fireEvent.click(screen.getByRole('button', { name: '環境変数 DROP を削除' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(mocks.update).toHaveBeenCalled())
+    expect(mocks.update.mock.calls[0][1].config.remove_environment_keys).toEqual(['DROP'])
+    expect(mocks.update.mock.calls[0][1].config.environment).toBeUndefined()
+  }
+)

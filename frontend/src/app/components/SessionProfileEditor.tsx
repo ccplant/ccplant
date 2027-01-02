@@ -107,6 +107,12 @@ const compatibleAPIDefaultPaths = { codex: '/responses', claude: '/v1/messages',
 type CompatibleAPIProvider = keyof typeof compatibleAPILabels
 
 type KeyValuePair = { key: string; value: string }
+
+function editableEnvironmentKeys(config: SessionProfile['config']) {
+  const keys = config?.environment ? Object.keys(config.environment) : config?.environment_keys ?? []
+  return keys.filter(key => key !== 'CODEX_MODEL' && key !== 'ANTHROPIC_MODEL')
+}
+
 type DefaultModelTarget = 'codex:all' | 'codex:auth_json' | 'codex:openai_compatible' | 'claude:all' | 'claude:oauth' | 'claude:bedrock' | 'claude:anthropic_compatible'
 
 const DEFAULT_MODEL_TARGETS = [
@@ -387,18 +393,11 @@ export default function SessionProfileEditor({
       setGitHubRepositories((cfg?.github_repositories ?? []).join('\n'))
       setConnectionId(cfg?.params?.connection_id ?? '')
 
-      if ((cfg?.environment && Object.keys(cfg.environment).length > 0) || cfg?.environment_keys?.length) {
-        const generalEnvironment = cfg.environment
-          ? Object.entries(cfg.environment).filter(([key]) => key !== 'CODEX_MODEL' && key !== 'ANTHROPIC_MODEL')
-          : (cfg.environment_keys ?? [])
-            .filter(key => key !== 'CODEX_MODEL' && key !== 'ANTHROPIC_MODEL')
-            .map(key => [key, ''] as [string, string])
-        setEnvPairs(generalEnvironment.length > 0
-          ? generalEnvironment.map(([key, value]) => ({ key, value }))
-          : [{ key: '', value: '' }])
-      } else {
-        setEnvPairs([{ key: '', value: '' }])
-      }
+      const environmentPairs = editableEnvironmentKeys(cfg).map(key => ({
+        key,
+        value: cfg?.environment?.[key] ?? '',
+      }))
+      setEnvPairs(environmentPairs.length ? environmentPairs : [{ key: '', value: '' }])
 
       if (cfg?.tags && Object.keys(cfg.tags).length > 0) {
         setTagPairs(Object.entries(cfg.tags).map(([key, value]) => ({ key, value })))
@@ -668,6 +667,8 @@ export default function SessionProfileEditor({
         ...(codexModel.trim() ? { CODEX_MODEL: codexModel.trim() } : {}),
         ...(claudeModel.trim() ? { ANTHROPIC_MODEL: claudeModel.trim() } : {}),
       }
+      const retainedKeys = new Set(envPairs.map(pair => pair.key.trim()))
+      const removedKeys = editableEnvironmentKeys(editingProfile?.config).filter(key => !retainedKeys.has(key))
       const tags = pairsToRecord(tagPairs)
       const selectorTags = { ...otherSelectorTags }
       const parsedUnsyncedFilePaths = unsyncedFilePaths
@@ -779,6 +780,7 @@ export default function SessionProfileEditor({
         compatible_api_secret_ids: compatibleSecrets,
         ...(!piCompatibleAPI && editingProfile?.config?.pi_connection ? { pi_connection: null } : {}),
         ...(Object.keys(environment).length > 0 ? { environment } : {}),
+        ...(removedKeys.length ? { remove_environment_keys: removedKeys } : {}),
         ...(Object.keys(tags).length > 0 ? { tags } : {}),
         ...(pool.trim() ? { pool: pool.trim() } : {}),
         ...(Object.keys(mcpServers).length > 0 ? { mcp_servers: mcpServers } : {}),
@@ -1409,6 +1411,7 @@ export default function SessionProfileEditor({
                             />
                             <button
                               type="button"
+                              aria-label={`環境変数 ${pair.key} を削除`}
                               onClick={() => removePair(envPairs, setEnvPairs, idx)}
                               className="shrink-0 p-1 text-gray-400 hover:text-red-500 dark:hover:text-red-400"
                             >
