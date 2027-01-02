@@ -316,7 +316,7 @@ func TestAdminMigrateProfileInputs(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/session-profiles/private/migrate-inputs":
-			http.Error(w, "fixture-sensitive", 403)
+			http.Error(w, "fixture-sensitive", http.StatusForbidden)
 		case "/session-profiles/legacy/migrate-inputs":
 			_, _ = w.Write([]byte(`{"inputs":3,"applied":` + r.URL.Query().Get("apply") + `, "extra":"fixture-sensitive"}`))
 		default:
