@@ -108,9 +108,9 @@ func (c *TeamMembershipController) Sync(ctx echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, "a linked GitHub account is required").SetInternal(err)
 	}
-	builtInToken := strings.TrimSpace(strings.TrimPrefix(ctx.Request().Header.Get("Authorization"), "Bearer "))
-	if !strings.HasPrefix(builtInToken, "gho_") && !strings.HasPrefix(builtInToken, "ghp_") && !strings.HasPrefix(builtInToken, "github_pat_") {
-		builtInToken = ""
+	var builtInToken string
+	if cred, ok := auth.GetCredentialContext(ctx); ok && cred.Kind == auth.CredentialKindGitHub && cred.ConnectionID == "" {
+		builtInToken = cred.LegacyGitHubToken
 	}
 	request, permit := newMembershipSync(ctx.Request().Context(), team, principalID, "manual", builtInToken, grant)
 	result, err := c.syncTeam(request, team, permit)

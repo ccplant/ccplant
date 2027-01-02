@@ -154,6 +154,16 @@ assert_env_value() {
   fi
 }
 
+legacy_auth_env=AGENTAPI_AUTH_GITHUB_ALLOW_LEGACY_TOKENS
+assert_env_value "$legacy_auth_env" false "$TMP_DIR/backend-default.yaml"
+assert_env_value "$legacy_auth_env" false "$TMP_DIR/ccplant-default.yaml"
+"$HELM_BIN" template ccplant "$REPO_ROOT/chart/ccplant" \
+  --set backend.config.auth.github.allowLegacyTokens=true \
+  --set "backend.api.env[0].name=$legacy_auth_env" --set-string 'backend.api.env[0].value=false' \
+  >"$TMP_DIR/legacy-login.yaml"
+assert_env_value "$legacy_auth_env" true "$TMP_DIR/legacy-login.yaml"
+test "$(grep -c "$legacy_auth_env" "$TMP_DIR/legacy-login.yaml")" -eq 1
+
 # The API reads the legacy organization-wide MCP Secret through an optional
 # volume so libSQL-only deployments do not need a Kubernetes API token.
 assert_env_value 'AGENTAPI_K8S_SESSION_MCP_SERVERS_BASE_SECRET' 'mcp-servers-base' "$TMP_DIR/backend-default.yaml"
@@ -381,6 +391,7 @@ assert_contains 'name: "session-count-db"' "$TMP_DIR/session-count.yaml"
 "$HELM_BIN" template session-count-cloud-run "$REPO_ROOT/backend/helm/agentapi-proxy" \
   --show-only templates/cloud-run-service.yaml \
   --set cloudRun.enabled=true \
+  --set config.auth.github.allowLegacyTokens=true \
   --set cloudRun.service.name=session-count \
   --set cloudRun.service.project=test-project \
   --set cloudRun.service.region=asia-northeast1 \
@@ -390,6 +401,7 @@ assert_contains 'name: "session-count-db"' "$TMP_DIR/session-count.yaml"
   --set config.sessionCount.databaseUrlSecretRef.name=session-count-db \
   --set config.sessionCount.authTokenSecretRef.name=session-count-db \
   >"$TMP_DIR/session-count-cloud-run.yaml"
+assert_env_value "$legacy_auth_env" true "$TMP_DIR/session-count-cloud-run.yaml"
 assert_contains 'name: AGENTAPI_SESSION_COUNT_ENABLED' "$TMP_DIR/session-count-cloud-run.yaml"
 assert_contains 'name: AGENTAPI_SESSION_COUNT_DATABASE_URL' "$TMP_DIR/session-count-cloud-run.yaml"
 
@@ -585,10 +597,15 @@ assert_contains 'name: AGENTAPI_REDIS_DB, value: "4"' "$TMP_DIR/backend-deployme
 assert_contains 'name: AGENTAPI_REDIS_TLS_ENABLED, value: "true"' "$TMP_DIR/backend-deployment.yaml"
 assert_contains 'name: "shared-encryption"' "$TMP_DIR/backend-deployment.yaml"
 assert_not_contains 'AGENTAPI_SESSION_PERSISTENCE_' "$TMP_DIR/backend-deployment.yaml"
-assert_no_session_env_except_mcp_backfill "$TMP_DIR/backend-deployment.yaml"
-assert_not_contains 'AGENTAPI_SCHEDULE_WORKER_' "$TMP_DIR/backend-deployment.yaml"
+# The isolated manager handles provisioning. The API signs broker requests
+# using the configured token and advertises its own Service to agents.
+assert_env_value AGENTAPI_K8S_SESSION_PROVISIONER_PROXY_URL http://backend-agentapi-proxy.separation-test.svc.cluster.local:8080 "$TMP_DIR/backend-deployment.yaml"
+grep -A1 'name: AGENTAPI_K8S_SESSION_PROVISIONER_TOKEN$' "$TMP_DIR/backend-deployment.yaml" | grep -Fq 'secretKeyRef: {name: "provisioner", key: "provisioner-token"}'
+assert_no_session_env_except_mcp_backfill <(grep -Ev 'name: AGENTAPI_K8S_SESSION_PROVISIONER_(TOKEN|PROXY_URL)$' "$TMP_DIR/backend-deployment.yaml")
+assert_contains 'name: AGENTAPI_SCHEDULE_WORKER_NAMESPACE, value: "separation-test"' "$TMP_DIR/backend-deployment.yaml"
+assert_not_contains 'AGENTAPI_SCHEDULE_WORKER_' <(grep -v "name: AGENTAPI_SCHEDULE_WORKER_NAMESPACE," "$TMP_DIR/backend-deployment.yaml")
 assert_not_contains 'AGENTAPI_SESSION_MANAGER_INTERNAL_API_TOKEN' "$TMP_DIR/backend-deployment.yaml"
-assert_not_contains 'name: "provisioner"' "$TMP_DIR/backend-deployment.yaml"
+test "$(grep -c 'name: "provisioner"' "$TMP_DIR/backend-deployment.yaml")" -eq 1
 
 assert_contains 'image: "example/worker:1.173.0"' "$TMP_DIR/backend-worker-deployment.yaml"
 assert_contains 'serviceAccountName: backend-agentapi-proxy-worker' "$TMP_DIR/backend-worker-deployment.yaml"

@@ -32,6 +32,13 @@ scenarios:
     tag: "@session-force-delete"
     timeout: 2m
     capabilities: [chromium]
+  - id: api.auth.github-token-rejection
+    category: auth
+    description: GitHub Token の直接認証が無効な API で通常のログインと旧認証情報の拒否を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestGitHubTokenRejection
+    timeout: 1m
   - id: api.auth.github-user-admin
     category: auth
     description: GitHub の数値ユーザー ID による管理者付与とチーム認可を検証する

@@ -75,12 +75,13 @@ type BootstrapAdminAuthConfig struct {
 
 // GitHubAuthConfig represents GitHub OAuth authentication
 type GitHubAuthConfig struct {
-	Enabled      bool               `json:"enabled" mapstructure:"enabled"`
-	ConnectionID string             `json:"connection_id,omitempty" mapstructure:"connection_id"`
-	BaseURL      string             `json:"base_url" mapstructure:"base_url"`
-	TokenHeader  string             `json:"token_header" mapstructure:"token_header"`
-	UserMapping  GitHubUserMapping  `json:"user_mapping" mapstructure:"user_mapping"`
-	OAuth        *GitHubOAuthConfig `json:"oauth,omitempty" mapstructure:"oauth"`
+	AllowLegacyTokens bool               `json:"allow_legacy_tokens,omitempty" mapstructure:"allow_legacy_tokens"`
+	Enabled           bool               `json:"enabled" mapstructure:"enabled"`
+	ConnectionID      string             `json:"connection_id,omitempty" mapstructure:"connection_id"`
+	BaseURL           string             `json:"base_url" mapstructure:"base_url"`
+	TokenHeader       string             `json:"token_header" mapstructure:"token_header"`
+	UserMapping       GitHubUserMapping  `json:"user_mapping" mapstructure:"user_mapping"`
+	OAuth             *GitHubOAuthConfig `json:"oauth,omitempty" mapstructure:"oauth"`
 	// TeamDiscoveryPatterns participate in membership fetching but not role mapping.
 	TeamDiscoveryPatterns []string `json:"-" mapstructure:"-"`
 }
@@ -1378,10 +1379,11 @@ func initializeConfigStructsFromEnv(config *Config, v *viper.Viper) {
 	// Initialize Auth.GitHub if environment variables are set
 	if config.Auth.GitHub == nil && (v.GetBool("auth.github.enabled") || v.GetString("auth.github.base_url") != "" || v.GetString("auth.github.token_header") != "") {
 		config.Auth.GitHub = &GitHubAuthConfig{
-			Enabled:      v.GetBool("auth.github.enabled"),
-			ConnectionID: v.GetString("auth.github.connection_id"),
-			BaseURL:      v.GetString("auth.github.base_url"),
-			TokenHeader:  v.GetString("auth.github.token_header"),
+			Enabled:           v.GetBool("auth.github.enabled"),
+			AllowLegacyTokens: v.GetBool("auth.github.allow_legacy_tokens"),
+			ConnectionID:      v.GetString("auth.github.connection_id"),
+			BaseURL:           v.GetString("auth.github.base_url"),
+			TokenHeader:       v.GetString("auth.github.token_header"),
 			UserMapping: GitHubUserMapping{
 				DefaultRole:           v.GetString("auth.github.user_mapping.default_role"),
 				DefaultPermissions:    v.GetStringSlice("auth.github.user_mapping.default_permissions"),
@@ -1551,6 +1553,7 @@ func bindEnvVars(v *viper.Viper) {
 
 	// GitHub auth configuration
 	_ = v.BindEnv("auth.github.enabled")
+	_ = v.BindEnv("auth.github.allow_legacy_tokens")
 	_ = v.BindEnv("auth.github.connection_id")
 	_ = v.BindEnv("auth.github.base_url")
 	_ = v.BindEnv("auth.github.token_header")
@@ -1848,6 +1851,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("auth.bootstrap_admin.token", "")
 	v.SetDefault("auth.admin_key", "")
 	v.SetDefault("auth.github.enabled", false)
+	v.SetDefault("auth.github.allow_legacy_tokens", false)
 	v.SetDefault("auth.github.base_url", "https://api.github.com")
 	v.SetDefault("auth.github.token_header", "Authorization")
 	v.SetDefault("auth.github.oauth.client_id", "")

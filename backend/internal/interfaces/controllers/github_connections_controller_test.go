@@ -667,29 +667,6 @@ func TestConnectedGitHubLoginUsesLinkedApplicationUserID(t *testing.T) {
 	require.Equal(t, principal.ID, got)
 }
 
-func TestGitHubConnectionCredentialIsBoundToConnection(t *testing.T) {
-	t.Parallel()
-	controller := NewGitHubConnectionsController(fake.NewSimpleClientset(), "test", "https://service.example.com", true)
-	connection := githubConnection{ID: "ghec", Name: "GHEC", BaseURL: "https://github.com", APIURL: "https://api.github.com", Enabled: true, SecretSource: "encrypted"}
-	require.NoError(t, controller.saveConnection(context.Background(), connection, "ghec-client-secret", ""))
-
-	credential, err := controller.IssueGitHubConnectionCredential(context.Background(), connection.ID, "ghec-access-token")
-	require.NoError(t, err)
-	require.NotContains(t, credential, "ghec-access-token")
-
-	resolved, err := controller.ResolveGitHubConnectionCredential(context.Background(), credential)
-	require.NoError(t, err)
-	require.Equal(t, connection.ID, resolved.ConnectionID)
-	require.Equal(t, connection.APIURL, resolved.APIURL)
-	require.Equal(t, "ghec-access-token", resolved.AccessToken)
-
-	tamperedConnection := githubConnection{ID: "ghes", Name: "GHES", BaseURL: "https://ghes.example.com", APIURL: "https://ghes.example.com/api/v3", Enabled: true, SecretSource: "encrypted"}
-	require.NoError(t, controller.saveConnection(context.Background(), tamperedConnection, "ghes-client-secret", ""))
-	tampered := strings.Replace(credential, "Z2hlYw", "Z2hlcw", 1)
-	_, err = controller.ResolveGitHubConnectionCredential(context.Background(), tampered)
-	require.Error(t, err)
-}
-
 func TestBuiltInTeamRequestsUseConfiguredEnterpriseAPIURL(t *testing.T) {
 	t.Parallel()
 	var requested []string
@@ -715,11 +692,14 @@ func TestBuiltInTeamRequestsUseConfiguredEnterpriseAPIURL(t *testing.T) {
 	controller.httpClient = server.Client()
 	controller.SetBuiltInAPIURL(server.URL + "/api/v3/")
 
-	teams, err := controller.FetchBuiltInTeams(context.Background(), "enterprise-token")
+	_, err := controller.linkIdentity(t.Context(), githubIdentity{ID: "login", PrincipalID: "principal-1", ConnectionID: controller.builtInLoginID(), GitHubUserID: 42}, "enterprise-token", nil)
 	require.NoError(t, err)
-	require.Equal(t, []auth.GitHubTeamMembership{{Organization: "acme", TeamSlug: "platform", TeamName: "Platform"}}, teams)
+	teams, linked, err := controller.ResolveLiveTeamMemberships(t.Context(), "principal-1")
+	require.True(t, linked)
+	require.NoError(t, err)
+	require.Equal(t, []auth.GitHubTeamMembership{{ConnectionID: controller.builtInLoginID(), Organization: "acme", TeamSlug: "platform", TeamName: "Platform"}}, teams)
 
-	members, err := controller.FetchExternalTeamMembers(context.Background(), "principal-1", entities.ExternalTeamBinding{Organization: "acme", TeamSlug: "platform"}, "enterprise-token")
+	members, err := controller.FetchExternalTeamMembers(context.Background(), "principal-1", entities.ExternalTeamBinding{Organization: "acme", TeamSlug: "platform"})
 	require.NoError(t, err)
 	require.Len(t, members, 1)
 	require.Equal(t, int64(42), members[0].GitHubUserID)
@@ -752,6 +732,7 @@ func TestConnectionLoginCreatesLinkedIdentity(t *testing.T) {
 		Name:              "Enterprise GitHub",
 		BaseURL:           "https://github.example.com",
 		APIURL:            "https://github.example.com/api/v3",
+		Enabled:           true,
 		AllowUserCreation: true,
 	}
 	require.NoError(t, controller.saveConnection(context.Background(), connection, "", ""))
@@ -772,6 +753,20 @@ func TestConnectionLoginCreatesLinkedIdentity(t *testing.T) {
 	require.Equal(t, principal.ID, identity.PrincipalID)
 	require.Equal(t, connection.ID, identity.ConnectionID)
 	require.Equal(t, "alice", identity.Login)
+	ctx := t.Context()
+	owner := applicationUserID(principal)
+	binding, err := controller.BindLogin(ctx, connection.ID, 42, owner)
+	require.NoError(t, err)
+	require.NoError(t, controller.ValidateLogin(ctx, binding, owner))
+	require.Error(t, controller.ValidateLogin(ctx, binding, "somebody-else"))
+	_, err = controller.LoginAccessToken(ctx, binding, owner)
+	require.Error(t, err, "a binding alone cannot authorize GitHub use")
+	require.NoError(t, controller.client.CoreV1().Secrets("test").Delete(ctx, identitySecretName(connection.ID, 42), metav1.DeleteOptions{}))
+	require.Error(t, controller.ValidateLogin(ctx, binding, owner))
+	identity.ID = "replacement"
+	_, err = controller.linkIdentity(ctx, identity, "replacement-token", nil)
+	require.NoError(t, err)
+	require.Error(t, controller.ValidateLogin(ctx, binding, owner))
 }
 
 func TestCannotUnlinkConnectionUsedByCurrentLogin(t *testing.T) {
@@ -793,7 +788,7 @@ func TestCannotUnlinkConnectionUsedByCurrentLogin(t *testing.T) {
 	ctx.SetParamValues(identity.ID)
 	ctx.Set("internal_user", entities.NewUser(entities.UserID(principal.ID), entities.UserTypeRegular, "alice"))
 	githubTestRoute(t, ctx, entities.PermissionGitHubIdentityUnlink, "identity_id")
-	auth.SetCredentialContext(ctx, &auth.CredentialContext{Kind: auth.CredentialKindGitHub, ConnectionID: connection.ID})
+	auth.SetCredentialContext(ctx, &auth.CredentialContext{Kind: auth.CredentialKindAPIKey, Provider: "github", ConnectionID: connection.ID})
 
 	err = controller.Unlink(ctx)
 	var httpErr *echo.HTTPError

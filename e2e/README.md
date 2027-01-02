@@ -279,6 +279,8 @@ APIシナリオは`scenarios/api/*_test.go`、画面シナリオは`scenarios/fr
 
 ### API機能シナリオ
 
+`api.auth.github-token-rejection` は旧方式が無効な環境で、有効な GitHub Token を `E2E_AUTH_TYPE=bearer` と `E2E_AUTH_VALUE` で渡し、ユーザー情報と認証状態の取得が 401 になることを確認します。旧署名付き認証情報と無効なブラウザトークンも検査します。リソースは作成しません。
+
 `api.integration.runner-poll-revocation` は `E2E_MANAGER_BINARY` に指定した ccplant の絶対パスから agent-provisioner を起動します。ローカルの模擬 API が順に 503、204、401 を返し、401 でプロセスが終了することを確認します。一時ファイルとプロセスはテスト終了時に破棄します。外部認証やクラスタは不要です。
 
 `api.auth.status-compatibility` は同じ Preview の認証必須 API (`E2E_TARGET_API_URL`) と信頼できる HTTPS Web origin (`E2E_TARGET_FRONTEND_URL`) を指定します。権限を持つ GitHub Bearer を Web のログイン API にも送信し、旧 API の本人情報と Web のログイン前後・Cookie 失効後の状態を確認します。Cookie はメモリ内だけで保持し、通知購読や OAuth 更新は行いません。

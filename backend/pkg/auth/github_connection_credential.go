@@ -92,3 +92,7 @@ func githubConnectionCredentialMAC(payload, clientSecret string) []byte {
 	_, _ = mac.Write([]byte(payload))
 	return mac.Sum(nil)
 }
+
+func IsLegacyGitHubToken(token string) bool {
+	return IsGitHubConnectionCredential(token) || strings.HasPrefix(token, "gho_") || strings.HasPrefix(token, "ghp_") || strings.HasPrefix(token, "github_pat_") || strings.HasPrefix(token, "ghu_") || strings.HasPrefix(token, "ghs_")
+}

@@ -2,6 +2,10 @@
 
 A Helm chart for deploying AgentAPI Proxy - a reverse proxy and process manager for agentapi server instances on Kubernetes.
 
+## GitHub authentication
+
+With GitHub login enabled, `config.auth.github.allowLegacyTokens` defaults to `false`. Set it to `true` only for rollback, as this re-enables direct GitHub token authentication. This value controls `AGENTAPI_AUTH_GITHUB_ALLOW_LEGACY_TOKENS` on Kubernetes and Cloud Run and takes precedence over `env` and `api.env`.
+
 ## Process separation
 
 The chart keeps three independent workloads in one chart: `ccplant-server` for

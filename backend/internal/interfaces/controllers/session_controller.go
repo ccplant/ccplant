@@ -703,23 +703,29 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 			}
 			c.logSessionTokenRouting(sessionID, "organization", connectionID, startReq.Params.GithubToken)
 		} else {
-			populateGitHubTokenFromAuthHeader(ctx, &startReq)
+			if err := populateLoginConnection(ctx, &startReq); err != nil {
+				return err
+			}
 			if startReq.Params != nil && startReq.Params.ConnectionID != "" {
 				if err := c.applyGitHubConnectionURLs(ctx.Request().Context(), &startReq, startReq.Params.ConnectionID); err != nil {
 					return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 				}
 			}
-			c.logSessionTokenRouting(sessionID, "authentication", "", startReq.Params.GithubToken)
+			if startReq.Params != nil {
+				c.logSessionTokenRouting(sessionID, "login-connection", startReq.Params.ConnectionID, startReq.Params.GithubToken)
+			}
 		}
 	} else if !brokerConfigured {
-		populateGitHubTokenFromAuthHeader(ctx, &startReq)
+		if err := populateLoginConnection(ctx, &startReq); err != nil {
+			return err
+		}
 		if startReq.Params != nil {
 			if startReq.Params.ConnectionID != "" {
 				if err := c.applyGitHubConnectionURLs(ctx.Request().Context(), &startReq, startReq.Params.ConnectionID); err != nil {
 					return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 				}
 			}
-			c.logSessionTokenRouting(sessionID, "authentication", startReq.Params.ConnectionID, startReq.Params.GithubToken)
+			c.logSessionTokenRouting(sessionID, "login-connection", startReq.Params.ConnectionID, startReq.Params.GithubToken)
 		}
 	}
 
@@ -1364,20 +1370,27 @@ func githubBrokerURL(ctx echo.Context, sessionID, baseURL string) (string, error
 	return scheme + "://" + host + prefix + endpoint, nil
 }
 
-func populateGitHubTokenFromAuthHeader(ctx echo.Context, startReq *entities.StartRequest) {
+// Only the authenticated browser's linked connection may supply the personal
+// fallback. Never reuse the incoming Authorization header as a GitHub token.
+func populateLoginConnection(ctx echo.Context, startReq *entities.StartRequest) error {
 	if startReq.Scope == entities.ScopeTeam {
-		return
+		return nil
 	}
 	if startReq.Params == nil {
 		startReq.Params = &entities.SessionParams{}
 	}
-	if startReq.Params.GithubToken != "" {
-		return
+	params := startReq.Params
+	credential, _ := auth.GetCredentialContext(ctx)
+	if params.GithubToken != "" || !credential.GitHubLoginConnection() || credential.ResolveGitHubToken == nil || (params.ConnectionID != "" && params.ConnectionID != credential.ConnectionID) {
+		return nil
 	}
-	if credential, ok := auth.GetGitHubCredentialFromContext(ctx); ok {
-		startReq.Params.GithubToken = credential.Token
-		startReq.Params.ConnectionID = credential.ConnectionID
+	token, err := credential.ResolveGitHubToken(ctx.Request().Context())
+	if err != nil || token == "" {
+		return echo.NewHTTPError(http.StatusUnauthorized, "GitHub connection requires reauthentication")
 	}
+	params.GithubToken = token
+	params.ConnectionID = credential.ConnectionID
+	return nil
 }
 
 func (c *SessionController) logSessionTokenRouting(sessionID, source, connectionID, token string) {
@@ -1393,6 +1406,9 @@ func (c *SessionController) logSessionTokenRouting(sessionID, source, connection
 }
 
 func (c *SessionController) applyGitHubConnectionURLs(ctx context.Context, startReq *entities.StartRequest, connectionID string) error {
+	if c.githubTokenResolver == nil {
+		return echo.ErrServiceUnavailable
+	}
 	var token string
 	if startReq.Params != nil {
 		token = startReq.Params.GithubToken
@@ -3197,21 +3213,25 @@ func (c *SessionController) remoteResumeSettings(ctx echo.Context, route *reposi
 			if az == nil {
 				return nil, echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
 			}
-			// A GitHub OAuth token is deliberately omitted from the saved startup
-			// input. Re-attach the caller's authenticated token only to an in-memory
-			// copy used for this resume, so public/private repository setup can be
-			// rebuilt without persisting the credential.
+			// Older startup inputs did not record the login connection. Supply
+			// only its ID and let reload resolve credentials after profile selection.
 			resumeCfg := *cfg
-			if token, ok := auth.GetGitHubTokenFromContext(ctx); ok {
+			credential, _ := auth.GetCredentialContext(ctx)
+			if credential.GitHubLoginConnection() && cfg.Scope != string(entities.ScopeTeam) && route.Scope != string(entities.ScopeTeam) && az.User != nil && cfg.UserID == string(az.User.ID()) {
 				var start entities.StartRequest
-				if json.Unmarshal(resumeCfg.Input, &start) == nil {
+				if json.Unmarshal(cfg.Input, &start) == nil && start.Scope != entities.ScopeTeam && (start.Params == nil || start.Params.ConnectionID == "") {
 					if start.Params == nil {
 						start.Params = &entities.SessionParams{}
 					}
-					start.Params.GithubToken = token
-					if input, marshalErr := json.Marshal(start); marshalErr == nil {
-						resumeCfg.Input = input
+					start.Params.ConnectionID = credential.ConnectionID
+					if credential.Kind == auth.CredentialKindGitHub {
+						start.Params.GithubToken = credential.LegacyGitHubToken
 					}
+					input, err := json.Marshal(start)
+					if err != nil {
+						return nil, err
+					}
+					resumeCfg.Input = input
 				}
 			}
 			resolved, resolveErr := c.reloadSessionSettings(ctx.Request().Context(), &resumeCfg, resumeCfg.ProfileID, az, settings.Startup.AutonomousLaunch, &settings.AuthorizedTeamCapabilityToken)

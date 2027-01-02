@@ -220,6 +220,10 @@ func TestStartSessionDryRunReturnsRedactedPlanWithoutCreatingSession(t *testing.
 	require.Equal(t, "<redacted>", settings["credentials"])
 }
 
+func loginFixture(token, id string) *auth.CredentialContext {
+	return &auth.CredentialContext{Kind: auth.CredentialKindAPIKey, Provider: "github", ConnectionID: id, ResolveGitHubToken: func(context.Context) (string, error) { return token, nil }}
+}
+
 func TestStartSessionFallsBackToBuiltInGitHubTokenForUnlinkedOrganizationConnection(t *testing.T) {
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodPost, "/start?dry_run=true", strings.NewReader(`{"scope":"user","tags":{"repository":"acme/repo"}}`))
@@ -231,15 +235,15 @@ func TestStartSessionFallsBackToBuiltInGitHubTokenForUnlinkedOrganizationConnect
 		PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanCreate: true, CanRead: true},
 	})
 	authenticateSessionFixture(ctx)
-	auth.SetCredentialContext(ctx, &auth.CredentialContext{Kind: auth.CredentialKindGitHub, Token: "built-in-token"})
+	auth.SetCredentialContext(ctx, loginFixture("built-in-token", "builtin"))
 
 	creator := &previewSessionCreator{}
-	controller := NewSessionController(nil, creator, WithGitHubTokenResolver(githubRoutingResolver{}))
+	controller := NewSessionController(nil, creator, WithGitHubTokenResolver(githubRoutingResolver{githubConnectionURLResolverStub: githubConnectionURLResolverStub{baseURL: "https://github.com", apiURL: "https://api.github.com"}}))
 
 	require.NoError(t, controller.StartSession(ctx))
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, "built-in-token", creator.request.Params.GithubToken)
-	require.Empty(t, creator.request.Params.ConnectionID)
+	require.Equal(t, "builtin", creator.request.Params.ConnectionID)
 }
 
 func TestStartPersonalSessionWithoutRepositoryUsesBuiltInGitHubToken(t *testing.T) {
@@ -253,15 +257,15 @@ func TestStartPersonalSessionWithoutRepositoryUsesBuiltInGitHubToken(t *testing.
 		PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanCreate: true, CanRead: true},
 	})
 	authenticateSessionFixture(ctx)
-	auth.SetCredentialContext(ctx, &auth.CredentialContext{Kind: auth.CredentialKindGitHub, Token: "built-in-token"})
+	auth.SetCredentialContext(ctx, loginFixture("built-in-token", "builtin"))
 
 	creator := &previewSessionCreator{}
-	controller := NewSessionController(nil, creator, WithGitHubTokenResolver(githubRoutingResolver{}))
+	controller := NewSessionController(nil, creator, WithGitHubTokenResolver(githubRoutingResolver{githubConnectionURLResolverStub: githubConnectionURLResolverStub{baseURL: "https://github.com", apiURL: "https://api.github.com"}}))
 
 	require.NoError(t, controller.StartSession(ctx))
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, "built-in-token", creator.request.Params.GithubToken)
-	require.Empty(t, creator.request.Params.ConnectionID)
+	require.Equal(t, "builtin", creator.request.Params.ConnectionID)
 	require.NotContains(t, creator.request.Environment, "AGENTAPI_GITHUB_BROKER_TOKEN")
 }
 
@@ -303,7 +307,7 @@ func TestStartPersonalSessionUsesOrganizationBrokerBeforeAuthenticatedConnection
 			})
 			authenticateSessionFixture(ctx)
 			authenticateShareTest(t, ctx, entities.NewUser("alice", entities.UserTypeRegular, "alice"))
-			auth.SetCredentialContext(ctx, &auth.CredentialContext{Kind: auth.CredentialKindGitHub, Token: "personal-token", ConnectionID: "personal-connection"})
+			auth.SetCredentialContext(ctx, loginFixture("personal-token", "personal-connection"))
 
 			creator := &previewSessionCreator{allowCreate: !tc.dryRun}
 			controller := NewSessionController(nil, creator, WithGitHubTokenResolver(resolver))
@@ -340,7 +344,7 @@ func TestStartSessionUsesProfileConnectionBeforeBuiltInGitHubToken(t *testing.T)
 		PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanCreate: true, CanRead: true},
 	})
 	authenticateSessionFixture(ctx)
-	auth.SetCredentialContext(ctx, &auth.CredentialContext{Kind: auth.CredentialKindGitHub, Token: "built-in-token", ConnectionID: "built-in"})
+	auth.SetCredentialContext(ctx, loginFixture("built-in-token", "built-in"))
 
 	creator := &previewSessionCreator{}
 	resolver := githubRoutingResolver{
@@ -428,7 +432,7 @@ func TestStartSessionReturnsQuotaExceeded(t *testing.T) {
 	}
 }
 
-func TestPopulateGitHubTokenFromAuthHeader(t *testing.T) {
+func TestPopulateLoginConnection(t *testing.T) {
 	tests := []struct {
 		name           string
 		scope          entities.ResourceScope
@@ -437,11 +441,11 @@ func TestPopulateGitHubTokenFromAuthHeader(t *testing.T) {
 		wantToken      string
 		wantConnection string
 	}{
-		{name: "user scope receives authenticated GitHub token", scope: entities.ScopeUser, credential: &auth.CredentialContext{Kind: auth.CredentialKindGitHub, Token: "oauth-token"}, wantToken: "oauth-token"},
-		{name: "connection credential carries verified routing", scope: entities.ScopeUser, credential: &auth.CredentialContext{Kind: auth.CredentialKindGitHub, Token: "ghec-token", ConnectionID: "ghec"}, wantToken: "ghec-token", wantConnection: "ghec"},
-		{name: "API key is never treated as GitHub token", scope: entities.ScopeUser, credential: &auth.CredentialContext{Kind: auth.CredentialKindAPIKey, Token: "api-key"}, wantToken: ""},
-		{name: "explicit token is preserved", scope: entities.ScopeUser, existingToken: "explicit-token", credential: &auth.CredentialContext{Kind: auth.CredentialKindGitHub, Token: "oauth-token"}, wantToken: "explicit-token"},
-		{name: "team scope excludes user token", scope: entities.ScopeTeam, credential: &auth.CredentialContext{Kind: auth.CredentialKindGitHub, Token: "oauth-token"}, wantToken: ""},
+		{name: "user scope receives authenticated GitHub token", scope: entities.ScopeUser, credential: loginFixture("oauth-token", "builtin"), wantToken: "oauth-token", wantConnection: "builtin"},
+		{name: "connection credential carries verified routing", scope: entities.ScopeUser, credential: loginFixture("ghec-token", "ghec"), wantToken: "ghec-token", wantConnection: "ghec"},
+		{name: "API key is never treated as GitHub token", scope: entities.ScopeUser, credential: &auth.CredentialContext{Kind: auth.CredentialKindAPIKey}, wantToken: ""},
+		{name: "explicit token is preserved", scope: entities.ScopeUser, existingToken: "explicit-token", credential: loginFixture("oauth-token", "builtin"), wantToken: "explicit-token"},
+		{name: "team scope excludes user token", scope: entities.ScopeTeam, credential: loginFixture("oauth-token", "builtin"), wantToken: ""},
 	}
 
 	for _, tt := range tests {
@@ -453,7 +457,7 @@ func TestPopulateGitHubTokenFromAuthHeader(t *testing.T) {
 			auth.SetCredentialContext(ctx, tt.credential)
 			startReq := entities.StartRequest{Scope: tt.scope, Params: &entities.SessionParams{GithubToken: tt.existingToken}}
 
-			populateGitHubTokenFromAuthHeader(ctx, &startReq)
+			require.NoError(t, populateLoginConnection(ctx, &startReq))
 
 			if startReq.Params.GithubToken != tt.wantToken {
 				t.Fatalf("GithubToken = %q, want %q", startReq.Params.GithubToken, tt.wantToken)

@@ -42,11 +42,12 @@ type OAuthTokenResponse struct {
 
 // OAuthSessionResponse represents the response with session information
 type OAuthSessionResponse struct {
-	SessionID   string             `json:"session_id"`
-	AccessToken string             `json:"access_token"`
-	TokenType   string             `json:"token_type"`
-	ExpiresAt   time.Time          `json:"expires_at"`
-	User        *OAuthUserResponse `json:"user"`
+	LegacyGitHubToken bool               `json:"legacy_github_token,omitempty"`
+	SessionID         string             `json:"session_id"`
+	AccessToken       string             `json:"access_token"`
+	TokenType         string             `json:"token_type"`
+	ExpiresAt         time.Time          `json:"expires_at"`
+	User              *OAuthUserResponse `json:"user"`
 }
 
 // OAuthUserResponse is the non-sensitive subset of an authenticated user.
@@ -81,6 +82,8 @@ type OAuthSession struct {
 // setupAuthRoutes registers authentication-related routes
 func (s *Server) setupAuthRoutes() {
 	s.echo.GET("/auth/status", controllers.GetAuthStatus)
+	s.echo.POST("/oauth/logout", s.handleOAuthLogout)
+	s.echo.POST("/oauth/refresh", s.handleOAuthRefresh)
 
 	// Add OAuth routes if OAuth is configured
 	log.Printf("[ROUTES] OAuth provider configured: %v", s.oauthProvider != nil)
@@ -89,11 +92,10 @@ func (s *Server) setupAuthRoutes() {
 		// OAuth endpoints don't require existing authentication
 		s.echo.POST("/oauth/authorize", s.handleOAuthLogin)
 		s.echo.GET("/oauth/callback", s.handleOAuthCallback)
-		s.echo.POST("/oauth/logout", s.handleOAuthLogout)
-		s.echo.POST("/oauth/refresh", s.handleOAuthRefresh)
+
 		log.Printf("[ROUTES] OAuth endpoints registered: /oauth/authorize, /oauth/callback, /oauth/logout, /oauth/refresh")
 	} else {
-		log.Printf("[ROUTES] OAuth endpoints not registered - OAuth provider not configured")
+		log.Printf("[ROUTES] Built-in OAuth provider not configured")
 	}
 	if s.router != nil && s.router.handlers.githubConnectionsController != nil {
 		s.echo.GET("/auth/github-connections/callback", s.handleGitHubConnectionOAuthCallback)
@@ -194,10 +196,11 @@ func (s *Server) handleGitHubConnectionOAuthCallback(c echo.Context) error {
 		}
 		return err
 	}
-	if s.config.Auth.GitHub == nil {
+	github := s.GetConfig().Auth.GitHub
+	if github == nil || !github.Enabled {
 		return echo.NewHTTPError(http.StatusUnauthorized, "GitHub authentication is not configured")
 	}
-	authConfig := s.config.Auth.GitHub.ForConnection(result.ConnectionID, result.APIURL)
+	authConfig := github.ForConnection(result.ConnectionID, result.APIURL)
 	provider := auth.NewGitHubAuthProvider(&authConfig)
 	userContext, err := provider.Authenticate(c.Request().Context(), result.AccessToken)
 	if err != nil {
@@ -206,26 +209,23 @@ func (s *Server) handleGitHubConnectionOAuthCallback(c echo.Context) error {
 		}
 		return echo.NewHTTPError(http.StatusUnauthorized, "GitHub authentication failed").SetInternal(err)
 	}
-	userContext.UserID = result.UserID
-	userContext.AuthType = "github_connection"
-	connectionCredential, err := controller.IssueGitHubConnectionCredential(c.Request().Context(), result.ConnectionID, result.AccessToken)
+	if userContext.GitHubUser == nil {
+		return echo.ErrUnauthorized
+	}
+	userID, _, err := controller.ResolveApplicationUserForExternalIdentity(c.Request().Context(), result.ConnectionID, userContext.GitHubUser.ID)
 	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to create GitHub connection credential").SetInternal(err)
+		return echo.ErrUnauthorized.WithInternal(err)
 	}
-	userContext.AccessToken = connectionCredential
-	if userContext.GitHubUser != nil {
-		memberships, resolved, resolveErr := controller.ResolveTeamMemberships(c.Request().Context(), result.UserID)
-		if resolveErr != nil {
-			return echo.NewHTTPError(http.StatusUnauthorized, "GitHub team memberships could not be resolved").SetInternal(resolveErr)
+	userContext.UserID = userID
+	userContext.AuthType = "github_connection"
+	if github.AllowLegacyTokens {
+		userContext.AccessToken, err = controller.IssueGitHubConnectionCredential(c.Request().Context(), result.ConnectionID, result.AccessToken)
+		if err != nil {
+			return echo.ErrServiceUnavailable.WithInternal(err)
 		}
-		if resolved {
-			userContext.GitHubUser.Teams = memberships
-		}
+		return s.issueLegacyGitHubSession(c, userContext)
 	}
-	sessionID := uuid.NewString()
-	expiresAt := time.Now().Add(24 * time.Hour)
-	s.oauthSessions.Store(sessionID, &OAuthSession{ID: sessionID, UserContext: userContext, CreatedAt: time.Now(), ExpiresAt: expiresAt})
-	return c.JSON(http.StatusOK, OAuthSessionResponse{SessionID: sessionID, AccessToken: connectionCredential, TokenType: "Bearer", ExpiresAt: expiresAt, User: publicOAuthUser(userContext)})
+	return s.issueBrowserToken(c, userContext, result.ConnectionID)
 }
 
 // handleOAuthLogin initiates the OAuth flow
@@ -286,45 +286,42 @@ func (s *Server) handleOAuthCallback(c echo.Context) error {
 		log.Printf("OAuth code exchange failed: %v", err)
 		return echo.NewHTTPError(http.StatusUnauthorized, "OAuth authentication failed")
 	}
-	if s.router != nil && s.router.handlers.githubConnectionsController != nil &&
-		userContext.GitHubUser != nil && userContext.GitHubUser.ID != 0 {
-		applicationUserID, err := s.router.handlers.githubConnectionsController.ResolveApplicationUserIDForGitHubUser(
-			c.Request().Context(), userContext.GitHubUser.ID, userContext.GitHubUser.Login,
-		)
+	cfg := s.GetConfig().Auth.GitHub
+	if cfg == nil || !cfg.Enabled || userContext.GitHubUser == nil || userContext.GitHubUser.ID <= 0 {
+		return echo.ErrUnauthorized
+	}
+	if s.router == nil || s.router.handlers.githubConnectionsController == nil {
+		return echo.ErrServiceUnavailable
+	}
+	applicationUserID, err := s.router.handlers.githubConnectionsController.ResolveApplicationUserIDForGitHubUser(
+		c.Request().Context(), userContext.GitHubUser.ID, userContext.GitHubUser.Login,
+	)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to resolve principal").SetInternal(err)
+	}
+	userContext.UserID = applicationUserID
+	var id, legacyToken string
+	if cfg.AllowLegacyTokens {
+		legacyToken = userContext.AccessToken
+	} else {
+		id, err = s.router.handlers.githubConnectionsController.StoreBuiltInLogin(c.Request().Context(), userContext)
 		if err != nil {
-			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to resolve principal").SetInternal(err)
-		}
-		userContext.UserID = applicationUserID
-		if s.router.handlers.teamMembershipController != nil {
-			principalID, resolveErr := s.router.handlers.githubConnectionsController.ResolvePrincipalIDForGitHubUser(c.Request().Context(), userContext.GitHubUser.ID)
-			if resolveErr != nil {
-				return echo.NewHTTPError(http.StatusInternalServerError, "Failed to resolve principal").SetInternal(resolveErr)
-			}
-			if syncErr := s.router.handlers.teamMembershipController.AutoSyncForPrincipalWithToken(c.Request().Context(), principalID, "identity_created", userContext.AccessToken); syncErr != nil {
-				log.Printf("[GITHUB_MEMBERSHIP] Initial built-in OAuth sync failed for principal %q: %v", principalID, syncErr)
-			}
+			return echo.ErrServiceUnavailable.WithInternal(err)
 		}
 	}
-
-	// Create a new session for the authenticated user
-	sessionID := uuid.New().String()
-	expiresAt := time.Now().Add(24 * time.Hour) // Token expires in 24 hours
-
-	// Store session information (in production, use a proper session store)
-	s.oauthSessions.Store(sessionID, &OAuthSession{
-		ID:          sessionID,
-		UserContext: userContext,
-		CreatedAt:   time.Now(),
-		ExpiresAt:   expiresAt,
-	})
-	// Return session information
-	return c.JSON(http.StatusOK, OAuthSessionResponse{
-		SessionID:   sessionID,
-		AccessToken: userContext.AccessToken,
-		TokenType:   "Bearer",
-		ExpiresAt:   expiresAt,
-		User:        publicOAuthUser(userContext),
-	})
+	if syncer := s.router.handlers.teamMembershipController; syncer != nil {
+		principalID, resolveErr := s.router.handlers.githubConnectionsController.ResolvePrincipalIDForGitHubUser(c.Request().Context(), userContext.GitHubUser.ID)
+		if resolveErr != nil {
+			return echo.ErrServiceUnavailable.WithInternal(resolveErr)
+		}
+		if syncErr := syncer.AutoSyncForPrincipalWithToken(c.Request().Context(), principalID, "identity_created", legacyToken); syncErr != nil {
+			log.Printf("[GITHUB_MEMBERSHIP] initial OAuth sync failed: %v", syncErr)
+		}
+	}
+	if cfg.AllowLegacyTokens {
+		return s.issueLegacyGitHubSession(c, userContext)
+	}
+	return s.issueBrowserToken(c, userContext, id)
 }
 
 // handleOAuthLogout handles OAuth logout
@@ -337,6 +334,9 @@ func (s *Server) handleOAuthLogout(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "Session ID required")
 	}
 
+	if strings.HasPrefix(sessionID, browserSessionPrefix) {
+		return s.logoutBrowser(c, sessionID)
+	}
 	// Get session from store
 	sessionValue, ok := s.oauthSessions.Load(sessionID)
 	if !ok {
@@ -350,9 +350,8 @@ func (s *Server) handleOAuthLogout(c echo.Context) error {
 			log.Printf("Failed to revoke Google application session: %v", err)
 		}
 	} else if session.UserContext.AuthType == "github_oauth" && s.oauthProvider != nil {
-		// Revoke the GitHub token.
 		if err := s.oauthProvider.RevokeToken(c.Request().Context(), session.UserContext.AccessToken); err != nil {
-			log.Printf("Failed to revoke GitHub token: %v", err)
+			log.Print("Failed to revoke legacy GitHub token")
 		}
 	}
 
@@ -366,13 +365,14 @@ func (s *Server) handleOAuthLogout(c echo.Context) error {
 
 // handleOAuthRefresh handles token refresh (if needed in the future)
 func (s *Server) handleOAuthRefresh(c echo.Context) error {
-	// GitHub OAuth tokens don't expire, so this is a placeholder
-	// In a real implementation, you might want to validate the token is still valid
 	sessionID := c.Request().Header.Get("X-Session-ID")
 	if sessionID == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "Session ID required")
 	}
 
+	if strings.HasPrefix(sessionID, browserSessionPrefix) {
+		return s.refreshBrowser(c, sessionID)
+	}
 	sessionValue, ok := s.oauthSessions.Load(sessionID)
 	if !ok {
 		return echo.NewHTTPError(http.StatusNotFound, "Session not found")
@@ -467,7 +467,13 @@ func (s *Server) validateOAuthSession(c echo.Context) (*auth.UserContext, error)
 		return nil, fmt.Errorf("no session ID provided")
 	}
 
-	// Get session from store
+	if strings.HasPrefix(sessionID, browserSessionPrefix) {
+		r, err := s.loadBrowserSession(c.Request().Context(), sessionID)
+		if err != nil {
+			return nil, err
+		}
+		return &auth.UserContext{UserID: r.User.UserID, Role: r.User.Role, Permissions: r.User.Permissions, AuthType: r.User.AuthType, GitHubUser: r.User.GitHubUser}, nil
+	}
 	sessionValue, ok := s.oauthSessions.Load(sessionID)
 	if !ok {
 		return nil, fmt.Errorf("session not found")
@@ -491,6 +497,7 @@ func (s *Server) cleanupExpiredOAuthSessions() {
 
 	for range ticker.C {
 		now := time.Now()
+		s.deleteExpiredBrowserSessions(now)
 		var toDelete []string
 
 		s.oauthSessions.Range(func(key, value interface{}) bool {
@@ -505,7 +512,7 @@ func (s *Server) cleanupExpiredOAuthSessions() {
 
 		for _, sessionID := range toDelete {
 			s.oauthSessions.Delete(sessionID)
-			log.Printf("Cleaned up expired OAuth session: %s", sessionID)
+
 		}
 	}
 }

@@ -60,21 +60,29 @@ type CredentialKind string
 
 const (
 	CredentialKindAPIKey CredentialKind = "api_key"
-	CredentialKindBroker CredentialKind = "broker"
 	CredentialKindGitHub CredentialKind = "github"
+	CredentialKindBroker CredentialKind = "broker"
 )
 
 type CredentialContext struct {
-	Kind         CredentialKind
-	Token        string
-	Provider     string
-	ConnectionID string
+	Kind               CredentialKind
+	LegacyGitHubToken  string
+	ResolveGitHubToken func(context.Context) (string, error)
+	Provider           string
+	ConnectionID       string
 }
 
 const credentialContextKey = "authenticated_credential"
 
-// AuthMiddleware creates authentication middleware using internal auth service
+type LoginTokenValidator func(context.Context, string) (*entities.User, *CredentialContext, error)
+
+const BrowserTokenPrefix = "ccp-session-v1."
+
 func AuthMiddleware(provider config.Provider, authService services.AuthService) echo.MiddlewareFunc {
+	return AuthMiddlewareWithLoginTokens(provider, authService, nil)
+}
+
+func AuthMiddlewareWithLoginTokens(provider config.Provider, authService services.AuthService, validate LoginTokenValidator) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		authenticate := func(c echo.Context) error {
 			cfg := provider.Current()
@@ -146,6 +154,7 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 				key = extractAPIKeyFromAuthHeader(c.Request().Header.Get("Authorization"))
 			}
 			kind := CredentialKindAPIKey
+			var login *CredentialContext
 			if strings.HasPrefix(key, brokerIdentityPrefix) {
 				kind = CredentialKindBroker
 				user, err = verifyBrokerIdentity(c, cfg.KubernetesSession.ProvisionerToken, key, authService)
@@ -153,8 +162,26 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 				if err != nil {
 					return err
 				}
+			} else if strings.HasPrefix(key, BrowserTokenPrefix) {
+				if validate != nil {
+					user, login, err = validate(c.Request().Context(), key)
+				}
 			} else if key != "" {
 				user, err = authService.ValidateAPIKey(c.Request().Context(), key)
+			}
+			// Restricted to provider formats. Never forward a failed ccplant key,
+			// broker credential or browser session to GitHub.
+			if gh := cfg.Auth.GitHub; user == nil && gh != nil && gh.Enabled && gh.AllowLegacyTokens && validate != nil && c.Request().Header.Get("X-API-Key") == "" && !strings.HasPrefix(key, BrowserTokenPrefix) {
+				token := ExtractTokenFromHeader(c.Request().Header.Get(gh.TokenHeader))
+				if IsLegacyGitHubToken(token) {
+					user, login, err = validate(c.Request().Context(), token)
+					if err != nil {
+						if rejection := GitHubHTTPError(c, err); rejection != nil {
+							return rejection
+						}
+					}
+					kind = CredentialKindGitHub
+				}
 			}
 			if user != nil && err == nil {
 				telemetry.SetAttributes(c.Request().Context(), telemetry.String("auth.method", string(kind)))
@@ -165,7 +192,9 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 				}
 				c.Set("internal_user", user)
 				credential := &CredentialContext{Kind: kind}
-				if resolver, ok := authService.(interface {
+				if login != nil && !narrowed {
+					credential = login
+				} else if resolver, ok := authService.(interface {
 					ResolveAPIKeyConnection(string) (string, string, bool)
 				}); ok && kind == CredentialKindAPIKey {
 					credential.Provider, credential.ConnectionID, _ = resolver.ResolveAPIKeyConnection(key)
@@ -191,41 +220,6 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 			// Only log when an API key was actually supplied (to avoid noise for missing API keys)
 			if apiKeyHeader := c.Request().Header.Get("X-API-Key"); apiKeyHeader != "" {
 				log.Printf("API key authentication failed: %v from %s", err, c.RealIP())
-			}
-
-			// Try GitHub authentication (placeholder for now)
-			if cfg.Auth.GitHub != nil && cfg.Auth.GitHub.Enabled {
-				if user, err = tryInternalGitHubAuth(c, cfg, authService); err == nil {
-					user = user.Clone()
-					c.Set("internal_user", user)
-					telemetry.SetAttributes(c.Request().Context(), telemetry.String("auth.method", "github"))
-					token := ExtractTokenFromHeader(c.Request().Header.Get(cfg.Auth.GitHub.TokenHeader))
-					credential := &CredentialContext{Kind: CredentialKindGitHub, Token: token}
-					if IsGitHubConnectionCredential(token) {
-						resolver, ok := authService.(interface {
-							ResolveGitHubConnectionCredential(context.Context, string) (*GitHubConnectionCredential, error)
-						})
-						if !ok {
-							return echo.NewHTTPError(http.StatusUnauthorized, "GitHub connection authentication is unavailable")
-						}
-						resolved, resolveErr := resolver.ResolveGitHubConnectionCredential(c.Request().Context(), token)
-						if resolveErr != nil {
-							return echo.NewHTTPError(http.StatusUnauthorized, "Invalid GitHub connection credential")
-						}
-						credential.Token = resolved.AccessToken
-						credential.ConnectionID = resolved.ConnectionID
-					}
-					SetCredentialContext(c, credential)
-					// Build and store authorization context
-					authzCtx := buildAuthorizationContext(user)
-					c.Set("authz_context", authzCtx)
-					attachStoragePrincipal(c, authzCtx)
-					return nil
-				}
-				if rejection := GitHubHTTPError(c, err); rejection != nil {
-					return rejection
-				}
-				log.Printf("GitHub authentication failed from %s", c.RealIP())
 			}
 
 			log.Printf("Authentication failed: no valid credentials provided from %s", c.RealIP())
@@ -541,24 +535,10 @@ func GetAuthorizationContext(c echo.Context) *AuthorizationContext {
 	return nil
 }
 
-// GetGitHubTokenFromContext returns a token only when GitHub authentication,
-// rather than API-key authentication, succeeded for this request.
-func GetGitHubTokenFromContext(c echo.Context) (string, bool) {
-	credential, ok := GetGitHubCredentialFromContext(c)
-	if !ok {
-		return "", false
-	}
-	return credential.Token, true
-}
-
-// GetGitHubCredentialFromContext returns the verified GitHub token and its
-// connection routing metadata. ConnectionID is empty for built-in GitHub auth.
-func GetGitHubCredentialFromContext(c echo.Context) (*CredentialContext, bool) {
-	credential, ok := c.Get(credentialContextKey).(*CredentialContext)
-	if !ok || credential == nil || credential.Kind != CredentialKindGitHub || credential.Token == "" {
-		return nil, false
-	}
-	return credential, true
+// GitHubLoginConnection identifies the current OAuth identity without exposing
+// a provider token to general request handlers.
+func (credential *CredentialContext) GitHubLoginConnection() bool {
+	return credential != nil && (credential.Kind == CredentialKindGitHub && credential.LegacyGitHubToken != "" || (credential.Kind == CredentialKindAPIKey && credential.Provider == "github" && credential.ConnectionID != ""))
 }
 
 // SetCredentialContext records the credential accepted by an authentication
@@ -668,37 +648,6 @@ func UserOwnsSession(c echo.Context, sessionUserID string) bool {
 	}
 
 	return canAccess
-}
-
-// tryInternalGitHubAuth attempts GitHub authentication using internal auth service
-func tryInternalGitHubAuth(c echo.Context, cfg *config.Config, authService services.AuthService) (*entities.User, error) {
-	if cfg.Auth.GitHub == nil {
-		return nil, echo.NewHTTPError(http.StatusUnauthorized, "GitHub auth not configured")
-	}
-
-	tokenHeader := c.Request().Header.Get(cfg.Auth.GitHub.TokenHeader)
-	if tokenHeader == "" {
-		return nil, echo.NewHTTPError(http.StatusUnauthorized, "GitHub token required")
-	}
-
-	token := ExtractTokenFromHeader(tokenHeader)
-	if token == "" {
-		return nil, echo.NewHTTPError(http.StatusUnauthorized, "Invalid GitHub token format")
-	}
-
-	// Create credentials for token-based authentication
-	credentials := &services.Credentials{
-		Type:  services.CredentialTypeToken,
-		Token: token,
-	}
-
-	// Use internal auth service to authenticate
-	user, err := authService.AuthenticateUser(c.Request().Context(), credentials)
-	if err != nil {
-		return nil, err
-	}
-
-	return user, nil
 }
 
 // GetConfigFromContext retrieves config from Echo context

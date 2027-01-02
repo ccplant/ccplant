@@ -1008,6 +1008,8 @@ config:
     github:
       enabled: false
       baseUrl: "https://api.github.com"
+      # Temporary rollback only. Allows direct GitHub token authentication.
+      allowLegacyTokens: false
       tokenHeader: "Authorization"
       oauth:
         clientId: ""

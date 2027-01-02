@@ -1266,6 +1266,21 @@ func TestResumeRemoteSessionRefreshesAutoSuspendPolicy(t *testing.T) {
 	}
 }
 
+type resumeLoginResolver struct {
+	*controllers.GitHubConnectionsController
+}
+
+func (resumeLoginResolver) ResolveAccessToken(_ context.Context, user *entities.User, id string) (string, error) {
+	if id != "builtin" || user.ID() != "user-1" {
+		return "", echo.ErrForbidden
+	}
+	return "fresh-token", nil
+}
+
+func (resumeLoginResolver) ResolveSessionConnection(_ context.Context, _ string, token string) (string, string, string, error) {
+	return "https://github.com", "https://api.github.com", token, nil
+}
+
 func TestResumeRemoteSessionRefreshesCredentialsFromSavedInput(t *testing.T) {
 	manager := &fakeSessionManager{sessions: map[string]*fakeSession{}}
 	tunnel := &lifecycleTunnel{}
@@ -1294,6 +1309,7 @@ func TestResumeRemoteSessionRefreshesCredentialsFromSavedInput(t *testing.T) {
 	}
 	controller := controllers.NewSessionController(
 		&routeSessionManagerProvider{manager: manager}, resumeSettingsCreator{},
+		controllers.WithGitHubTokenResolver(resumeLoginResolver{}),
 		controllers.WithSessionRouteRepository(&deletionRouteRepo{route: &repositories.SessionRoute{
 			SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a",
 			Transport: repositories.SessionRouteTransportDirectRuntime, Generation: 2,
@@ -1303,7 +1319,7 @@ func TestResumeRemoteSessionRefreshesCredentialsFromSavedInput(t *testing.T) {
 		controllers.WithSessionRunnerStore(store),
 	)
 	ctx, _ := routeContext(echo.New(), http.MethodPost, "/sessions/public-id/resume", "public-id")
-	auth.SetCredentialContext(ctx, &auth.CredentialContext{Kind: auth.CredentialKindGitHub, Token: "fresh-token"})
+	auth.SetCredentialContext(ctx, &auth.CredentialContext{Kind: auth.CredentialKindAPIKey, Provider: "github", ConnectionID: "builtin"})
 	if err := controller.ResumeSession(ctx); err != nil {
 		t.Fatal(err)
 	}

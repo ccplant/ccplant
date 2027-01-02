@@ -18,13 +18,11 @@ type Container struct {
 	UserRepo repositories_ports.UserRepository
 
 	// Services
-	AuthService       services_ports.AuthService
-	GitHubAuthService services_ports.GitHubAuthService
+	AuthService services_ports.AuthService
 
 	// Use Cases
 	AuthenticateUserUC   *auth.AuthenticateUserUseCase
 	ValidateAPIKeyUC     *auth.ValidateAPIKeyUseCase
-	GitHubAuthenticateUC *auth.GitHubAuthenticateUseCase
 	ValidatePermissionUC *auth.ValidatePermissionUseCase
 
 	// Presenters
@@ -68,9 +66,6 @@ func (c *Container) initRepositories() {
 // initServices initializes all service dependencies
 func (c *Container) initServices() {
 	c.AuthService = services.NewSimpleAuthService()
-
-	// Initialize GitHub auth service (simple implementation)
-	c.GitHubAuthService = &SimpleGitHubAuthService{}
 }
 
 // initUseCases initializes all use case dependencies
@@ -84,12 +79,6 @@ func (c *Container) initUseCases() {
 	c.ValidateAPIKeyUC = auth.NewValidateAPIKeyUseCase(
 		c.UserRepo,
 		c.AuthService,
-	)
-
-	c.GitHubAuthenticateUC = auth.NewGitHubAuthenticateUseCase(
-		c.UserRepo,
-		c.AuthService,
-		c.GitHubAuthService,
 	)
 
 	c.ValidatePermissionUC = auth.NewValidatePermissionUseCase(
@@ -107,7 +96,6 @@ func (c *Container) initControllers() {
 	c.AuthController = controllers.NewAuthController(
 		c.AuthenticateUserUC,
 		c.ValidateAPIKeyUC,
-		c.GitHubAuthenticateUC,
 		c.ValidatePermissionUC,
 		c.AuthPresenter,
 	)
@@ -149,53 +137,4 @@ func (c *Container) seedData() {
 
 	// Save test user to repository
 	_ = c.UserRepo.Save(context.TODO(), testUser)
-}
-
-// SimpleGitHubAuthService is a simple implementation of GitHubAuthService
-type SimpleGitHubAuthService struct{}
-
-func (s *SimpleGitHubAuthService) AuthenticateWithToken(ctx context.Context, token string) (*entities.User, error) {
-	// Simple implementation - create user based on token
-	userID := entities.UserID("github_" + token[:8])
-	return entities.NewUser(
-		userID,
-		entities.UserTypeRegular,
-		"github_user",
-	), nil
-}
-
-func (s *SimpleGitHubAuthService) GetUserInfo(ctx context.Context, token string) (*entities.GitHubUserInfo, error) {
-	return entities.NewGitHubUserInfo(
-		12345,
-		"github_user",
-		"GitHub User",
-		"github@example.com",
-		"https://github.com/avatar.png",
-		"",
-		"",
-	), nil
-}
-
-func (s *SimpleGitHubAuthService) GetUserTeams(ctx context.Context, token string, user *entities.GitHubUserInfo) ([]entities.GitHubTeamMembership, error) {
-	return []entities.GitHubTeamMembership{}, nil
-}
-
-func (s *SimpleGitHubAuthService) ValidateGitHubToken(ctx context.Context, token string) (bool, error) {
-	return len(token) > 0, nil
-}
-
-func (s *SimpleGitHubAuthService) GenerateOAuthURL(ctx context.Context, redirectURI string) (string, string, error) {
-	return "https://github.com/login/oauth/authorize", "state123", nil
-}
-
-func (s *SimpleGitHubAuthService) ExchangeCodeForToken(ctx context.Context, code, state string) (*services_ports.OAuthToken, error) {
-	return &services_ports.OAuthToken{
-		AccessToken: "github_token_" + code,
-		TokenType:   "bearer",
-		Scope:       "user:email",
-	}, nil
-}
-
-func (s *SimpleGitHubAuthService) RevokeOAuthToken(ctx context.Context, token string) error {
-	return nil
 }
