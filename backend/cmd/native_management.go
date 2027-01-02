@@ -35,13 +35,7 @@ var nativeReleaseVersionPattern = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(?
 // causes it to be replayed after systemd/launchd starts the daemon again.
 const nativeManagementRestartDelay = 3 * time.Second
 
-func registerNativeManagementRoutes(e *echo.Echo, options struct {
-	listen, upstreamURL, connectionToken, upstreamAuthToken, stateDir, binaryPath, managerID, configPath string
-	filesystemSandbox                                                                                    bool
-	inheritRuntimeProfile                                                                                bool
-	isolationHelper                                                                                      string
-	isolationHosts                                                                                       []string
-}, manager *services.NativeSessionManager, secret []byte) {
+func registerNativeManagementRoutes(e *echo.Echo, options nativeDaemonOptions, manager *services.NativeSessionManager, secret []byte) {
 	group := e.Group("/internal/esm-management", nativeManagementAuth(secret))
 	group.GET("/status", func(c echo.Context) error {
 		active := manager.ActiveSessionCount()

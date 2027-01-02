@@ -30,7 +30,10 @@ var NativeSessionManagerCmd = &cobra.Command{
 	RunE:  runNativeSessionManager,
 }
 
-var nativeSessionManagerOptions struct {
+var nativeSessionManagerOptions nativeDaemonOptions
+
+type nativeDaemonOptions struct {
+	allowUnisolated                                                                                      bool
 	listen, upstreamURL, connectionToken, upstreamAuthToken, stateDir, binaryPath, managerID, configPath string
 	filesystemSandbox                                                                                    bool
 	inheritRuntimeProfile                                                                                bool
@@ -67,7 +70,8 @@ type nativeDaemonConfig struct {
 func init() {
 	f := NativeSessionManagerCmd.Flags()
 	NativeSessionManagerCmd.AddCommand(&cobra.Command{Use: "init-isolated", Hidden: true, Args: cobra.NoArgs, RunE: func(*cobra.Command, []string) error { return nativeisolation.Init() }})
-	f.StringVar(&nativeSessionManagerOptions.isolationHelper, "isolation-helper", "", "Linux or macOS isolated launcher socket (required for shared hosts)")
+	f.StringVar(&nativeSessionManagerOptions.isolationHelper, "isolation-helper", defaultNativeHelper(runtime.GOOS), "Linux or macOS isolated launcher socket (required for shared hosts)")
+	f.BoolVar(&nativeSessionManagerOptions.allowUnisolated, "allow-unisolated", false, "Linux only: run without isolation on a dedicated trusted host")
 	f.StringArrayVar(&nativeSessionManagerOptions.isolationHosts, "isolation-https-host", nil, "Linux only: allow isolated HTTPS to this public hostname")
 	f.StringVar(&nativeSessionManagerOptions.listen, "listen", ":8080", "HTTP listen address")
 	f.StringVar(&nativeSessionManagerOptions.upstreamURL, "upstream-url", "", "parent agentapi-proxy URL")
@@ -83,6 +87,12 @@ func init() {
 
 func runNativeSessionManager(command *cobra.Command, _ []string) error {
 	o := nativeSessionManagerOptions
+	if o.allowUnisolated {
+		if runtime.GOOS != "linux" || command.Flags().Changed("isolation-helper") {
+			return fmt.Errorf("--allow-unisolated requires Linux without --isolation-helper")
+		}
+		o.isolationHelper = ""
+	}
 	if o.configPath != "" {
 		cfg, err := readNativeConfig(o.configPath)
 		if err != nil {
@@ -91,8 +101,11 @@ func runNativeSessionManager(command *cobra.Command, _ []string) error {
 		if err := cfg.validateIsolation(runtime.GOOS); err != nil {
 			return err
 		}
+		if o.allowUnisolated && cfg.IsolationHelper != "" {
+			return fmt.Errorf("cannot disable configured isolation")
+		}
 		if cfg.IsolationHelper == "" && o.isolationHelper != "" {
-			return fmt.Errorf("helper requires matching configured isolation policy")
+			return fmt.Errorf("helper requires matching configured isolation policy; drain legacy sessions and re-enroll with native install")
 		}
 		if cfg.IsolationHelper != "" {
 			if command.Flags().Changed("isolation-helper") && o.isolationHelper != cfg.IsolationHelper {
@@ -222,6 +235,13 @@ func registerNativeSessionControlRoutes(e *echo.Echo, manager *services.NativeSe
 	control := controllers.NewSessionControlController(infrasessioncontrol.NewMemoryStore(), manager)
 	e.GET("/internal/session-control/:sessionId/commands", control.WaitCommands)
 	e.POST("/internal/session-control/:sessionId/events", control.AppendEvents)
+}
+
+func defaultNativeHelper(goos string) string {
+	if goos == "linux" {
+		return "/run/ccplant-native/helper.sock"
+	}
+	return ""
 }
 
 func validateNativeHelper(goos, helper string, hosts []string, sandbox bool) error {

@@ -1,4 +1,4 @@
-# Opt-in native session isolation
+# Native session isolation
 
 Use a dedicated host and operator-managed pools. Treat shared mode as experimental
 until the checks below pass on the actual kernel, architecture and toolchain.
@@ -6,7 +6,7 @@ No VM, container runtime or root filesystem image is involved.
 
 | Host | Direct execution | Shared execution |
 | --- | --- | --- |
-| Linux amd64 or arm64 | Trusted host by default | Explicit helper socket, kernel isolation and reserved identities required |
+| Linux amd64 or arm64 | Explicit trusted-host opt-out only | Default, requires helper, kernel isolation and reserved identities |
 | macOS | Trusted LaunchAgent, optional filesystem profile | [Experimental darwin-v1](macos.md), offline workloads only. Check the [Native isolation on Darwin](../../../.github/workflows/native-isolation-darwin.yml) GitHub Actions job for the intended revision and repeat the privileged cross-UID E2E test on the target Mac. Use only after both pass. |
 | Other systems | Outside this deployment guide | Rejected |
 
@@ -103,9 +103,11 @@ device scheduler. Size the pool to leave capacity for the manager and OS.
 
 ## Configure admission
 
-Start the helper first. Use a fresh manager state directory. Add
-`--isolation-helper /run/ccplant-native/helper.sock` to the documented
-`native install` or `native-session-manager` command. With `--config`, include both
+Start the helper first. Use a fresh manager state directory. Linux defaults to
+`/run/ccplant-native/helper.sock` for both `native install` and
+`native-session-manager`. Specify `--isolation-helper` for a different socket.
+Installation checks that the socket exists before enrollment. Startup requires
+an idle helper and fails if the helper is unavailable. With `--config`, include both
 the helper path and matching OS label in the daemon JSON. The flag cannot
 supply a missing helper or override a different path.
 
@@ -116,6 +118,13 @@ supply a missing helper or override a different path.
   "isolation_https_hosts": []
 }
 ```
+
+Before upgrading an unisolated Linux manager, drain sessions, stop the old
+daemon and prepare the helper. Enroll a fresh instance with a new registration
+token. Legacy JSON without a matching policy fails startup by default.
+For dedicated trusted Linux test hosts only, direct daemon invocation accepts
+`--allow-unisolated`. This cannot override an isolated configuration or state
+directory. Direct mode can leave detached processes running after deletion.
 
 Set the administrator pool label `native_isolation=linux-v1` and restrict
 suppliers to these dedicated managers. Installation sets the matching

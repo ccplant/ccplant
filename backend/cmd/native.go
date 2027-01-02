@@ -82,7 +82,7 @@ func init() {
 
 	install := &cobra.Command{Use: "install", Short: "Register and install the native ESM daemon", RunE: runNativeInstall}
 	f := install.Flags()
-	f.StringVar(&nativeManageOpts.isolationHelper, "isolation-helper", "", "Linux or macOS isolated launcher socket")
+	f.StringVar(&nativeManageOpts.isolationHelper, "isolation-helper", defaultNativeHelper(runtime.GOOS), "Linux or macOS isolated launcher socket")
 	f.StringArrayVar(&nativeManageOpts.isolationHosts, "isolation-https-host", nil, "Linux only: allow isolated HTTPS to this public hostname")
 	f.StringVar(&nativeManageOpts.upstream, "upstream", "", "parent agentapi-proxy URL")
 	f.StringVar(&nativeManageOpts.name, "name", "", "human-readable manager name")
@@ -211,6 +211,17 @@ func runNativeInstall(command *cobra.Command, _ []string) error {
 	if helper != "" {
 		if err := validateNativeHelper(runtime.GOOS, helper, hosts, nativeManageOpts.filesystemSandbox); err != nil {
 			return err
+		}
+		if runtime.GOOS == "linux" {
+			// Check before consuming the one-time registration token. The daemon
+			// performs the authenticated check as the unprivileged manager.
+			info, err := os.Stat(helper)
+			if err != nil {
+				return fmt.Errorf("start the native isolation helper before installation: %w", err)
+			}
+			if info.Mode()&os.ModeSocket == 0 {
+				return fmt.Errorf("native isolation helper %q is not a socket", helper)
+			}
 		}
 		if _, err = nativeisolation.NewEgressHandler(hosts); err != nil {
 			return err
