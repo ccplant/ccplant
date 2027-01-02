@@ -24,7 +24,7 @@ func TestConfigureAgentGitHubBrokerEnvUsesSocketForKubernetes(t *testing.T) {
 		"GITHUB_TOKEN":                 "token",
 	}
 
-	configureAgentGitHubBrokerEnv(env, true, "")
+	New(9001, "").configureAgentGitHubBrokerEnv(env, true, "")
 
 	if got := env["AGENTAPI_GITHUB_BROKER_SOCKET"]; got != "/tmp/ccplant/provisioner.sock" {
 		t.Fatalf("broker socket = %q", got)
@@ -43,7 +43,7 @@ func TestConfigureAgentGitHubBrokerEnvLeavesNativeRouteUnchanged(t *testing.T) {
 		"GITHUB_TOKEN":                 "token",
 	}
 
-	configureAgentGitHubBrokerEnv(env, true, "/var/lib/ccplant/sessions")
+	New(9001, "").configureAgentGitHubBrokerEnv(env, true, "/var/lib/ccplant/sessions")
 
 	if _, ok := env["AGENTAPI_GITHUB_BROKER_SOCKET"]; ok {
 		t.Fatal("native agent environment unexpectedly uses provisioner socket")

@@ -308,8 +308,7 @@ func (s *Server) runProvisionWithConversation(parent context.Context, settings *
 	}()
 
 	// Keep the parent credential inside the provisioner. Agent processes never
-	// receive AGENTAPI_KEY; Kubernetes sessions use the local Unix-socket broker
-	// for GitHub credentials while native sessions retain their existing route.
+	// receive AGENTAPI_KEY.
 	if settings.Env == nil {
 		settings.Env = make(map[string]string)
 	}
@@ -320,7 +319,7 @@ func (s *Server) runProvisionWithConversation(parent context.Context, settings *
 	if s.nativeControl != nil {
 		settings.Env["AGENTAPI_PROXY_ENDPOINT"] = "unix://" + s.socketPath
 	}
-	configureAgentGitHubBrokerEnv(settings.Env, githubCredentialsConfigured, os.Getenv("AGENTAPI_NATIVE_SESSION_ROOT"))
+	s.configureAgentGitHubBrokerEnv(settings.Env, githubCredentialsConfigured, os.Getenv("AGENTAPI_NATIVE_SESSION_ROOT"))
 	for _, path := range []string{markerPath, abortedMarkerPath} {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			s.setStatus(StatusError, fmt.Sprintf("failed to reset session restore marker: %v", err))
@@ -838,11 +837,18 @@ func (s *Server) publishAgentReady(ctx context.Context) bool {
 	return true
 }
 
-func configureAgentGitHubBrokerEnv(env map[string]string, credentialsConfigured bool, nativeSessionRoot string) {
-	if !credentialsConfigured || strings.TrimSpace(nativeSessionRoot) != "" {
+func (s *Server) configureAgentGitHubBrokerEnv(env map[string]string, credentialsConfigured bool, nativeSessionRoot string) {
+	if !credentialsConfigured {
 		return
 	}
-	env["AGENTAPI_GITHUB_BROKER_SOCKET"] = "/tmp/ccplant/provisioner.sock"
+	socket := "/tmp/ccplant/provisioner.sock"
+	if strings.TrimSpace(nativeSessionRoot) != "" {
+		if runtime.GOOS != "linux" || s.nativeFence == nil || s.socketPath == "" {
+			return
+		}
+		socket = s.socketPath
+	}
+	env["AGENTAPI_GITHUB_BROKER_SOCKET"] = socket
 	delete(env, "AGENTAPI_GITHUB_BROKER_URL")
 	delete(env, "AGENTAPI_GITHUB_BROKER_TOKEN")
 	delete(env, "GITHUB_TOKEN")

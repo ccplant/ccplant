@@ -203,6 +203,7 @@ func Stage(a []string) error {
 		"AGENTAPI_SESSION_ID=" + a[4],
 		"AGENTAPI_PORT=9000",
 		"AGENTAPI_LOCAL_SOCKET=/session/runtime/agent.sock",
+		"PROVISIONER_LOCAL_SOCKET=" + provisionerSocket,
 		"PROVISIONER_PROXY_URL=http://127.0.0.1:9080",
 		"PROVISIONER_TOKEN=" + string(token),
 		"SESSION_CONTROL_TOKEN=" + string(token),
