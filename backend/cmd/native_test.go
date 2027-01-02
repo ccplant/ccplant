@@ -406,3 +406,21 @@ func TestNativeRotationPayload(t *testing.T) {
 		require.Error(t, err, response)
 	}
 }
+
+func TestNativeAutoUpdateUnits(t *testing.T) {
+	for _, instance := range []string{"default", "ci"} {
+		p, err := nativeInstallPathsFor("linux", instance, "")
+		require.NoError(t, err)
+		unit := filepath.Base(p.service)
+		base := nativeUpdateBase(p)
+		require.NotEqual(t, filepath.Dir(p.binary), base)
+		require.Equal(t, "/usr/local/libexec/ccplant-native/"+strings.TrimSuffix(unit, ".service"), base)
+		require.Equal(t, "/etc/systemd/system/ccplant-update-"+strings.TrimSuffix(unit, ".service"), nativeUpdateUnit(p))
+		service := renderNativeUpdateService(p)
+		require.Contains(t, service, "ExecCondition=/usr/bin/systemctl is-active --quiet "+unit)
+		require.Contains(t, service, "ExecStart=/usr/bin/python3 -I "+base+"/auto_update.py "+unit+" "+base+" \""+p.config+"\" "+p.credentials)
+		require.Contains(t, service, "ReadWritePaths="+base+"\n")
+		require.Contains(t, string(nativeUpdateTimer), "OnUnitInactiveSec=15min")
+		require.NotContains(t, service, "registration-token")
+	}
+}

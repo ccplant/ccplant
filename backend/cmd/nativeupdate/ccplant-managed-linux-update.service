@@ -1,0 +1,17 @@
+[Unit]
+Description=Update idle CCPlant managed Linux manager and runtime
+After=network-online.target ccplant-managed-linux.service
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/systemctl is-active --quiet ccplant-managed-linux
+ExecStart=/usr/bin/python3 -I /opt/ccplant-managed-linux/auto_update.py
+Environment=CCPLANT_AUTO_UPDATE=0
+Environment=XDG_CONFIG_HOME=/run/ccplant-managed-linux-update
+RuntimeDirectory=ccplant-managed-linux-update
+ProtectSystem=strict
+ReadWritePaths=/opt/ccplant-managed-linux
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+TimeoutStartSec=10min
