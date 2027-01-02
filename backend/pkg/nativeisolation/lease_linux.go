@@ -15,6 +15,7 @@ import (
 )
 
 const helperNetwork = "unixpacket"
+const provisionerSocket = "/tmp/ccplant/provisioner.sock"
 
 func requestFrame(b []byte) []byte { return b }
 func readStatus(r net.Conn) (string, error) {
@@ -99,7 +100,7 @@ func Init() error {
 	go func() { serveChannel(rt, proxy); os.Exit(1) }()
 	gate := os.NewFile(6, "launch")
 	unix.CloseOnExec(6)
-	cmd := exec.Command("/ccplant", "agent-provisioner", "--isolated-launch", "--port", "9001", "--settings-file", "")
+	cmd := exec.Command("/ccplant", "agent-provisioner", "--isolated-launch", "--socket", provisionerSocket, "--settings-file", "")
 	cmd.ExtraFiles = []*os.File{gate}
 	if err = cmd.Start(); err != nil {
 		return err

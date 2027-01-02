@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -51,6 +52,20 @@ func TestMain(m *testing.M) {
 
 func fixture() error {
 	runner := os.Getenv("AGENTAPI_SESSION_ID")
+	const socket = "/tmp/ccplant/provisioner.sock"
+	want := []string{"--isolated-launch", "--socket", socket, "--settings-file", ""}
+	if !slices.Equal(os.Args[2:], want) || os.Getenv("PROVISIONER_LOCAL_SOCKET") != socket {
+		return errors.New("inconsistent provisioner socket configuration")
+	}
+	// Keep both sessions bound at the same path while the manager probes them.
+	if err := os.MkdirAll("/tmp/ccplant", 0700); err != nil {
+		return err
+	}
+	provisioner, err := net.Listen("unix", socket)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = provisioner.Close() }()
 	if os.Getuid() == 0 || os.Getenv("CANARY") != "" || os.Getenv("PROVISIONER_UPSTREAM_AUTH_TOKEN") != "" {
 		return errors.New("inherited authority")
 	}
