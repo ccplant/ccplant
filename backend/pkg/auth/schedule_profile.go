@@ -36,7 +36,7 @@ func ScheduleProfileDigest(p *entities.SessionProfile, cfg entities.SessionProfi
 }
 
 // AuthorizeManualScheduleProfile checks the actual caller before signing. Custom
-// roles could change between reads, so only fixed built-in grants are accepted.
+// roles could change between reads, so only built-in roles and explicit permissions are accepted.
 func AuthorizeManualScheduleProfile(ctx context.Context, p *entities.SessionProfile, cfg entities.SessionProfileConfig, owner, id string) string {
 	actor, ok := AuthenticatedPrincipalFromContext(ctx)
 	if !ok || ctx.Err() != nil || actor.StorageIdentity().UserID != owner || !actor.HasPermission(entities.PermissionSessionStart) || !AuthorizeProfileSettingsSecrets(ctx, p, cfg) {
@@ -44,6 +44,9 @@ func AuthorizeManualScheduleProfile(ctx context.Context, p *entities.SessionProf
 	}
 	for _, role := range cfg.APITokenRoles() {
 		perms := entities.APITokenRolePermissions(role)
+		if len(perms) == 0 && IsSessionPermission(role) {
+			perms = []entities.Permission{entities.Permission(role)}
+		}
 		if len(perms) == 0 {
 			return ""
 		}

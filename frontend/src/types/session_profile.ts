@@ -76,6 +76,7 @@ export interface SessionProfileConfig {
   compatible_api_secret_ids?: Partial<Record<"codex" | "claude" | "pi", string>>;
   /** Teams whose resources a personal-profile session may access through ccplant. */
   authorized_team_ids?: string[];
+  /** Built-in/custom role IDs and explicit permission IDs for this profile. */
   api_token_roles?: string[];
   github_repositories?: string[]; // clone を許可する owner/repository 全体に適用する RE2 正規表現
   skills?: string[];

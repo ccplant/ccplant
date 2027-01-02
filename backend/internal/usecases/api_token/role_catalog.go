@@ -2,19 +2,15 @@ package api_token
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"unicode/utf8"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
-	"github.com/takutakahashi/agentapi-proxy/spec"
 )
 
 var ErrInvalidRoleCatalog = errors.New("invalid role catalog")
@@ -214,36 +210,9 @@ func invalidRole(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalidRoleCatalog, fmt.Sprintf(format, args...))
 }
 
-var loadRoleCatalogPermissions = sync.OnceValues(func() ([]entities.Permission, error) {
-	raw, err := fs.ReadFile(spec.FS(), "openapi.json")
-	if err != nil {
-		return nil, err
-	}
-	var document struct {
-		Components struct {
-			Schemas struct {
-				CreateAPITokenRequest struct {
-					Properties map[string]struct {
-						Items struct{ Enum []entities.Permission }
-					}
-				}
-			}
-		}
-	}
-	if err := json.Unmarshal(raw, &document); err != nil {
-		return nil, err
-	}
-	permissions := document.Components.Schemas.CreateAPITokenRequest.Properties["permissions"].Items.Enum
-	if len(permissions) == 0 {
-		return nil, errors.New("missing API token permission catalog")
-	}
-	return permissions, nil
-})
-
 // RoleCatalogPermissions returns the documented individual token permissions.
 func RoleCatalogPermissions() ([]entities.Permission, error) {
-	permissions, err := loadRoleCatalogPermissions()
-	return slices.Clone(permissions), err
+	return auth.RoleCatalogPermissions()
 }
 
 // SessionPermissions expands the selected roles and checks the launcher's
@@ -279,10 +248,24 @@ func (c *RoleCatalog) TriggerSessionPermissions(ctx context.Context, roles []str
 }
 
 func (c *RoleCatalog) sessionGrants(ctx context.Context, roles []string, allowed func(entities.Permission) bool) ([]entities.Permission, error) {
-	permissions, err := c.expand(ctx, roles)
+	// Permission IDs contain a colon, which is not valid in role IDs.
+	var roleIDs []string
+	var direct []entities.Permission
+	for _, id := range roles {
+		if strings.Contains(id, ":") {
+			if !auth.IsSessionPermission(id) {
+				return nil, invalidRole("unknown session permission %q", id)
+			}
+			direct = append(direct, entities.Permission(id))
+		} else {
+			roleIDs = append(roleIDs, id)
+		}
+	}
+	permissions, err := c.expand(ctx, roleIDs)
 	if err != nil {
 		return nil, err
 	}
+	permissions = appendDistinct(permissions, direct)
 	for _, permission := range permissions {
 		if permission == entities.PermissionAdmin || !allowed(permission) {
 			return nil, auth.ErrAPITokenDenied

@@ -23,7 +23,7 @@ import { SandboxPolicy } from '../../types/sandbox_policy'
 import { LogicalSessionPool } from '../../types/session_pool'
 import { createAgentAPIProxyClientFromStorage } from '../../lib/agentapi-proxy-client'
 import { useTeamScope } from '../../contexts/TeamScopeContext'
-import type { ApiTokenRole } from '../../types/api_token'
+import { API_TOKEN_PERMISSIONS, API_TOKEN_PERMISSION_LABELS, type ApiTokenRole } from '../../types/api_token'
 import type { SlackBot } from '../../types/slackbot'
 import { ProfileSecretSelector } from './ProfileSecretSelector'
 import type { SettingsSecret } from '../../types/settings'
@@ -199,6 +199,7 @@ export default function SessionProfileEditor({
   const [availableAPIRoles, setAvailableAPIRoles] = useState<ApiTokenRole[]>([])
   const [apiRoleLoadError, setApiRoleLoadError] = useState(false)
   const [apiRoleSearch, setApiRoleSearch] = useState('')
+  const [permissionSearch, setPermissionSearch] = useState('')
   const [slackCredential, setSlackCredential] = useState('')
   const [slackBots, setSlackBots] = useState<SlackBot[]>([])
   const [slackChannels, setSlackChannels] = useState('')
@@ -885,6 +886,18 @@ export default function SessionProfileEditor({
     void loadRoles()
     return () => { cancelled = true }
   }, [active.slug])
+  const permissionQuery = permissionSearch.trim().toLowerCase()
+  const permissionLabels = new Map<string, string>(API_TOKEN_PERMISSIONS.map(id => [id, API_TOKEN_PERMISSION_LABELS[id]]))
+  const selectedPermissions = apiTokenRoles.filter(id => id.includes(':'))
+  const individualPermissions = [
+    ...selectedPermissions,
+    ...API_TOKEN_PERMISSIONS.filter(id => id !== 'admin' && !apiTokenRoles.includes(id)
+      && (API_TOKEN_PERMISSION_LABELS[id].toLowerCase().includes(permissionQuery) || id.includes(permissionQuery))),
+  ]
+  const toggleGrant = (id: string, checked: boolean) => {
+    setApiTokenRoles(current => checked ? [...current, id] : current.filter(value => value !== id))
+    setDirty(true)
+  }
   const apiRoleQuery = apiRoleSearch.trim().toLowerCase()
   const filteredAPIRoles = availableAPIRoles.filter(role => {
     if (role.permissions.includes('admin')) return false
@@ -892,7 +905,7 @@ export default function SessionProfileEditor({
   })
   const apiRoleLabels = new Map(availableAPIRoles.map(role => [role.id, role.label]))
   const displayedAPIRoles = [
-    ...apiTokenRoles.map(id => ({ id, label: apiRoleLabels.get(id) ?? id })),
+    ...apiTokenRoles.filter(id => !id.includes(':')).map(id => ({ id, label: apiRoleLabels.get(id) ?? id })),
     ...filteredAPIRoles.filter(role => !apiTokenRoles.includes(role.id)),
   ]
   const hrefFor = (slug: string) => {
@@ -1734,7 +1747,7 @@ export default function SessionProfileEditor({
               <fieldset className="space-y-2">
                 <legend className="text-sm font-medium text-gray-700 dark:text-gray-300">ロール</legend>
                 <p className="text-xs text-gray-500 dark:text-gray-400">
-                  選択したロールの権限を新しく起動するセッションの API 呼び出しに適用します。policy.yaml による制限も適用されます。
+                  選択したロールと個別権限を新しく起動するセッションの API 呼び出しに適用します。policy.yaml による制限も適用されます。
                 </p>
                 {apiRoleLoadError && <Alert tone="warning">ロールの候補を取得できませんでした。</Alert>}
                 <input type="search" aria-label="ロールを検索" placeholder="ロールを検索"
@@ -1743,12 +1756,23 @@ export default function SessionProfileEditor({
                 <div className="max-h-48 space-y-1 overflow-auto">
                   {displayedAPIRoles.map(({ id, label }) => (
                     <label key={id} className="flex items-center gap-2 text-sm">
-                      <input type="checkbox" checked={apiTokenRoles.includes(id)} onChange={(event) => {
-                        const checked = event.currentTarget.checked
-                        setApiTokenRoles(current => checked ? [...current, id] : current.filter(value => value !== id))
-                        setDirty(true)
-                      }} />
+                      <input type="checkbox" checked={apiTokenRoles.includes(id)} onChange={event => toggleGrant(id, event.currentTarget.checked)} />
                       <span>{label} <code className="text-xs">{id}</code></span>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+              <fieldset className="space-y-2">
+                <legend className="text-sm font-medium text-gray-700 dark:text-gray-300">個別権限</legend>
+                <p className="text-xs text-gray-500 dark:text-gray-400">ロールと個別権限を合計128件まで選べます。ロールに含まれる権限はここで解除できません。</p>
+                <input type="search" aria-label="個別権限を検索" placeholder="権限名または ID で検索"
+                  value={permissionSearch} onChange={event => setPermissionSearch(event.currentTarget.value)}
+                  className="w-full rounded-md border border-gray-300 bg-transparent px-3 py-2 text-sm dark:border-gray-600" />
+                <div className="max-h-48 space-y-1 overflow-auto">
+                  {individualPermissions.map(id => (
+                    <label key={id} className="flex items-center gap-2 text-sm">
+                      <input type="checkbox" checked={apiTokenRoles.includes(id)} onChange={event => toggleGrant(id, event.currentTarget.checked)} />
+                      <span className="break-all">{permissionLabels.get(id) ?? id}</span>
                     </label>
                   ))}
                 </div>

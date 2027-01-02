@@ -38,7 +38,7 @@ func TestManualScheduleProfileRoles(t *testing.T) {
 			profiles := func(current bool) roleProfileRepo {
 				p := entities.NewSessionProfile("profile", "test", "owner")
 				c := entities.NewSessionProfileConfig()
-				c.SetAPITokenRoles([]string{"session-editor", "session-secret-editor", "webhook-editor", "session-profile-editor", "storage-editor", "workspace-editor", "settings-editor", "team-editor", "schedule-editor"})
+				c.SetAPITokenRoles([]string{"session-editor", "session-secret-editor", "webhook-editor", "session-profile-editor", "storage-editor", "workspace-editor", "settings-editor", "team-editor", "schedule-editor", "session_profile:secret_detach"})
 				c.SetSecretIDs([]string{"reference"})
 				if current && name == "changed roles" {
 					c.SetAPITokenRoles([]string{"session-viewer"})
