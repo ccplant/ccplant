@@ -14507,9 +14507,18 @@
           "type": "string",
           "description": "Reference to another session profile used as a source for environment variables and MCP servers. The referenced profile must belong to the same tenant. Values in this profile override same-named entries."
         },
+        "secret_keys": {
+          "type": "object",
+          "description": "Optional key allowlists indexed by selected secret_ids. Omitting an ID selects all current and future keys for that secret.",
+          "additionalProperties": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "minLength": 1 }
+          }
+        },
         "secret_ids": {
           "type": "array",
-          "description": "Settings Secret IDs that sessions using this profile may retrieve through ccplant client list-secrets/get-secret. Values are not projected into the session environment or files. Empty grants no settings-secret access.",
+          "description": "Settings Secret IDs that sessions using this profile may retrieve through ccplant client list-secrets/get-secret. Configured file and environment projections use the same selection. Empty grants no settings-secret access.",
           "items": { "type": "string" },
           "uniqueItems": true
         },

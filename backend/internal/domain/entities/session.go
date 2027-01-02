@@ -278,6 +278,8 @@ type StartRequest struct {
 // it; keeping both prevents inherited team Secrets from being looked up in a
 // child's personal Settings (or vice versa).
 type ProfileSecretReference struct {
+	// Empty Key selects the entire secret.
+	Key          string `json:"key,omitempty"`
 	SettingsName string `json:"settings_name"`
 	SecretID     string `json:"secret_id"`
 }
@@ -466,4 +468,32 @@ type SessionFilter struct {
 	TeamID             string        // Filter by specific team ID
 	TeamIDs            []string      // Filter by multiple team IDs (user's teams)
 	SlackReplyMemberID string        // Authenticated sender of a reply in a shared Slack thread
+}
+
+type SecretKeySet map[string]bool
+
+func (keys SecretKeySet) Allows(key string) bool { return keys[""] || keys[key] }
+
+// IndexProfileSecrets combines key selections per owner and secret for projections and runtime reads.
+func IndexProfileSecrets(refs []ProfileSecretReference, legacySettingsName string, legacyIDs []string) map[string]map[string]SecretKeySet {
+	result := make(map[string]map[string]SecretKeySet)
+	if len(refs) == 0 && legacySettingsName != "" {
+		refs = make([]ProfileSecretReference, 0, len(legacyIDs))
+		for _, id := range legacyIDs {
+			refs = append(refs, ProfileSecretReference{SettingsName: legacySettingsName, SecretID: id})
+		}
+	}
+	for _, ref := range refs {
+		if ref.SettingsName == "" || ref.SecretID == "" {
+			continue
+		}
+		if result[ref.SettingsName] == nil {
+			result[ref.SettingsName] = make(map[string]SecretKeySet)
+		}
+		if result[ref.SettingsName][ref.SecretID] == nil {
+			result[ref.SettingsName][ref.SecretID] = SecretKeySet{}
+		}
+		result[ref.SettingsName][ref.SecretID][ref.Key] = true
+	}
+	return result
 }

@@ -85,6 +85,7 @@ type sessionProfileConfigJSON struct {
 	SourceSessionProfileID string                        `json:"source_session_profile_id,omitempty"`
 	CompatibleAPISecretID  string                        `json:"compatible_api_secret_id,omitempty"`
 	CompatibleAPISecretIDs map[string]string             `json:"compatible_api_secret_ids,omitempty"`
+	SecretKeys             map[string][]string           `json:"secret_keys,omitempty"`
 	SecretIDs              []string                      `json:"secret_ids,omitempty"`
 	AuthorizedTeamIDs      []string                      `json:"authorized_team_ids,omitempty"`
 	APITokenRoles          []string                      `json:"api_token_roles,omitempty"`
@@ -501,6 +502,7 @@ func (r *KubernetesSessionProfileRepository) transferOwnership(ctx context.Conte
 	}
 	if expected.Scope == entities.ScopeUser && target.Scope == entities.ScopeTeam {
 		stored.Config.SecretIDs = nil
+		stored.Config.SecretKeys = nil
 		stored.Config.CompatibleAPISecretID = ""
 		stored.Config.CompatibleAPISecretIDs = nil
 	}
@@ -1182,6 +1184,7 @@ func (r *KubernetesSessionProfileRepository) jsonToEntity(pj *sessionProfileJSON
 	cfg.SetUnsyncedFilePaths(pj.Config.UnsyncedFilePaths)
 	cfg.SetSourceSessionProfileID(pj.Config.SourceSessionProfileID)
 	cfg.SetSecretIDs(pj.Config.SecretIDs)
+	cfg.SecretKeys = pj.Config.SecretKeys
 	cfg.SetCompatibleAPISecretID(pj.Config.CompatibleAPISecretID)
 	cfg.SetCompatibleAPISecretIDs(pj.Config.CompatibleAPISecretIDs)
 	cfg.SetSlackPosting(pj.Config.SlackPosting)
@@ -1254,6 +1257,7 @@ func (r *KubernetesSessionProfileRepository) entityToJSON(profile *entities.Sess
 			UnsyncedFilePaths:      cfg.UnsyncedFilePaths(),
 			SourceSessionProfileID: cfg.SourceSessionProfileID(),
 			SecretIDs:              cfg.SecretIDs(),
+			SecretKeys:             cfg.SecretKeys,
 			CompatibleAPISecretID:  cfg.CompatibleAPISecretID(),
 			CompatibleAPISecretIDs: cfg.CompatibleAPISecretIDs(),
 			SlackPosting:           cfg.SlackPosting(),

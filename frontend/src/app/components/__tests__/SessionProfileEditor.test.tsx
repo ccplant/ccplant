@@ -174,6 +174,23 @@ describe('SessionProfileEditor authentication', () => {
 })
 
 describe('SessionProfileEditor secrets', () => {
+  it('keeps individual selections across key searches', async () => {
+    mocks.client.listSettingsSecrets.mockResolvedValueOnce([
+      { id: 'secret-1', name: 'Deploy key', keys: ['TOKEN', 'OTHER', 'FILE'], version: 1 },
+    ])
+    render(<SessionProfileEditor section="secrets" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{ id: 'profile', name: 'Secrets', created_at: '', updated_at: '', config: {} }} />)
+    const search = await screen.findByLabelText('キー名で検索')
+    expect(screen.getByText('TOKEN').closest('details')).not.toHaveAttribute('open')
+    for (const key of ['TOKEN', 'FILE']) {
+      fireEvent.change(search, { target: { value: key.toLowerCase() } })
+      expect(screen.queryByText('OTHER')).toBeNull()
+      fireEvent.click(screen.getByLabelText(key))
+    }
+    fireEvent.submit(search.closest('form')!)
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1))
+    expect(mocks.update.mock.calls[0][1].config.secret_keys).toEqual({ 'secret-1': ['TOKEN', 'FILE'] })
+  })
+
   it('selects a settings secret and saves its reference', async () => {
     render(<SessionProfileEditor section="secrets" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{ id: 'profile', name: 'Secrets', created_at: '', updated_at: '', config: {} }} />)
     const secret = await screen.findByRole('checkbox', { name: /Deploy key/ })

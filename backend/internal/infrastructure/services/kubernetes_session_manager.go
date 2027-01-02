@@ -8472,7 +8472,14 @@ func (m *KubernetesSessionManager) applyProfileSecretProjections(
 	}
 	envCount, fileCount := 0, 0
 	settingsCache := make(map[string]*entities.Settings)
+	selections := entities.IndexProfileSecrets(grant.refs, "", nil)
+	// Keep profile order for conflicting projection destinations. Process each secret once.
 	for _, ref := range grant.refs {
+		keys := selections[ref.SettingsName][ref.SecretID]
+		if keys == nil {
+			continue
+		}
+		delete(selections[ref.SettingsName], ref.SecretID)
 		if ref.SettingsName == "" || ref.SecretID == "" {
 			continue
 		}
@@ -8493,6 +8500,9 @@ func (m *KubernetesSessionManager) applyProfileSecretProjections(
 				continue
 			}
 			for _, projection := range secret.Projections {
+				if !keys.Allows(projection.Key) {
+					continue
+				}
 				value, ok := secret.Values[projection.Key]
 				if !ok {
 					continue

@@ -50,9 +50,10 @@ export function secretUses(secret: SettingsSecret, bindings: SecretBinding[] = [
 }
 
 function Usage({ uses }: { uses: string[] }) {
+  const list = <ul className="max-h-48 overflow-y-auto" aria-label="この設定での割り当て">{uses.map(use => <li key={use}>{use}</li>)}</ul>
   return <div className="mt-2 break-all text-xs text-gray-600 dark:text-gray-300">
-    {uses.length ? <ul aria-label="この設定での割り当て">{uses.map(use => <li key={use}>{use}</li>)}</ul>
-      : 'この設定での割り当てなし'}
+    {uses.length > 5 ? <details><summary className="cursor-pointer">割り当て（{uses.length}件）</summary>{list}</details>
+      : uses.length ? list : 'この設定での割り当てなし'}
   </div>
 }
 
@@ -62,6 +63,7 @@ export function SecretsSection() {
   const [secrets, setSecrets] = useState<SettingsSecret[]>([])
   const [isCreateOpen, setIsCreateOpen] = useState(false)
   const [editingSecret, setEditingSecret] = useState<SettingsSecret | null>(null)
+  const [keyQuery, setKeyQuery] = useState('')
   const [valueEdits, setValueEdits] = useState<SecretValueEdit[]>([])
   const [name, setName] = useState('')
   const [createTags, setCreateTags] = useState('')
@@ -85,6 +87,7 @@ export function SecretsSection() {
   const openEdit = (secret: SettingsSecret) => {
     setEditingSecret(secret)
     setEditTags(secret.tags?.join(', ') ?? '')
+    setKeyQuery('')
     setValueEdits(secret.keys.map(key => ({ key, value: '', existing: true, deleted: false })))
     setError('')
   }
@@ -130,6 +133,8 @@ export function SecretsSection() {
     finally { setIsSubmitting(false) }
   }
 
+  const visibleEdits = valueEdits.map((entry, index) => ({ entry, index }))
+    .filter(({ entry }) => !entry.existing || entry.key.toLowerCase().includes(keyQuery.trim().toLowerCase()))
   const search = query.trim().toLowerCase()
   const rows = secrets.map(secret => ({ secret, uses: secretUses(secret, settings.secret_bindings) }))
     .filter(({ secret, uses }) => [secret.name, ...secret.keys, ...(secret.tags ?? []), ...uses]
@@ -190,12 +195,19 @@ export function SecretsSection() {
             <Usage uses={secretUses(editingSecret, settings.secret_bindings)} />
           </div>
           <SecretTagsInput value={editTags} onChange={setEditTags} />
-          <div className="space-y-3">{valueEdits.map((entry, index) => <div key={`${entry.existing ? 'existing' : 'new'}-${index}`} className={`grid gap-2 rounded-lg border p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] ${entry.deleted ? 'border-red-200 bg-red-50/50 opacity-70 dark:border-red-900 dark:bg-red-900/10' : 'border-gray-200 bg-gray-50 dark:border-gray-600 dark:bg-gray-900/40'}`}>
+          <details open={editingSecret.keys.length <= 5}>
+            <summary className="cursor-pointer text-sm">キーと値（{valueEdits.length}件）</summary>
+            <input type="search" aria-label="キー名で検索" placeholder="キー名で検索" value={keyQuery}
+              onChange={event => setKeyQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') event.preventDefault() }}
+              className="my-2 w-full rounded-lg border bg-transparent px-3 py-2 text-sm" />
+            {!visibleEdits.length && <p role="status">一致するキーがありません。</p>}
+          <div className="max-h-[40vh] space-y-3 overflow-y-auto">{visibleEdits.map(({ entry, index }) => <div key={`${entry.existing ? 'existing' : 'new'}-${index}`} className={`grid gap-2 rounded-lg border p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] ${entry.deleted ? 'border-red-200 bg-red-50/50 opacity-70 dark:border-red-900 dark:bg-red-900/10' : 'border-gray-200 bg-gray-50 dark:border-gray-600 dark:bg-gray-900/40'}`}>
             <input aria-label={`キー ${index + 1}`} readOnly={entry.existing} className="rounded-md border border-gray-300 bg-white px-3 py-2 font-mono text-sm read-only:bg-gray-100 dark:border-gray-600 dark:bg-gray-700 dark:read-only:bg-gray-800" placeholder="キー" value={entry.key} onChange={e => setValueEdits(rows => rows.map((row, i) => i === index ? { ...row, key: e.target.value } : row))} />
             <input aria-label={`新しい値 ${index + 1}`} disabled={entry.deleted} type="password" autoComplete="new-password" className="rounded-md border border-gray-300 bg-white px-3 py-2 font-mono text-sm disabled:opacity-50 dark:border-gray-600 dark:bg-gray-700" placeholder={entry.existing ? '変更する場合のみ入力' : '値'} value={entry.value} onChange={e => setValueEdits(rows => rows.map((row, i) => i === index ? { ...row, value: e.target.value } : row))} />
             <button type="button" className={`rounded px-3 py-2 text-sm ${entry.deleted ? 'text-blue-600 hover:bg-blue-50 dark:text-blue-400' : 'text-red-600 hover:bg-red-50 dark:text-red-400'}`} onClick={() => setValueEdits(rows => entry.existing ? rows.map((row, i) => i === index ? { ...row, deleted: !row.deleted, value: '' } : row) : rows.filter((_, i) => i !== index))}>{entry.deleted ? '元に戻す' : '削除'}</button>
           </div>)}</div>
           <button type="button" className="inline-flex items-center gap-1 text-sm text-blue-600 hover:text-blue-800 dark:text-blue-400" onClick={() => setValueEdits(rows => [...rows, emptyValueEdit()])}><Plus className="h-4 w-4" /> 項目を追加</button>
+          </details>
           <div className="flex justify-end gap-3 border-t border-gray-200 pt-4 dark:border-gray-700"><button type="button" disabled={isSubmitting} onClick={closeEdit} className="rounded-md bg-gray-100 px-4 py-2 text-sm text-gray-700 hover:bg-gray-200 disabled:opacity-50 dark:bg-gray-700 dark:text-gray-300 dark:hover:bg-gray-600">キャンセル</button><button type="submit" disabled={isSubmitting} className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50">{isSubmitting ? '更新中…' : '変更を保存'}</button></div>
         </form>
       </div>

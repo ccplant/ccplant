@@ -25,6 +25,7 @@ import { createAgentAPIProxyClientFromStorage } from '../../lib/agentapi-proxy-c
 import { useTeamScope } from '../../contexts/TeamScopeContext'
 import type { ApiTokenRole } from '../../types/api_token'
 import type { SlackBot } from '../../types/slackbot'
+import { ProfileSecretSelector } from './ProfileSecretSelector'
 import type { SettingsSecret } from '../../types/settings'
 import type { APIMCPServerConfig } from '../../types/settings'
 import { MCPServerSettings } from '../../components/settings/MCPServerSettings'
@@ -185,6 +186,7 @@ export default function SessionProfileEditor({
   const [piCompatibleAPI, setPiCompatibleAPI] = useState(false)
   const [compatibleAPISecretIds, setCompatibleAPISecretIds] = useState<Partial<Record<CompatibleAPIProvider, string>>>({})
   const [migrationSecretNames, setMigrationSecretNames] = useState<Partial<Record<CompatibleAPIProvider, string>>>({})
+  const [secretKeys, setSecretKeys] = useState<Record<string, string[]>>({})
   const [selectedSecretIds, setSelectedSecretIds] = useState<string[]>([])
   const [skills, setSkills] = useState<string[]>([])
   const [piPackages, setPiPackages] = useState('')
@@ -374,6 +376,7 @@ export default function SessionProfileEditor({
       setSourceProfileId(cfg?.source_session_profile_id ?? '')
       setBindings([])
       setSelectedSecretIds(cfg?.secret_ids ?? [])
+      setSecretKeys(cfg?.secret_keys ?? {})
       const sharedSecret = cfg?.compatible_api_secret_id
       setCompatibleAPISecretIds(sharedSecret
         ? { codex: sharedSecret, claude: sharedSecret, pi: sharedSecret }
@@ -467,6 +470,7 @@ export default function SessionProfileEditor({
       setMcpServers({})
       setSourceProfileId('')
       setSelectedSecretIds([])
+      setSecretKeys({})
       setCompatibleAPISecretIds({})
       setMigrationSecretNames({})
       setCreatedSecretName('')
@@ -750,7 +754,7 @@ export default function SessionProfileEditor({
 
       const extraConfig = { ...editingProfile?.config }
       const parsedPiPackages = piPackages.split('\n').map(value => value.trim()).filter(Boolean)
-      for (const key of ['secret_bindings', 'settings_team_id', 'compatible_api_secret_id', 'compatible_api_secret_ids', 'codex_connection', 'claude_connection', 'pi_connection', 'environment', 'environment_keys', 'remove_environment_keys', 'tags', 'pool', 'mcp_servers', 'params', 'sandbox_policy_id', 'session_ttl', 'unsynced_file_paths', 'source_session_profile_id', 'secret_ids', 'authorized_team_ids', 'api_token_roles', 'github_repositories', 'slack_posting', 'skills', 'pi_packages', 'files', 'repositories', 'command_wrapper_template', 'system_prompt', 'system_prompt_mode', 'session_state', 'acp_capabilities', 'policy_yaml'] as const) delete extraConfig[key]
+      for (const key of ['secret_bindings', 'settings_team_id', 'compatible_api_secret_id', 'compatible_api_secret_ids', 'codex_connection', 'claude_connection', 'pi_connection', 'environment', 'environment_keys', 'remove_environment_keys', 'tags', 'pool', 'mcp_servers', 'params', 'sandbox_policy_id', 'session_ttl', 'unsynced_file_paths', 'source_session_profile_id', 'secret_ids', 'secret_keys', 'authorized_team_ids', 'api_token_roles', 'github_repositories', 'slack_posting', 'skills', 'pi_packages', 'files', 'repositories', 'command_wrapper_template', 'system_prompt', 'system_prompt_mode', 'session_state', 'acp_capabilities', 'policy_yaml'] as const) delete extraConfig[key]
       const allowedSlackChannels = slackChannels.split('\n').map(value => value.trim()).filter(Boolean)
       const allowSlackWebAPI = slackWebAPI && slackCredential.startsWith(SLACK_SECRET_PREFIX)
       const parsedGitHubRepositories = githubRepositories.split('\n').map(value => value.trim()).filter(Boolean)
@@ -793,6 +797,7 @@ export default function SessionProfileEditor({
         ...(sessionTTL.trim() ? { session_ttl: sessionTTL.trim() } : {}),
         ...(parsedUnsyncedFilePaths.length > 0 ? { unsynced_file_paths: parsedUnsyncedFilePaths } : {}),
         ...(sourceProfileId.trim() ? { source_session_profile_id: sourceProfileId.trim() } : {}),
+        ...(Object.keys(secretKeys).length ? { secret_keys: secretKeys } : {}),
         ...(selectedSecretIds.length > 0 ? { secret_ids: selectedSecretIds } : {}),
         ...(parsedAuthorizedTeamIds.length > 0 ? { authorized_team_ids: parsedAuthorizedTeamIds } : {}),
         ...(JSON.stringify(apiTokenRoles) !== JSON.stringify(editingProfile?.config?.api_token_roles ?? []) ? { api_token_roles: apiTokenRoles } : {}),
@@ -1488,27 +1493,21 @@ export default function SessionProfileEditor({
               <div>
                 <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">設定から引き継ぐシークレット</label>
                 <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
-                  設定で割り当て済みのシークレットを一部だけ使う場合は、引き継ぐものにチェックを入れてください。
+                  シークレット名にチェックを入れると今後追加されるキーも含めてすべて使用します。必要なキーだけを個別に選ぶこともできます。
                 </p>
                 {availableSecrets.length === 0 ? (
                   <div className="rounded-lg bg-gray-50 py-8 text-center text-sm text-gray-500 dark:bg-gray-800 dark:text-gray-400">
                     利用できるシークレットがありません。設定の「シークレット」から追加してください。
                   </div>
                 ) : (
-                  <div className="space-y-2">
-                    {availableSecrets.map(secret => {
-                      const checked = selectedSecretIds.includes(secret.id)
-                      return <label key={secret.id} className="flex cursor-pointer items-start gap-3 rounded-lg border border-gray-200 p-3 hover:border-gray-300 dark:border-gray-700 dark:hover:border-gray-600">
-                        <input type="checkbox" checked={checked} onChange={() => {
-                          setSelectedSecretIds(ids => checked ? ids.filter(id => id !== secret.id) : [...ids, secret.id])
-                          setDirty(true)
-                        }} className="mt-1 h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500" />
-                        <span className="min-w-0"><span className="block text-sm font-medium text-gray-900 dark:text-white">{secret.name}</span><span className="mt-0.5 block truncate text-xs text-gray-500">キー: {secret.keys.join(', ')}</span></span>
-                      </label>
-                    })}
-                  </div>
+                  <ProfileSecretSelector secrets={availableSecrets} ids={selectedSecretIds} selections={secretKeys}
+                    onChange={(ids, keys) => {
+                      setSelectedSecretIds(ids)
+                      setSecretKeys(keys)
+                      setDirty(true)
+                    }} />
                 )}
-                {selectedSecretIds.length === 0 && availableSecrets.length > 0 && <p className="mt-3 text-xs text-gray-500">未選択のため、設定で割り当て済みのシークレットをすべて引き継ぎます。</p>}
+                {selectedSecretIds.length === 0 && availableSecrets.length > 0 && <p className="mt-3 text-xs text-gray-500">このプロファイルで追加するシークレットはありません。</p>}
               </div>
             </div>}
             {active.slug === 'files' && <div className="space-y-5">

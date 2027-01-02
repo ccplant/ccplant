@@ -56,6 +56,7 @@ type SessionProfileConfig struct {
 	// secretIDs selects settings-scoped secrets that sessions created with this
 	// profile may retrieve through the session-control secret API.
 	secretIDs              []string
+	SecretKeys             map[string][]string `json:"secret_keys,omitempty"`
 	compatibleAPISecretID  string
 	compatibleAPISecretIDs map[string]string
 	// resolvedSecretReferences binds every inherited Secret ID to the Settings
@@ -488,6 +489,8 @@ func (c *SessionProfileConfig) DetachSecret(id string) bool {
 	changed := len(remaining) != len(ids)
 	if changed {
 		c.SetSecretIDs(remaining)
+		c.SecretKeys = maps.Clone(c.SecretKeys)
+		delete(c.SecretKeys, id)
 	}
 	if c.compatibleAPISecretID == id {
 		c.compatibleAPISecretID = ""
@@ -504,6 +507,16 @@ func (c *SessionProfileConfig) DetachSecret(id string) bool {
 		changed = true
 	}
 	return changed
+}
+
+// ValidateSecretKeys prevents an empty restriction from falling back to legacy whole-secret access.
+func (c *SessionProfileConfig) ValidateSecretKeys() error {
+	for id, keys := range c.SecretKeys {
+		if id == "" || !slices.Contains(c.secretIDs, id) || len(keys) == 0 || slices.Contains(keys, "") {
+			return ErrInvalidSessionProfile{Field: "secret_keys", Message: "expected non-empty keys for a selected secret"}
+		}
+	}
+	return nil
 }
 
 // SecretIDs returns the settings Secret references selected by this profile.

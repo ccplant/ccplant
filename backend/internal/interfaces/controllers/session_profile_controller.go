@@ -73,6 +73,7 @@ type SessionProfileConfigRequest struct {
 	SourceSessionProfileID string                        `json:"source_session_profile_id,omitempty"`
 	CompatibleAPISecretID  *string                       `json:"compatible_api_secret_id,omitempty"`
 	CompatibleAPISecretIDs map[string]string             `json:"compatible_api_secret_ids,omitempty"`
+	SecretKeys             map[string][]string           `json:"secret_keys,omitempty"`
 	SecretIDs              []string                      `json:"secret_ids,omitempty"`
 	AuthorizedTeamIDs      []string                      `json:"authorized_team_ids,omitempty"`
 	APITokenRoles          []string                      `json:"api_token_roles,omitempty"`
@@ -159,6 +160,7 @@ type SessionProfileConfigResponse struct {
 	SourceSessionProfileID string                               `json:"source_session_profile_id,omitempty"`
 	CompatibleAPISecretID  string                               `json:"compatible_api_secret_id,omitempty"`
 	CompatibleAPISecretIDs map[string]string                    `json:"compatible_api_secret_ids,omitempty"`
+	SecretKeys             map[string][]string                  `json:"secret_keys,omitempty"`
 	SecretIDs              []string                             `json:"secret_ids,omitempty"`
 	AuthorizedTeamIDs      []string                             `json:"authorized_team_ids,omitempty"`
 	APITokenRoles          []string                             `json:"api_token_roles,omitempty"`
@@ -1090,6 +1092,7 @@ func (c *SessionProfileController) requestToConfig(req SessionProfileConfigReque
 	cfg.SetUnsyncedFilePaths(req.UnsyncedFilePaths)
 	cfg.SetSourceSessionProfileID(req.SourceSessionProfileID)
 	cfg.SetSecretIDs(req.SecretIDs)
+	cfg.SecretKeys = req.SecretKeys
 	if req.CompatibleAPISecretID != nil {
 		cfg.SetCompatibleAPISecretID(*req.CompatibleAPISecretID)
 	}
@@ -1177,6 +1180,7 @@ func (c *SessionProfileController) toResponse(p *entities.SessionProfile) Sessio
 			UnsyncedFilePaths:      cfg.UnsyncedFilePaths(),
 			SourceSessionProfileID: cfg.SourceSessionProfileID(),
 			SecretIDs:              cfg.SecretIDs(),
+			SecretKeys:             cfg.SecretKeys,
 			CompatibleAPISecretID:  cfg.CompatibleAPISecretID(),
 			CompatibleAPISecretIDs: cfg.CompatibleAPISecretIDs(),
 			SlackPosting:           cfg.SlackPosting(),
@@ -1240,6 +1244,9 @@ func (c *SessionProfileController) validateProfileSecrets(ctx context.Context, p
 
 func (c *SessionProfileController) validateProfileSecretReferences(ctx context.Context, profile *entities.SessionProfile, cfg, previous *entities.SessionProfileConfig) error {
 	ids := cfg.SecretIDs()
+	if err := cfg.ValidateSecretKeys(); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
 	compatibleIDs := cfg.EffectiveCompatibleAPISecretIDs()
 	posting := cfg.SlackPosting()
 	if len(ids) == 0 && len(compatibleIDs) == 0 && (posting == nil || posting.SecretID == "") {
@@ -1260,6 +1267,11 @@ func (c *SessionProfileController) validateProfileSecretReferences(ctx context.C
 	available := make(map[string]struct{})
 	for _, secret := range settings.SecretSettings() {
 		available[secret.ID] = struct{}{}
+		for _, key := range cfg.SecretKeys[secret.ID] {
+			if _, ok := secret.Values[key]; !ok {
+				return echo.NewHTTPError(http.StatusBadRequest, "referenced settings secret key was not found")
+			}
+		}
 	}
 	if canDetach {
 		// Older deletes could leave references in the saved profile.

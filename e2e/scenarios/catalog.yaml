@@ -348,6 +348,13 @@ scenarios:
     package: ./scenarios/api
     test: TestSettingsSecretCompose
     timeout: 1m
+  - id: api.session.profile-secret-keys
+    category: session
+    description: 一時 DB でプロファイルのキー指定の保存と不正な指定の拒否を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestProfileSecretKeys
+    timeout: 1m
   - id: api.session.profile-environment-secret-removal
     category: session
     description: 一時 DB で Secret 割り当てが残った環境変数の削除と再取得を検証する
@@ -2600,6 +2607,13 @@ scenarios:
     description: team設定からPool操作へ移動しても設定サイドバーと選択中のteam scopeを維持する
     kind: playwright
     tag: "@settings-pools-scope"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.settings.profile-secret-keys
+    category: settings
+    description: プロファイルで多数のキーを折りたたみ、検索して選択したキーだけを保存・再表示する
+    kind: playwright
+    tag: "@profile-secret-keys"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.settings.personal-managers
