@@ -71,8 +71,9 @@ func TestBuildSessionSettings_ProjectsSelectedProfileSecrets(t *testing.T) {
 	settings.SetSecretSettings([]entities.SecretSetting{
 		{
 			ID:     "selected",
-			Values: map[string]string{"env-token": "env-value", "file-token": "file-value"},
+			Values: map[string]string{"env-token": "env-value", "file-token": "file-value", "hidden": "excluded"},
 			Projections: []entities.SecretProjection{
+				{Key: "hidden", Type: "env", EnvName: "UNSELECTED_SECRET"},
 				{Key: "env-token", Type: "env", EnvName: "PROJECTED_SECRET"},
 				{Key: "file-token", Type: "file", Path: "/home/agentapi/.projected-secret", Permissions: "0400"},
 			},
@@ -104,7 +105,8 @@ func TestBuildSessionSettings_ProjectsSelectedProfileSecrets(t *testing.T) {
 	req := &entities.RunServerRequest{
 		UserID: "user-1", Scope: entities.ScopeUser, ProfileSecretIDs: []string{"selected", "team-selected"},
 		ProfileSecretReferences: []entities.ProfileSecretReference{
-			{SettingsName: "user-1", SecretID: "selected"},
+			{SettingsName: "user-1", SecretID: "selected", Key: "env-token"},
+			{SettingsName: "user-1", SecretID: "selected", Key: "file-token"},
 			{SettingsName: "acme/platform", SecretID: "team-selected"},
 		},
 	}

@@ -79,7 +79,7 @@ func (c *SessionSecretController) getAuthorizedWithGrant(ctx echo.Context, grant
 		return ctx.NoContent(http.StatusBadRequest)
 	}
 	for settingsName, allowedIDs := range authorized {
-		if _, allowed := allowedIDs[secretID]; !allowed {
+		if !allowedIDs[secretID].Allows(key) {
 			continue
 		}
 		settings, err := c.settings.FindByName(settingsaccess.Secret(ctx.Request().Context(), settingsName), settingsName)
@@ -139,6 +139,9 @@ func (c *SessionSecretController) listAuthorizedWithGrant(ctx echo.Context, gran
 			}
 			keys := make([]string, 0, len(secret.Values))
 			for key := range secret.Values {
+				if !allowedIDs[secret.ID].Allows(key) {
+					continue
+				}
 				keys = append(keys, key)
 			}
 			sort.Strings(keys)
@@ -151,26 +154,6 @@ func (c *SessionSecretController) listAuthorizedWithGrant(ctx echo.Context, gran
 	}
 	ctx.Response().Header().Set("Cache-Control", "no-store")
 	return ctx.JSON(http.StatusOK, map[string]interface{}{"secrets": result})
-}
-
-func secretReferenceSet(refs []entities.ProfileSecretReference, legacySettingsName string, legacyIDs []string) map[string]map[string]struct{} {
-	result := make(map[string]map[string]struct{})
-	if len(refs) == 0 && legacySettingsName != "" {
-		refs = make([]entities.ProfileSecretReference, 0, len(legacyIDs))
-		for _, id := range legacyIDs {
-			refs = append(refs, entities.ProfileSecretReference{SettingsName: legacySettingsName, SecretID: id})
-		}
-	}
-	for _, ref := range refs {
-		if ref.SettingsName == "" || ref.SecretID == "" {
-			continue
-		}
-		if result[ref.SettingsName] == nil {
-			result[ref.SettingsName] = make(map[string]struct{})
-		}
-		result[ref.SettingsName][ref.SecretID] = struct{}{}
-	}
-	return result
 }
 
 // sessionAllowsSecretAccess keeps launch and resume bootstrap available while

@@ -586,6 +586,9 @@ func resolveEffectiveSessionProfileConfig(
 	visited map[string]struct{},
 ) (entities.SessionProfileConfig, error) {
 	cfg := profile.Config()
+	if err := cfg.ValidateSecretKeys(); err != nil {
+		return entities.SessionProfileConfig{}, err
+	}
 	cfg.SetResolvedSecretReferences(profileSecretReferences(profile, cfg))
 	sourceID := cfg.SourceSessionProfileID()
 	if sourceID == "" {
@@ -643,7 +646,13 @@ func profileSecretReferences(profile *entities.SessionProfile, cfg entities.Sess
 	refs := make([]entities.ProfileSecretReference, 0, len(cfg.SecretIDs()))
 	for _, id := range cfg.SecretIDs() {
 		if settingsName != "" && id != "" {
-			refs = append(refs, entities.ProfileSecretReference{SettingsName: settingsName, SecretID: id})
+			if keys, restricted := cfg.SecretKeys[id]; restricted {
+				for _, key := range keys {
+					refs = append(refs, entities.ProfileSecretReference{SettingsName: settingsName, SecretID: id, Key: key})
+				}
+			} else {
+				refs = append(refs, entities.ProfileSecretReference{SettingsName: settingsName, SecretID: id})
+			}
 		}
 	}
 	return refs

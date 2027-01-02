@@ -295,6 +295,7 @@ func (uc *UseCase) transferSessionProfile(ctx context.Context, req Request, targ
 	cfg := p.Config()
 	if detachSecretReferences {
 		cfg.SetSecretIDs(nil)
+		cfg.SecretKeys = nil
 		cfg.SetCompatibleAPISecretID("")
 		cfg.SetCompatibleAPISecretIDs(nil)
 	}

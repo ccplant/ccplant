@@ -1,5 +1,9 @@
 # ccplant E2E
 
+`api.session.profile-secret-keys` は `E2E_PROXY_SERVER_BINARY` と PATH 上の `redis-server` を使用し、一時 DB にシークレットとプロファイルを作成してキー指定の保存・検証を確認します。終了時に一時 DB ごと破棄します。
+
+`frontend.settings.profile-secret-keys` はブラウザー内で API を模擬し、100 個のキーの折りたたみ、検索、個別選択と保存後の復元を確認します。外部リソースは作成しません。
+
 `api.settings.secret-compose` は `E2E_PROXY_SERVER_BINARY` のローカル API と PATH 上の `redis-server` を使い、Secret の統合、分割、コピー、版競合時の一括拒否を確認します。終了時に一時 DB ごと破棄します。
 
 `api.session.profile-environment-secret-removal` は `E2E_PROXY_SERVER_BINARY` の実 API、PATH 上の `redis-server` と一時 DB で、古い Secret 割り当てを含む更新後も Pi の環境変数が復活しないことを検証します。テスト終了時に DB ごと破棄します。

@@ -284,19 +284,19 @@ func TestSessionSettingsSecretSupportsScopeBoundParentAndChildCapabilities(t *te
 		RuntimeTokenHash: hex.EncodeToString(tokenHash[:]), Generation: 2, Status: "active",
 		AuthorizedSecretReferences: []entities.ProfileSecretReference{
 			{SettingsName: "acme/platform", SecretID: "team-secret"},
-			{SettingsName: "alice", SecretID: "personal-secret"},
+			{SettingsName: "alice", SecretID: "personal-secret", Key: "TOKEN"},
 		},
 	}
 	teamSettings := entities.NewSettings("acme/platform")
 	teamSettings.SetSecretSettings([]entities.SecretSetting{{ID: "team-secret", Name: "Team", Values: map[string]string{"TOKEN": "team-value"}}})
 	personalSettings := entities.NewSettings("alice")
-	personalSettings.SetSecretSettings([]entities.SecretSetting{{ID: "personal-secret", Name: "Personal", Values: map[string]string{"TOKEN": "personal-value"}}})
+	personalSettings.SetSecretSettings([]entities.SecretSetting{{ID: "personal-secret", Name: "Personal", Values: map[string]string{"TOKEN": "personal-value", "OTHER": "excluded"}}})
 	controller := NewSessionSecretController(fake.NewSimpleClientset(), "default", oneTimeSecretManagerStub{}, oneTimeSecretRouteRepo{route: route}, secretSettingsRepoStub{byName: map[string]*entities.Settings{
 		"acme/platform": teamSettings, "alice": personalSettings,
 	}})
 	e := echo.New()
-	request := func(secretID string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodGet, "/?generation=2&key=TOKEN", nil)
+	request := func(secretID, key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/?generation=2&key="+key, nil)
 		req.Header.Set("Authorization", "Bearer runtime-token")
 		rec := httptest.NewRecorder()
 		ctx := e.NewContext(req, rec)
@@ -305,9 +305,18 @@ func TestSessionSettingsSecretSupportsScopeBoundParentAndChildCapabilities(t *te
 		require.NoError(t, controller.GetAuthorized(ctx))
 		return rec
 	}
-	require.JSONEq(t, `{"value":"team-value"}`, request("team-secret").Body.String())
-	require.JSONEq(t, `{"value":"personal-value"}`, request("personal-secret").Body.String())
-	require.Equal(t, http.StatusNotFound, request("not-selected").Code)
+	require.JSONEq(t, `{"value":"team-value"}`, request("team-secret", "TOKEN").Body.String())
+	require.JSONEq(t, `{"value":"personal-value"}`, request("personal-secret", "TOKEN").Body.String())
+	require.Equal(t, http.StatusNotFound, request("not-selected", "TOKEN").Code)
+	require.Equal(t, http.StatusNotFound, request("personal-secret", "OTHER").Code)
+	req := httptest.NewRequest(http.MethodGet, "/?generation=2", nil)
+	req.Header.Set("Authorization", "Bearer runtime-token")
+	rec := httptest.NewRecorder()
+	ctx := e.NewContext(req, rec)
+	ctx.SetParamNames("sessionId")
+	ctx.SetParamValues(route.SessionID)
+	require.NoError(t, controller.ListAuthorized(ctx))
+	require.JSONEq(t, `{"secrets":[{"id":"personal-secret","name":"Personal","keys":["TOKEN"]},{"id":"team-secret","name":"Team","keys":["TOKEN"]}]}`, rec.Body.String())
 }
 
 func TestSessionSettingsSecretRejectsInactiveAndStaleRouteCapabilities(t *testing.T) {

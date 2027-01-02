@@ -98,7 +98,7 @@ type secretGrant[Op any] struct {
 	target       secretTarget
 	id, key      string
 	credential   [32]byte
-	refs         map[string]map[string]struct{}
+	refs         map[string]map[string]entities.SecretKeySet
 }
 
 func issueHuman[Op humanSecretOp](c *SessionSecretController, ctx echo.Context) (secretGrant[Op], error) {
@@ -150,7 +150,7 @@ func issueRuntime[Op runtimeSecretOp](c *SessionSecretController, ctx echo.Conte
 			return g, false
 		}
 		g.allocationID = assignment
-		g.refs = secretReferenceSet(r.AuthorizedSecretReferences, r.SettingsName, r.AuthorizedSecretIDs)
+		g.refs = entities.IndexProfileSecrets(r.AuthorizedSecretReferences, r.SettingsName, r.AuthorizedSecretIDs)
 	} else {
 		validator, ok := c.manager.(interface{ ValidateSessionControlToken(string, string) bool })
 		if !ok || !validator.ValidateSessionControlToken(id, token) || !sessionAllowsSecretAccess(s.local.Status()) {
@@ -166,7 +166,7 @@ func issueRuntime[Op runtimeSecretOp](c *SessionSecretController, ctx echo.Conte
 				} else if req.Scope == entities.ScopeTeam && req.TeamID != "" {
 					name = req.TeamID
 				}
-				g.refs = secretReferenceSet(req.ProfileSecretReferences, name, req.ProfileSecretIDs)
+				g.refs = entities.IndexProfileSecrets(req.ProfileSecretReferences, name, req.ProfileSecretIDs)
 			}
 		}
 	}

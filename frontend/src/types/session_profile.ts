@@ -71,6 +71,7 @@ export interface SessionProfileConfig {
   unsynced_file_paths?: string[];
   source_session_profile_id?: string;
   secret_ids?: string[];
+  secret_keys?: Record<string, string[]>;
   compatible_api_secret_id?: string;
   compatible_api_secret_ids?: Partial<Record<"codex" | "claude" | "pi", string>>;
   /** Teams whose resources a personal-profile session may access through ccplant. */

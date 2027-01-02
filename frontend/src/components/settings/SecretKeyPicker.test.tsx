@@ -6,12 +6,14 @@ import { SecretBindingEditor } from './SecretKeyPicker'
 it('sends only the selected key to the named MCP server', () => {
   const onChange = vi.fn()
   render(<SecretBindingEditor servers={['github']} bindings={[]} onChange={onChange}
-    secrets={[{ id: 'sec_github', name: 'GitHub', keys: ['token', 'other'], version: 1, created_at: '', updated_at: '' }]} />)
+    secrets={[{ id: 'sec_github', name: 'GitHub', keys: ['other', 'token', 'api', 'host', 'user', 'password'], version: 1, created_at: '', updated_at: '' }]} />)
   expect(screen.queryByLabelText('シークレットとキー')).toBeNull()
   fireEvent.click(screen.getByText('既存のシークレットを使う'))
   fireEvent.change(screen.getByLabelText('MCP サーバー'), { target: { value: 'github' } })
   fireEvent.change(screen.getByLabelText('環境変数名'), { target: { value: 'GITHUB_TOKEN' } })
-  fireEvent.change(screen.getByLabelText('シークレットとキー'), { target: { value: '0' } })
+  fireEvent.change(screen.getByLabelText('キー名で検索'), { target: { value: 'TOK' } })
+  expect(screen.queryByText('GitHub / other')).toBeNull()
+  fireEvent.change(screen.getByLabelText('シークレットとキー'), { target: { value: '1' } })
   fireEvent.click(screen.getByRole('button', { name: '割り当てを追加' }))
   const pending = onChange.mock.calls[0][0]
   expect(prepareSettingsForSave({ pending_bindings: pending }).secret_bindings).toEqual([

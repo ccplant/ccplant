@@ -654,6 +654,7 @@ func TestLaunchPersonalProfileInheritsTeamParentSecretsWithScopeBindings(t *test
 	childCfg := entities.NewSessionProfileConfig()
 	childCfg.SetSourceSessionProfileID(parent.ID())
 	childCfg.SetSecretIDs([]string{"personal-secret"})
+	childCfg.SecretKeys = map[string][]string{"personal-secret": {"TOKEN", "FILE"}}
 	child.SetConfig(childCfg)
 
 	launcher := NewLaunchUseCase(sessionManager).WithSessionProfileRepository(
@@ -667,7 +668,8 @@ func TestLaunchPersonalProfileInheritsTeamParentSecretsWithScopeBindings(t *test
 	}
 	want := []entities.ProfileSecretReference{
 		{SettingsName: "acme/platform", SecretID: "team-secret"},
-		{SettingsName: "alice", SecretID: "personal-secret"},
+		{SettingsName: "alice", SecretID: "personal-secret", Key: "TOKEN"},
+		{SettingsName: "alice", SecretID: "personal-secret", Key: "FILE"},
 	}
 	if !reflect.DeepEqual(sessionManager.req.ProfileSecretReferences, want) {
 		t.Fatalf("ProfileSecretReferences = %#v, want %#v", sessionManager.req.ProfileSecretReferences, want)
@@ -1324,5 +1326,18 @@ func TestLaunchSelectsCapabilitiesByMode(t *testing.T) {
 				t.Fatalf("launch selected %v (autonomous=%v), want %v (autonomous=%v)", selected, manager.req.AutonomousLaunch, tc.want, tc.autonomous)
 			}
 		})
+	}
+}
+
+func TestProfileSecretKeysRejectEmptyRestrictions(t *testing.T) {
+	profile := entities.NewSessionProfile("profile", "name", "alice")
+	cfg := entities.NewSessionProfileConfig()
+	cfg.SetSecretIDs([]string{"secret"})
+	for _, keys := range [][]string{nil, {}, {""}} {
+		cfg.SecretKeys = map[string][]string{"secret": keys}
+		profile.SetConfig(cfg)
+		if _, err := ResolveEffectiveSessionProfileConfigForTeams(context.Background(), nil, profile, entities.ScopeUser, "alice", "", nil); err == nil {
+			t.Fatal("empty key selection must not grant the entire secret")
+		}
 	}
 }

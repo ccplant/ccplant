@@ -26,6 +26,7 @@ func TestProfileConnectionsEncryptedRoundTrip(t *testing.T) {
 	cfg := entities.NewSessionProfileConfig()
 	cfg.SetSettingsTeamID("org/team")
 	cfg.SetSecretIDs([]string{"secret-a", "secret-b"})
+	cfg.SecretKeys = map[string][]string{"secret-a": {"TOKEN"}}
 	cfg.SetSkills([]string{"org/profile-skills"})
 	cfg.SetPiPackages([]string{"git:github.com/org/pi-harness@v1"})
 	cfg.SetCommandWrapperTemplate("exec env PROFILE=1 {{ .Command }}")
@@ -48,6 +49,7 @@ func TestProfileConnectionsEncryptedRoundTrip(t *testing.T) {
 	loadedCfg := loaded.Config()
 	require.Equal(t, "org/team", loadedCfg.SettingsTeamID())
 	require.Equal(t, []string{"secret-a", "secret-b"}, loadedCfg.SecretIDs())
+	require.Equal(t, cfg.SecretKeys, loadedCfg.SecretKeys)
 	require.Equal(t, []string{"org/profile-skills"}, loadedCfg.Skills())
 	require.Equal(t, []string{"git:github.com/org/pi-harness@v1"}, loadedCfg.PiPackages())
 	require.Equal(t, "profile-pi-secret", loadedCfg.PiConnection().APIKey)

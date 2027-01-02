@@ -38,6 +38,7 @@ export function SecretKeyPicker(props: PickerProps) {
 
 function Picker({ scope, value, onChange, catalog, existingOnly }: PickerProps & { existingOnly?: boolean; catalog: ReturnType<typeof useCatalog> }) {
   const { items, failed, setFailed, setCreated } = catalog
+  const [query, setQuery] = useState('')
   const [creating, setCreating] = useState(false)
   const [saving, setSaving] = useState(false)
   const [name, setName] = useState('')
@@ -68,12 +69,18 @@ function Picker({ scope, value, onChange, catalog, existingOnly }: PickerProps &
     ref: { secret_id: secret.id, key }, label: secret.name + ' / ' + key,
   })))
   const selected = choices.findIndex(({ ref }) => ref.secret_id === value?.secret_id && ref.key === value?.key)
-  return <div className="space-y-2 text-sm"><label className="block">
+  return <div className="space-y-2 text-sm">
+    {choices.length > 5 && <input type="search" aria-label="キー名で検索" placeholder="キー名で検索"
+      className="w-full rounded border bg-transparent p-2" value={query} onChange={event => setQuery(event.target.value)}
+      onKeyDown={event => { if (event.key === 'Enter') event.preventDefault() }} />}
+    <label className="block">
     シークレットとキー
     <select className="block w-full rounded border bg-transparent p-2" value={selected}
       onChange={event => onChange(choices[Number(event.target.value)]?.ref)}>
       <option value={-1}>{value && selected < 0 ? '保存済みの参照' : '選択してください'}</option>
-      {choices.map(({ label }, index) => <option key={index} value={index}>{label}</option>)}
+      {choices.map(({ label, ref }, index) =>
+        (index === selected || ref.key.toLowerCase().includes(query.trim().toLowerCase()))
+          && <option key={index} value={index}>{label}</option>)}
     </select>
     </label>
     {!existingOnly && <button type="button" className="underline" disabled={saving} onClick={() => { setCreating(!creating); setInput('') }}>
