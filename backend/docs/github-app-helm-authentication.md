@@ -284,13 +284,13 @@ helm upgrade agentapi-proxy agentapi-proxy/agentapi-proxy \
 
 ## 使用方法
 
-### 1. GitHub Personal Access Tokenでの認証
+### 1. ccplant API トークンでの認証
 
-GitHub Appがインストールされている組織のメンバーは、Personal Access Tokenを使用して認証できます：
+ブラウザでは GitHub OAuth でログインします。外部プログラムからは ccplant が発行した API トークンを使用します。
 
 ```bash
 # API リクエスト例
-curl -H "Authorization: Bearer ghp_xxxxxxxxxxxx" \
+curl -H "Authorization: Bearer $CCPLANT_API_TOKEN" \
      https://agentapi.example.com/api/sessions
 ```
 
@@ -299,7 +299,7 @@ curl -H "Authorization: Bearer ghp_xxxxxxxxxxxx" \
 #### JavaScript/Node.js
 ```javascript
 const headers = {
-  'Authorization': `Bearer ${process.env.GITHUB_TOKEN}`,
+  'Authorization': `Bearer ${process.env.CCPLANT_API_TOKEN}`,
   'Content-Type': 'application/json'
 };
 
@@ -317,7 +317,7 @@ import os
 import requests
 
 headers = {
-    'Authorization': f'Bearer {os.environ["GITHUB_TOKEN"]}',
+    'Authorization': f'Bearer {os.environ["CCPLANT_API_TOKEN"]}',
     'Content-Type': 'application/json'
 }
 
@@ -330,7 +330,7 @@ print(sessions)
 
 ```bash
 # 環境変数設定
-export GITHUB_TOKEN="ghp_xxxxxxxxxxxx"
+export AGENTAPI_KEY="$CCPLANT_API_TOKEN"
 
 # agentapi CLIでの使用
 ccplant client --server https://agentapi.example.com
@@ -478,9 +478,9 @@ env:
 # アプリケーションのヘルスチェック
 curl https://agentapi.example.com/health
 
-# GitHub APIへの接続確認
-curl -H "Authorization: Bearer ghp_xxxxxxxxxxxx" \
-     https://agentapi.example.com/api/auth/info
+# ccplant API への接続確認
+curl -H "Authorization: Bearer $CCPLANT_API_TOKEN" \
+     https://agentapi.example.com/user/info
 ```
 
 ## セキュリティのベストプラクティス

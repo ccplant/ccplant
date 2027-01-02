@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,10 @@ import (
 )
 
 func setupTestServerWithOAuth(t *testing.T) (*Server, *httptest.Server) {
+	return setupTestServerWithOAuthMode(t, false)
+}
+
+func setupTestServerWithOAuthMode(t *testing.T, legacy bool) (*Server, *httptest.Server) {
 	// Clear environment variable that might interfere with redirect URI validation
 	oldRedirectURIs := os.Getenv("OAUTH_ALLOWED_REDIRECT_URIS")
 	_ = os.Unsetenv("OAUTH_ALLOWED_REDIRECT_URIS")
@@ -31,6 +36,10 @@ func setupTestServerWithOAuth(t *testing.T) (*Server, *httptest.Server) {
 		case "/login/oauth/access_token":
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
+			if r.FormValue("code") == "renew" {
+				_, _ = w.Write([]byte(`{"access_token":"gho_replaced","token_type":"bearer"}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{"access_token":"gho_test_token","token_type":"bearer","scope":"read:user,read:org,project"}`))
 		case "/user":
 			w.Header().Set("Content-Type", "application/json")
@@ -52,16 +61,16 @@ func setupTestServerWithOAuth(t *testing.T) (*Server, *httptest.Server) {
 	cfg := &config.Config{
 		Auth: config.AuthConfig{
 			GitHub: &config.GitHubAuthConfig{
-				Enabled:     true,
+				Enabled: true, AllowLegacyTokens: legacy,
 				BaseURL:     mockServer.URL,
 				TokenHeader: "Authorization",
 				UserMapping: config.GitHubUserMapping{
 					DefaultRole:        "user",
-					DefaultPermissions: []string{"read", "session:create", "session:list"},
+					DefaultPermissions: []string{"read", "session:create", "session:list", "session:read"},
 					TeamRoleMapping: map[string]config.TeamRoleRule{
 						"test-org/developers": {
 							Role:        "user",
-							Permissions: []string{"read", "session:create", "session:list"},
+							Permissions: []string{"read", "session:create", "session:list", "session:read"},
 						},
 					},
 				},
@@ -150,7 +159,8 @@ func TestHandleOAuthCallback(t *testing.T) {
 	err = json.Unmarshal(rec.Body.Bytes(), &resp)
 	assert.NoError(t, err)
 	assert.NotEmpty(t, resp.SessionID)
-	assert.Equal(t, "gho_test_token", resp.AccessToken)
+	assert.True(t, strings.HasPrefix(resp.AccessToken, auth.BrowserTokenPrefix))
+	assert.NotContains(t, rec.Body.String(), "gho_test_token")
 	assert.Equal(t, "Bearer", resp.TokenType)
 	assert.NotNil(t, resp.User)
 	assert.NotEmpty(t, resp.User.UserID)

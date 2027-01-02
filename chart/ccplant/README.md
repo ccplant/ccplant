@@ -7,6 +7,20 @@ backendとfrontendを単一のHelm Releaseとしてデプロイします。
 
 frontendの認証Cookie用Secretを先に作成してください。
 
+## GitHub 認証の切り替え
+
+GitHub 認証が有効な場合、既定では GitHub Token での直接認証と既存のブラウザ Cookie を引き続き使えます。
+
+```yaml
+backend:
+  config:
+    auth:
+      github:
+        allowLegacyTokens: true
+```
+
+直接認証を無効にするには `false` を指定してください。再ログイン後は ccplant API Token と Connection を使います。
+
 ## GitHub token broker をクラスター内で呼び出す
 
 ```yaml

@@ -302,3 +302,17 @@ func TestGitHubConnectionAdminUserIDsAreScopedToAPI(t *testing.T) {
 		t.Fatalf("different GitHub API admin IDs = %v", got)
 	}
 }
+
+func TestLegacyGitHubTokensDefaultEnabled(t *testing.T) {
+	t.Setenv("AGENTAPI_AUTH_GITHUB_ENABLED", "true")
+	for _, v := range []string{"", "true", "false"} {
+		t.Setenv("AGENTAPI_AUTH_GITHUB_ALLOW_LEGACY_TOKENS", v)
+		cfg, err := LoadConfig("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Auth.GitHub == nil || cfg.Auth.GitHub.AllowLegacyTokens != (v != "false") {
+			t.Fatalf("wrong legacy mode for %q", v)
+		}
+	}
+}

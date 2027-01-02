@@ -10,7 +10,6 @@ import (
 // AuthPresenter defines the interface for presenting authentication data
 type AuthPresenter interface {
 	PresentAuthentication(w http.ResponseWriter, response *auth.AuthenticateUserResponse)
-	PresentGitHubAuthentication(w http.ResponseWriter, response *auth.GitHubAuthenticateResponse)
 	PresentValidation(w http.ResponseWriter, response *auth.ValidateAPIKeyResponse)
 	PresentLogout(w http.ResponseWriter)
 	PresentError(w http.ResponseWriter, message string, statusCode int)
@@ -30,15 +29,6 @@ type AuthenticationResponse struct {
 	APIKey      string        `json:"api_key"`
 	Permissions []string      `json:"permissions"`
 	ExpiresAt   *string       `json:"expires_at,omitempty"`
-}
-
-// GitHubAuthenticationResponse represents the response for GitHub authentication
-type GitHubAuthenticationResponse struct {
-	User        *UserResponse       `json:"user"`
-	APIKey      string              `json:"api_key"`
-	Permissions []string            `json:"permissions"`
-	GitHubInfo  *GitHubInfoResponse `json:"github_info"`
-	ExpiresAt   *string             `json:"expires_at,omitempty"`
 }
 
 // ValidationResponse represents the response for API key validation
@@ -98,28 +88,6 @@ func (p *HTTPAuthPresenter) PresentAuthentication(w http.ResponseWriter, respons
 		User:        userResp,
 		APIKey:      response.APIKey.Key,
 		Permissions: permissions,
-	}
-
-	if response.APIKey.ExpiresAt != nil {
-		authResp.ExpiresAt = response.APIKey.ExpiresAt
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(authResp)
-}
-
-// PresentGitHubAuthentication presents a GitHub authentication response
-func (p *HTTPAuthPresenter) PresentGitHubAuthentication(w http.ResponseWriter, response *auth.GitHubAuthenticateResponse) {
-	userResp := p.convertUserToResponse(response.User)
-	permissions := p.convertPermissionsToStrings(response.Permissions)
-	githubInfo := p.convertGitHubInfoToResponse(response.GitHubInfo)
-
-	authResp := &GitHubAuthenticationResponse{
-		User:        userResp,
-		APIKey:      response.APIKey.Key,
-		Permissions: permissions,
-		GitHubInfo:  githubInfo,
 	}
 
 	if response.APIKey.ExpiresAt != nil {

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { AUTH_COOKIE_NAME, AUTH_COOKIE_OPTIONS, encryptOAuthSession } from '@/lib/cookie-auth'
+import { AUTH_COOKIE_NAME, AUTH_COOKIE_OPTIONS, encryptGitHubSession } from '@/lib/cookie-auth'
 import { getPublicBaseUrl, getPublicUrl } from '@/lib/public-url'
 import { getRequestBackendBaseUrl } from '@/lib/server-backend-url'
 
@@ -38,7 +38,7 @@ export async function GET(request: NextRequest) {
       return errorRedirect(request, 'auth_failed')
     }
     const result = NextResponse.redirect(new URL('/chats', getPublicBaseUrl(request)))
-    result.cookies.set(AUTH_COOKIE_NAME, encryptOAuthSession(data.session_id, data.access_token), AUTH_COOKIE_OPTIONS)
+    result.cookies.set(AUTH_COOKIE_NAME, encryptGitHubSession(data.session_id, data.access_token, data.legacy_github_token === true), AUTH_COOKIE_OPTIONS)
     for (const name of ['oauth_state', 'oauth_connection_login']) {
       result.cookies.set(name, '', { httpOnly: true, secure: true, sameSite: 'lax', maxAge: 0, path: '/' })
     }

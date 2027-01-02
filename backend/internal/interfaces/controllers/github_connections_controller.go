@@ -901,7 +901,7 @@ func (c *GitHubConnectionsController) ListIdentities(ctx echo.Context) error {
 	_ = group.Wait()
 	for i, identity := range matching {
 		if connection := connections[i]; connection != nil {
-			result = append(result, githubIdentityResponse{githubIdentity: identity, ConnectionName: connection.Name, BaseURL: connection.BaseURL, Current: credential != nil && credential.Kind == auth.CredentialKindGitHub && credential.ConnectionID == identity.ConnectionID})
+			result = append(result, githubIdentityResponse{githubIdentity: identity, ConnectionName: connection.Name, BaseURL: connection.BaseURL, Current: credential != nil && credential.GitHubLoginConnection() && credential.ConnectionID == identity.ConnectionID})
 		}
 	}
 	return ctx.JSON(http.StatusOK, map[string]any{"principal_id": principal.ID, "identities": result})
@@ -1040,7 +1040,7 @@ func (c *GitHubConnectionsController) Unlink(ctx echo.Context) error {
 		if identity.ID != ctx.Param("identity_id") || identity.PrincipalID != principal.ID {
 			continue
 		}
-		if credential, ok := auth.GetCredentialContext(ctx); ok && credential.Kind == auth.CredentialKindGitHub && credential.ConnectionID == identity.ConnectionID {
+		if credential, ok := auth.GetCredentialContext(ctx); ok && credential.GitHubLoginConnection() && credential.ConnectionID == identity.ConnectionID {
 			return echo.NewHTTPError(http.StatusConflict, "the connection used by the current login cannot be unlinked")
 		}
 		var current githubIdentity
@@ -1657,19 +1657,18 @@ func (c *GitHubConnectionsController) FetchExternalTeamMembers(ctx context.Conte
 		if err != nil || !connection.Enabled {
 			continue
 		}
-		secret, err := c.client.CoreV1().Secrets(c.namespace).Get(ctx, identitySecretName(identity.ConnectionID, identity.GitHubUserID), metav1.GetOptions{})
+		secret, err := c.loadMatchingGitHubIdentity(ctx, identity)
 		if err != nil {
 			continue
 		}
-		if raw := string(secret.Data[githubExpiresAtKey]); raw != "" {
-			expiresAt, parseErr := time.Parse(time.RFC3339, raw)
-			if parseErr != nil || !expiresAt.After(time.Now().UTC()) {
-				continue
-			}
-		}
-		token := string(secret.Data[githubAccessTokenKey])
-		if token == "" {
+		token, err := c.resolveIdentityAccessToken(ctx, identity, secret)
+		if err != nil {
 			continue
+		}
+		// Preserve the external identity key used before built-in OAuth
+		// grants were stored as connections.
+		if identity.ConnectionID == c.builtInLoginID() {
+			connection.ID = ""
 		}
 		members, err := c.fetchGitHubTeamMembers(ctx, connection, token, binding)
 		if err == nil {
@@ -1677,13 +1676,9 @@ func (c *GitHubConnectionsController) FetchExternalTeamMembers(ctx context.Conte
 		}
 	}
 	if len(builtInToken) > 0 && builtInToken[0] != "" {
-		if members, err := c.fetchGitHubTeamMembers(ctx, c.builtInConnection(), builtInToken[0], binding); err == nil {
-			for i := range members {
-				members[i].ConnectionID = ""
-				for j := range members[i].Sources {
-					members[i].Sources[j].ConnectionID = ""
-				}
-			}
+		connection := c.builtInConnection()
+		connection.ID = ""
+		if members, err := c.fetchGitHubTeamMembers(ctx, connection, builtInToken[0], binding); err == nil {
 			merge(members)
 		}
 	}
@@ -1844,15 +1839,8 @@ func (c *GitHubConnectionsController) ResolveLiveTeamMemberships(ctx context.Con
 			log.Printf("[GITHUB_MEMBERSHIP] Skipping identity %q: %v", identity.ID, secretErr)
 			continue
 		}
-		if raw := string(secret.Data[githubExpiresAtKey]); raw != "" {
-			expiresAt, parseErr := time.Parse(time.RFC3339, raw)
-			if parseErr != nil || !expiresAt.After(time.Now().UTC()) {
-				log.Printf("[GITHUB_MEMBERSHIP] Skipping expired identity %q", identity.ID)
-				continue
-			}
-		}
-		token := string(secret.Data[githubAccessTokenKey])
-		if token == "" {
+		token, tokenErr := c.resolveIdentityAccessToken(ctx, identity, secret)
+		if tokenErr != nil {
 			continue
 		}
 		teams, fetchErr := c.fetchGitHubTeams(ctx, connection, token)
@@ -2216,6 +2204,16 @@ func (c *GitHubConnectionsController) writeConnection(ctx context.Context, op en
 }
 
 func (c *GitHubConnectionsController) loadConnection(ctx context.Context, id string) (githubConnection, string, string, error) {
+	if id == c.builtInLoginID() {
+		connection := c.builtInConnection()
+		connection.ID = id
+		connection.Name = "GitHub OAuth"
+		connection.BaseURL = strings.TrimSuffix(connection.APIURL, "/api/v3")
+		if connection.APIURL == "https://api.github.com" {
+			connection.BaseURL = "https://github.com"
+		}
+		return connection, "", "", nil
+	}
 	secret, err := c.client.CoreV1().Secrets(c.namespace).Get(ctx, connectionSecretName(id), metav1.GetOptions{})
 	if err != nil {
 		return githubConnection{}, "", "", err

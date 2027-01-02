@@ -315,7 +315,7 @@ External Session Manager configuration, see [docs/external-session-manager.md](d
 agentapi-proxy supports flexible authentication mechanisms:
 
 - **Static API Keys**: Pre-configured API keys with role-based permissions
-- **GitHub Token Authentication**: Authenticate users via GitHub personal access tokens
+- **GitHub OAuth**: GitHub tokens remain supported by default. Set `AGENTAPI_AUTH_GITHUB_ALLOW_LEGACY_TOKENS=false` to use ccplant browser tokens and server-side Connections.
 - **GitHub OAuth Flow**: Full OAuth2 flow for web applications
 - **Hybrid Mode**: Combine multiple authentication methods
 
@@ -360,7 +360,7 @@ agentapi-proxy supports flexible authentication mechanisms:
 ```
 
 For detailed setup instructions:
-- [GitHub Token Authentication](docs/github-authentication.md)
+- [GitHub OAuth](docs/github-authentication.md)
 - [GitHub OAuth Flow](docs/github-oauth.md)
 - [GitHub OAuth Quick Start](docs/github-oauth-quickstart.md)
 - [RBAC Configuration](docs/rbac.md)

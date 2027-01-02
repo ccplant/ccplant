@@ -76,46 +76,6 @@ func TestHTTPAuthPresenter_PresentAuthentication_WithExpiry(t *testing.T) {
 	assert.Equal(t, expiresAt, *result.ExpiresAt)
 }
 
-func TestHTTPAuthPresenter_PresentGitHubAuthentication(t *testing.T) {
-	presenter := NewHTTPAuthPresenter()
-
-	user := entities.NewUser("gh_user_123", entities.UserTypeGitHub, "ghuser")
-	githubInfo := entities.NewGitHubUserInfo(
-		12345,
-		"ghuser",
-		"GitHub User",
-		"gh@example.com",
-		"https://avatars.githubusercontent.com/u/12345",
-		"Example Corp",
-		"Tokyo",
-	)
-
-	response := &auth.GitHubAuthenticateResponse{
-		User: user,
-		APIKey: &services.APIKey{
-			Key:    "gh_api_key_123",
-			UserID: "gh_user_123",
-		},
-		Permissions: []entities.Permission{entities.PermissionSessionCreate},
-		GitHubInfo:  githubInfo,
-	}
-
-	w := httptest.NewRecorder()
-	presenter.PresentGitHubAuthentication(w, response)
-
-	assert.Equal(t, http.StatusOK, w.Code)
-	assert.Equal(t, "application/json", w.Header().Get("Content-Type"))
-
-	var result GitHubAuthenticationResponse
-	err := json.Unmarshal(w.Body.Bytes(), &result)
-	assert.NoError(t, err)
-	assert.NotNil(t, result.User)
-	assert.NotNil(t, result.GitHubInfo)
-	assert.Equal(t, "gh_api_key_123", result.APIKey)
-	assert.Equal(t, int64(12345), result.GitHubInfo.ID)
-	assert.Equal(t, "ghuser", result.GitHubInfo.Login)
-}
-
 func TestHTTPAuthPresenter_PresentValidation_Valid(t *testing.T) {
 	presenter := NewHTTPAuthPresenter()
 

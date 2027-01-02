@@ -74,6 +74,7 @@ type Server struct {
 	echo                        *echo.Echo
 	verbose                     bool
 	logger                      *logger.Logger
+	githubProvider              *auth.GitHubAuthProvider
 	oauthProvider               *auth.GitHubOAuthProvider
 	oauthSessions               sync.Map // sessionID -> OAuthSession
 	notificationSvc             *notification.Service
@@ -701,18 +702,19 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 		}
 	}
 	registerAddonPreview(e, buildinfo.Version)
-	e.Use(auth.AuthMiddleware(runtimeProvider, container.AuthService))
+	s.githubProvider = githubAuthProvider
+	e.Use(auth.AuthMiddlewareWithLoginTokens(runtimeProvider, container.AuthService, s.validateLoginToken))
 
+	// Connection-based login can be configured at runtime.
+	go s.cleanupExpiredOAuthSessions()
 	// Initialize OAuth provider if configured.
 	// Reuses the shared githubAuthProvider so OAuth-authenticated users benefit from
-	// the same teamCache and teamMappingRepo as token-based auth users.
+	// the shared team cache and role mappings.
 	if cfg.Auth.GitHub != nil && cfg.Auth.GitHub.OAuth != nil &&
 		cfg.Auth.GitHub.OAuth.ClientID != "" && cfg.Auth.GitHub.OAuth.ClientSecret != "" {
 		log.Printf("[OAUTH_INIT] Initializing GitHub OAuth provider...")
 		s.oauthProvider = auth.NewGitHubOAuthProvider(cfg.Auth.GitHub.OAuth, githubAuthProvider)
 		log.Printf("[OAUTH_INIT] OAuth provider initialized successfully")
-		// Start cleanup goroutine for expired OAuth sessions
-		go s.cleanupExpiredOAuthSessions()
 	} else {
 		log.Printf("[OAUTH_INIT] OAuth provider not initialized - configuration missing or incomplete")
 	}

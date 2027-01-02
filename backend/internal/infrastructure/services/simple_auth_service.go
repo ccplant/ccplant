@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log"
 	"slices"
 	"strings"
 	"sync"
@@ -57,30 +56,23 @@ type apiTokenRecord struct {
 	expiresAt                         *time.Time
 }
 
-type GitHubConnectionCredentialResolver interface {
-	ResolveGitHubConnectionCredential(context.Context, string) (*auth.GitHubConnectionCredential, error)
-}
-
 // SimpleAuthService implements AuthService with simple in-memory authentication
 type SimpleAuthService struct {
-	brokerSessions            repositories.SessionManager
-	brokerRoutes              repositories.SessionRouteRepository
-	mu                        sync.RWMutex
-	apiTokenLifecycleMu       sync.RWMutex
-	apiKeys                   map[string]*services.APIKey
-	users                     map[entities.UserID]*entities.User
-	keyToUserID               map[string]entities.UserID
-	apiKeyConnections         map[string]apiKeyConnection
-	apiTokens                 map[string]*apiTokenRecord // keyed by plaintext secret
-	apiTokenRepo              repositories.APITokenRepository
-	localUserRepo             repositories.LocalUserAuthenticator
-	githubProvider            *auth.GitHubAuthProvider
-	githubAuthConfig          *config.GitHubAuthConfig
-	githubCredentialResolver  GitHubConnectionCredentialResolver
-	githubConnectionProviders map[string]*auth.GitHubAuthProvider
-	teamConfigRepo            repositories.TeamConfigRepository
-	teamDiscovery             []config.TeamDiscoveryRule
-	githubMembershipResolver  interface {
+	brokerSessions           repositories.SessionManager
+	brokerRoutes             repositories.SessionRouteRepository
+	mu                       sync.RWMutex
+	apiTokenLifecycleMu      sync.RWMutex
+	apiKeys                  map[string]*services.APIKey
+	users                    map[entities.UserID]*entities.User
+	keyToUserID              map[string]entities.UserID
+	apiKeyConnections        map[string]apiKeyConnection
+	apiTokens                map[string]*apiTokenRecord // keyed by plaintext secret
+	apiTokenRepo             repositories.APITokenRepository
+	localUserRepo            repositories.LocalUserAuthenticator
+	githubProvider           *auth.GitHubAuthProvider
+	teamConfigRepo           repositories.TeamConfigRepository
+	teamDiscovery            []config.TeamDiscoveryRule
+	githubMembershipResolver interface {
 		ResolveTeamMemberships(context.Context, string) ([]auth.GitHubTeamMembership, bool, error)
 	}
 
@@ -104,25 +96,6 @@ type apiKeyConnection struct {
 	connectionID string
 }
 
-func (s *SimpleAuthService) SetGitHubConnectionCredentialResolver(resolver GitHubConnectionCredentialResolver) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.githubCredentialResolver = resolver
-}
-
-// ResolveGitHubConnectionCredential exposes the already-wired verifier to the
-// HTTP authentication adapter so downstream session creation receives the raw
-// GitHub token and its verified connection ID, never the signed envelope.
-func (s *SimpleAuthService) ResolveGitHubConnectionCredential(ctx context.Context, credential string) (*auth.GitHubConnectionCredential, error) {
-	s.mu.RLock()
-	resolver := s.githubCredentialResolver
-	s.mu.RUnlock()
-	if resolver == nil {
-		return nil, errors.New("GitHub connection authentication is unavailable")
-	}
-	return resolver.ResolveGitHubConnectionCredential(ctx, credential)
-}
-
 func (s *SimpleAuthService) SetGitHubMembershipResolver(resolver interface {
 	ResolveTeamMemberships(context.Context, string) ([]auth.GitHubTeamMembership, bool, error)
 }) {
@@ -134,13 +107,12 @@ func (s *SimpleAuthService) SetGitHubMembershipResolver(resolver interface {
 // NewSimpleAuthService creates a new SimpleAuthService
 func NewSimpleAuthService() *SimpleAuthService {
 	return &SimpleAuthService{
-		apiKeys:                   make(map[string]*services.APIKey),
-		users:                     make(map[entities.UserID]*entities.User),
-		keyToUserID:               make(map[string]entities.UserID),
-		apiKeyConnections:         make(map[string]apiKeyConnection),
-		apiTokens:                 make(map[string]*apiTokenRecord),
-		shadowedSecrets:           make(map[string]struct{}),
-		githubConnectionProviders: make(map[string]*auth.GitHubAuthProvider),
+		apiKeys:           make(map[string]*services.APIKey),
+		users:             make(map[entities.UserID]*entities.User),
+		keyToUserID:       make(map[string]entities.UserID),
+		apiKeyConnections: make(map[string]apiKeyConnection),
+		apiTokens:         make(map[string]*apiTokenRecord),
+		shadowedSecrets:   make(map[string]struct{}),
 	}
 }
 
@@ -294,7 +266,6 @@ func (s *SimpleAuthService) ReconcileAPITokens(ctx context.Context) error {
 func (s *SimpleAuthService) SetGitHubAuthConfig(cfg *config.GitHubAuthConfig) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.githubAuthConfig = cfg
 	if cfg != nil && cfg.Enabled && s.githubProvider == nil {
 		s.githubProvider = auth.NewGitHubAuthProvider(cfg)
 	}
@@ -378,7 +349,7 @@ func (s *SimpleAuthService) AuthenticateUser(ctx context.Context, credentials *s
 	case services.CredentialTypePassword:
 		return s.authenticateWithPassword(credentials.Username, credentials.Password)
 	case services.CredentialTypeToken:
-		return s.authenticateWithToken(ctx, credentials.Token)
+		return s.ValidateAPIKey(ctx, credentials.Token)
 	case services.CredentialTypeAPIKey:
 		return s.authenticateWithAPIKey(credentials.APIKey)
 	default:
@@ -936,218 +907,27 @@ func (s *SimpleAuthService) authenticateWithPassword(username, password string) 
 	return nil, errors.New("invalid username or password")
 }
 
-// authenticateWithToken authenticates using a token
-func (s *SimpleAuthService) authenticateWithToken(ctx context.Context, token string) (*entities.User, error) {
-	// First try GitHub authentication if configured
-	s.mu.RLock()
-	githubProvider := s.githubProvider
-	githubConfig := s.githubAuthConfig
-	credentialResolver := s.githubCredentialResolver
-	s.mu.RUnlock()
-
-	if githubProvider != nil {
-		connectionID := ""
-		if auth.IsGitHubConnectionCredential(token) {
-			if credentialResolver == nil || githubConfig == nil {
-				return nil, errors.New("GitHub connection authentication is unavailable")
-			}
-			resolved, err := credentialResolver.ResolveGitHubConnectionCredential(ctx, token)
-			if err != nil {
-				// A malformed or tampered connection credential must never fall
-				// back to the deployment-wide GitHub endpoint.
-				return nil, fmt.Errorf("resolve GitHub connection credential: %w", err)
-			}
-			connectionConfig := githubConfig.ForConnection(resolved.ConnectionID, resolved.APIURL)
-			providerKey := resolved.ConnectionID + "\x00" + resolved.APIURL
-			s.mu.Lock()
-			githubProvider = s.githubConnectionProviders[providerKey]
-			if githubProvider == nil {
-				githubProvider = auth.NewGitHubAuthProvider(&connectionConfig)
-				s.githubConnectionProviders[providerKey] = githubProvider
-			}
-			s.mu.Unlock()
-			connectionID = resolved.ConnectionID
-			token = resolved.AccessToken
-		}
-		// Try to authenticate with GitHub
-		userContext, err := githubProvider.Authenticate(ctx, token)
-		if err == nil && userContext != nil {
-			// The provider returns a request-local UserContext and GitHubUser even
-			// on cache hits and shared lookups. Identity and membership I/O must
-			// remain outside the service lock.
-			s.mu.RLock()
-			membershipResolver := s.githubMembershipResolver
-			s.mu.RUnlock()
-			if connectionID != "" {
-				identityResolver, ok := membershipResolver.(interface {
-					ResolveApplicationUserForExternalIdentity(context.Context, string, int64) (string, string, error)
-				})
-				if !ok || userContext.GitHubUser == nil {
-					return nil, errors.New("GitHub connection identity resolver is unavailable")
-				}
-				applicationUserID, principalID, resolveErr := identityResolver.ResolveApplicationUserForExternalIdentity(ctx, connectionID, userContext.GitHubUser.ID)
-				if resolveErr != nil {
-					return nil, fmt.Errorf("resolve GitHub connection application user: %w", resolveErr)
-				}
-				userContext.UserID = applicationUserID
-				linkedTeams, linked, resolveErr := membershipResolver.ResolveTeamMemberships(ctx, principalID)
-				if resolveErr != nil {
-					return nil, fmt.Errorf("resolve linked GitHub memberships: %w", resolveErr)
-				}
-				if linked {
-					userContext.GitHubUser.Teams = linkedTeams
-				}
-			} else if identityResolver, ok := membershipResolver.(interface {
-				ResolveApplicationUserIDForGitHubUser(context.Context, int64, string) (string, error)
-			}); ok && userContext.GitHubUser != nil {
-				applicationUserID, resolveErr := identityResolver.ResolveApplicationUserIDForGitHubUser(ctx, userContext.GitHubUser.ID, userContext.GitHubUser.Login)
-				if resolveErr != nil {
-					return nil, fmt.Errorf("resolve GitHub application user: %w", resolveErr)
-				}
-				userContext.UserID = applicationUserID
-			}
-			if connectionID == "" && membershipResolver != nil && userContext.GitHubUser != nil {
-				var linkedTeams []auth.GitHubTeamMembership
-				var linked bool
-				var resolveErr error
-				if builtIn, ok := membershipResolver.(interface {
-					ResolveTeamMembershipsForGitHubUser(context.Context, int64) ([]auth.GitHubTeamMembership, bool, error)
-				}); ok {
-					linkedTeams, linked, resolveErr = builtIn.ResolveTeamMembershipsForGitHubUser(ctx, userContext.GitHubUser.ID)
-				} else {
-					linkedTeams, linked, resolveErr = membershipResolver.ResolveTeamMemberships(ctx, userContext.UserID)
-				}
-				if resolveErr != nil {
-					return nil, fmt.Errorf("resolve linked GitHub memberships: %w", resolveErr)
-				} else if linked {
-					userContext.GitHubUser.Teams = linkedTeams
-				}
-			}
-			// Convert GitHub user context to entity user
-			userID := entities.UserID(userContext.UserID)
-
-			// Convert GitHub user info to entity GitHubUserInfo
-			var githubInfo *entities.GitHubUserInfo
-			var teams []entities.GitHubTeamMembership
-			if userContext.GitHubUser != nil {
-				githubInfo = entities.NewGitHubUserInfo(
-					userContext.GitHubUser.ID,
-					userContext.GitHubUser.Login,
-					userContext.GitHubUser.Name,
-					userContext.GitHubUser.Email,
-					"", // avatarURL
-					"", // company
-					"", // location
-				)
-				// Convert teams
-				for _, t := range userContext.GitHubUser.Teams {
-					teams = append(teams, entities.GitHubTeamMembership{
-						ConnectionID: t.ConnectionID,
-						Organization: t.Organization,
-						TeamSlug:     t.TeamSlug,
-						TeamName:     t.TeamName,
-						Role:         t.Role,
-					})
-				}
-			}
-
-			if userContext.Role == "" && githubInfo != nil {
-				userContext.Role = string(entities.RoleUser)
-			}
-
-			// Snapshot the account before applying request-specific grants.
-			s.mu.RLock()
-			existingUser := s.users[userID].Clone()
-			s.mu.RUnlock()
-
-			if existingUser != nil {
-				existingUser.SetGitHubInfo(githubInfo, teams)
-				if userContext.Role != "" {
-					if err := existingUser.SetRoles([]entities.Role{entities.Role(userContext.Role)}); err != nil {
-						log.Printf("[AUTH] Warning: failed to update role %q from GitHub context for existing user %s: %v", userContext.Role, userContext.UserID, err)
-					}
-				}
-				if err := s.resolveTeamMemberships(ctx, existingUser, teams); err != nil {
-					return nil, fmt.Errorf("resolve ccplant team memberships: %w", err)
-				}
-				return existingUser, nil
-			}
-
-			// Skip creating user if GitHubUser is nil (e.g., GitHub App authentication)
-			if userContext.GitHubUser == nil {
-				// Fall through to simple token auth
-				return nil, errors.New("GitHub user info not available")
-			}
-
-			// Create new user from GitHub context
-			newUser := entities.NewGitHubUser(
-				userID,
-				userContext.UserID,
-				userContext.GitHubUser.Email,
-				githubInfo,
-			)
-			// Set teams
-			newUser.SetGitHubInfo(githubInfo, teams)
-
-			// Set role from GitHub context (e.g., "admin" for admin-mapped teams)
-			if userContext.Role != "" {
-				if err := newUser.SetRoles([]entities.Role{entities.Role(userContext.Role)}); err != nil {
-					log.Printf("[AUTH] Warning: failed to set role %q from GitHub context for user %s: %v", userContext.Role, userContext.UserID, err)
-				}
-			}
-
-			// Set permissions from GitHub context
-			for _, perm := range userContext.Permissions {
-				permission := entities.Permission(perm)
-				newUser.AddPermission(permission)
-			}
-			if err := s.resolveTeamMemberships(ctx, newUser, teams); err != nil {
-				return nil, fmt.Errorf("resolve ccplant team memberships: %w", err)
-			}
-
-			// Concurrent first logins can complete out of order. Publish only
-			// the first successful registration and keep its mutable state
-			// separate from the user returned to the caller.
-			stored := newUser.Clone()
-			storedInfo := *githubInfo
-			stored.SetGitHubInfo(&storedInfo, slices.Clone(teams))
-			s.mu.Lock()
-			if _, exists := s.users[userID]; !exists {
-				s.users[userID] = stored
-			}
-			s.mu.Unlock()
-			return newUser, nil
-		}
+// GitHubSessionUser rebuilds an interactive user from a verified application
+// session. Memberships come from the current connection and team records.
+func (s *SimpleAuthService) GitHubSessionUser(ctx context.Context, login *auth.UserContext) (*entities.User, error) {
+	if login == nil || login.GitHubUser == nil || login.UserID == "" {
+		return nil, errors.New("invalid GitHub session")
+	}
+	g := login.GitHubUser
+	id := entities.UserID(login.UserID)
+	if err := s.validateAccountStatus(ctx, id); err != nil {
 		return nil, err
 	}
-
-	// Simple token authentication for demo
-	if strings.HasPrefix(token, "user_") {
-		userID := entities.UserID(token)
-
-		s.mu.RLock()
-		user, exists := s.users[userID]
-		s.mu.RUnlock()
-
-		if exists {
-			return user, nil
+	user := entities.NewGitHubUser(id, login.UserID, g.Email, entities.NewGitHubUserInfo(g.ID, g.Login, g.Name, g.Email, "", "", ""))
+	if login.Role != "" {
+		if err := user.SetRoles([]entities.Role{entities.Role(login.Role)}); err != nil {
+			return nil, err
 		}
-
-		// Create new user from token
-		s.mu.Lock()
-		defer s.mu.Unlock()
-
-		newUser := entities.NewUser(
-			userID,
-			entities.UserTypeRegular,
-			string(userID),
-		)
-
-		s.users[userID] = newUser
-		return newUser, nil
 	}
-
-	return nil, errors.New("invalid token")
+	for _, permission := range login.Permissions {
+		user.AddPermission(entities.Permission(permission))
+	}
+	return s.resolveApplicationMemberships(ctx, user)
 }
 
 // authenticateWithAPIKey authenticates using an API key
@@ -1260,6 +1040,9 @@ func (s *SimpleAuthService) ValidateBrokerOwner(ctx context.Context, owner entit
 	}); err != nil {
 		return err
 	}
+	return s.validateAccountStatus(ctx, owner)
+}
+func (s *SimpleAuthService) validateAccountStatus(ctx context.Context, owner entities.UserID) error {
 	s.mu.RLock()
 	repo := s.localUserRepo
 	s.mu.RUnlock()

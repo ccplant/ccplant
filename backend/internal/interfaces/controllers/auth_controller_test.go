@@ -21,19 +21,12 @@ type MockAuthPresenter struct {
 	lastError      string
 	lastStatusCode int
 	authResponse   *auth.AuthenticateUserResponse
-	ghAuthResponse *auth.GitHubAuthenticateResponse
 	validResponse  *auth.ValidateAPIKeyResponse
 	logoutCalled   bool
 }
 
 func (m *MockAuthPresenter) PresentAuthentication(w http.ResponseWriter, response *auth.AuthenticateUserResponse) {
 	m.authResponse = response
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
-}
-
-func (m *MockAuthPresenter) PresentGitHubAuthentication(w http.ResponseWriter, response *auth.GitHubAuthenticateResponse) {
-	m.ghAuthResponse = response
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 }
@@ -219,53 +212,6 @@ func (m *MockAuthService) RefreshUserInfo(ctx context.Context, user *entities.Us
 	return user, nil
 }
 
-// MockGitHubAuthService implements GitHubAuthService for testing
-type MockGitHubAuthService struct {
-	authenticateWithToken func(ctx context.Context, token string) (*entities.User, error)
-	getUserInfo           func(ctx context.Context, token string) (*entities.GitHubUserInfo, error)
-	getUserTeams          func(ctx context.Context, token string, user *entities.GitHubUserInfo) ([]entities.GitHubTeamMembership, error)
-}
-
-func (m *MockGitHubAuthService) AuthenticateWithToken(ctx context.Context, token string) (*entities.User, error) {
-	if m.authenticateWithToken != nil {
-		return m.authenticateWithToken(ctx, token)
-	}
-	return entities.NewUser("gh_user_123", entities.UserTypeGitHub, "ghuser"), nil
-}
-
-func (m *MockGitHubAuthService) GetUserInfo(ctx context.Context, token string) (*entities.GitHubUserInfo, error) {
-	if m.getUserInfo != nil {
-		return m.getUserInfo(ctx, token)
-	}
-	return entities.NewGitHubUserInfo(123, "ghuser", "GitHub User", "gh@example.com", "https://avatar.example.com", "Example Corp", "Tokyo"), nil
-}
-
-func (m *MockGitHubAuthService) GetUserTeams(ctx context.Context, token string, user *entities.GitHubUserInfo) ([]entities.GitHubTeamMembership, error) {
-	if m.getUserTeams != nil {
-		return m.getUserTeams(ctx, token, user)
-	}
-	return []entities.GitHubTeamMembership{}, nil
-}
-
-func (m *MockGitHubAuthService) ValidateGitHubToken(ctx context.Context, token string) (bool, error) {
-	return true, nil
-}
-
-func (m *MockGitHubAuthService) GenerateOAuthURL(ctx context.Context, redirectURI string) (string, string, error) {
-	return "https://github.com/oauth", "state123", nil
-}
-
-func (m *MockGitHubAuthService) ExchangeCodeForToken(ctx context.Context, code, state string) (*services.OAuthToken, error) {
-	return &services.OAuthToken{
-		AccessToken: "test_token",
-		TokenType:   "Bearer",
-	}, nil
-}
-
-func (m *MockGitHubAuthService) RevokeOAuthToken(ctx context.Context, token string) error {
-	return nil
-}
-
 func TestNewAuthController(t *testing.T) {
 	userRepo := NewMockUserRepository()
 	authSvc := &MockAuthService{}
@@ -275,7 +221,7 @@ func TestNewAuthController(t *testing.T) {
 	validatePermUC := auth.NewValidatePermissionUseCase(authSvc)
 	presenter := &MockAuthPresenter{}
 
-	controller := NewAuthController(authenticateUC, validateUC, nil, validatePermUC, presenter)
+	controller := NewAuthController(authenticateUC, validateUC, validatePermUC, presenter)
 
 	assert.NotNil(t, controller)
 }
@@ -289,7 +235,7 @@ func TestAuthController_Login_Success(t *testing.T) {
 	validateUC := auth.NewValidateAPIKeyUseCase(userRepo, authSvc)
 	validatePermUC := auth.NewValidatePermissionUseCase(authSvc)
 
-	controller := NewAuthController(authenticateUC, validateUC, nil, validatePermUC, presenter)
+	controller := NewAuthController(authenticateUC, validateUC, validatePermUC, presenter)
 
 	reqBody := LoginRequest{
 		Type:     "password",
@@ -317,7 +263,7 @@ func TestAuthController_Login_InvalidRequestBody(t *testing.T) {
 	validateUC := auth.NewValidateAPIKeyUseCase(userRepo, authSvc)
 	validatePermUC := auth.NewValidatePermissionUseCase(authSvc)
 
-	controller := NewAuthController(authenticateUC, validateUC, nil, validatePermUC, presenter)
+	controller := NewAuthController(authenticateUC, validateUC, validatePermUC, presenter)
 
 	req := httptest.NewRequest(http.MethodPost, "/auth/login", bytes.NewReader([]byte("invalid json")))
 	req.Header.Set("Content-Type", "application/json")
@@ -342,7 +288,7 @@ func TestAuthController_Login_AuthenticationFailed(t *testing.T) {
 	validateUC := auth.NewValidateAPIKeyUseCase(userRepo, authSvc)
 	validatePermUC := auth.NewValidatePermissionUseCase(authSvc)
 
-	controller := NewAuthController(authenticateUC, validateUC, nil, validatePermUC, presenter)
+	controller := NewAuthController(authenticateUC, validateUC, validatePermUC, presenter)
 
 	reqBody := LoginRequest{
 		Type:     "password",
@@ -361,57 +307,6 @@ func TestAuthController_Login_AuthenticationFailed(t *testing.T) {
 	assert.Equal(t, "authentication failed", presenter.lastError)
 }
 
-func TestAuthController_GitHubLogin_Success(t *testing.T) {
-	userRepo := NewMockUserRepository()
-	authSvc := &MockAuthService{}
-	ghAuthSvc := &MockGitHubAuthService{}
-	presenter := &MockAuthPresenter{}
-
-	authenticateUC := auth.NewAuthenticateUserUseCase(userRepo, authSvc)
-	validateUC := auth.NewValidateAPIKeyUseCase(userRepo, authSvc)
-	ghAuthenticateUC := auth.NewGitHubAuthenticateUseCase(userRepo, authSvc, ghAuthSvc)
-	validatePermUC := auth.NewValidatePermissionUseCase(authSvc)
-
-	controller := NewAuthController(authenticateUC, validateUC, ghAuthenticateUC, validatePermUC, presenter)
-
-	reqBody := GitHubLoginRequest{
-		Token: "gh_test_token",
-	}
-	body, _ := json.Marshal(reqBody)
-
-	req := httptest.NewRequest(http.MethodPost, "/auth/github", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	controller.GitHubLogin(w, req)
-
-	assert.Equal(t, http.StatusOK, w.Code)
-	assert.NotNil(t, presenter.ghAuthResponse)
-}
-
-func TestAuthController_GitHubLogin_InvalidRequestBody(t *testing.T) {
-	userRepo := NewMockUserRepository()
-	authSvc := &MockAuthService{}
-	ghAuthSvc := &MockGitHubAuthService{}
-	presenter := &MockAuthPresenter{}
-
-	authenticateUC := auth.NewAuthenticateUserUseCase(userRepo, authSvc)
-	validateUC := auth.NewValidateAPIKeyUseCase(userRepo, authSvc)
-	ghAuthenticateUC := auth.NewGitHubAuthenticateUseCase(userRepo, authSvc, ghAuthSvc)
-	validatePermUC := auth.NewValidatePermissionUseCase(authSvc)
-
-	controller := NewAuthController(authenticateUC, validateUC, ghAuthenticateUC, validatePermUC, presenter)
-
-	req := httptest.NewRequest(http.MethodPost, "/auth/github", bytes.NewReader([]byte("invalid")))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	controller.GitHubLogin(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-	assert.Equal(t, "invalid request body", presenter.lastError)
-}
-
 func TestAuthController_ValidateAPIKey_Success(t *testing.T) {
 	userRepo := NewMockUserRepository()
 	authSvc := &MockAuthService{}
@@ -421,7 +316,7 @@ func TestAuthController_ValidateAPIKey_Success(t *testing.T) {
 	validateUC := auth.NewValidateAPIKeyUseCase(userRepo, authSvc)
 	validatePermUC := auth.NewValidatePermissionUseCase(authSvc)
 
-	controller := NewAuthController(authenticateUC, validateUC, nil, validatePermUC, presenter)
+	controller := NewAuthController(authenticateUC, validateUC, validatePermUC, presenter)
 
 	req := httptest.NewRequest(http.MethodPost, "/auth/validate", nil)
 	req.Header.Set("Authorization", "Bearer test_api_key")
@@ -442,7 +337,7 @@ func TestAuthController_ValidateAPIKey_MissingAPIKey(t *testing.T) {
 	validateUC := auth.NewValidateAPIKeyUseCase(userRepo, authSvc)
 	validatePermUC := auth.NewValidatePermissionUseCase(authSvc)
 
-	controller := NewAuthController(authenticateUC, validateUC, nil, validatePermUC, presenter)
+	controller := NewAuthController(authenticateUC, validateUC, validatePermUC, presenter)
 
 	req := httptest.NewRequest(http.MethodPost, "/auth/validate", nil)
 	w := httptest.NewRecorder()
@@ -462,7 +357,7 @@ func TestAuthController_Logout(t *testing.T) {
 	validateUC := auth.NewValidateAPIKeyUseCase(userRepo, authSvc)
 	validatePermUC := auth.NewValidatePermissionUseCase(authSvc)
 
-	controller := NewAuthController(authenticateUC, validateUC, nil, validatePermUC, presenter)
+	controller := NewAuthController(authenticateUC, validateUC, validatePermUC, presenter)
 
 	req := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
 	w := httptest.NewRecorder()

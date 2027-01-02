@@ -13,7 +13,6 @@ import (
 type AuthController struct {
 	authenticateUserUC   *auth.AuthenticateUserUseCase
 	validateAPIKeyUC     *auth.ValidateAPIKeyUseCase
-	githubAuthenticateUC *auth.GitHubAuthenticateUseCase
 	validatePermissionUC *auth.ValidatePermissionUseCase
 	authPresenter        presenters.AuthPresenter
 }
@@ -22,14 +21,12 @@ type AuthController struct {
 func NewAuthController(
 	authenticateUserUC *auth.AuthenticateUserUseCase,
 	validateAPIKeyUC *auth.ValidateAPIKeyUseCase,
-	githubAuthenticateUC *auth.GitHubAuthenticateUseCase,
 	validatePermissionUC *auth.ValidatePermissionUseCase,
 	authPresenter presenters.AuthPresenter,
 ) *AuthController {
 	return &AuthController{
 		authenticateUserUC:   authenticateUserUC,
 		validateAPIKeyUC:     validateAPIKeyUC,
-		githubAuthenticateUC: githubAuthenticateUC,
 		validatePermissionUC: validatePermissionUC,
 		authPresenter:        authPresenter,
 	}
@@ -42,11 +39,6 @@ type LoginRequest struct {
 	Password string `json:"password,omitempty"`
 	Token    string `json:"token,omitempty"`
 	APIKey   string `json:"api_key,omitempty"`
-}
-
-// GitHubLoginRequest represents the HTTP request for GitHub login
-type GitHubLoginRequest struct {
-	Token string `json:"token"`
 }
 
 // Login handles POST /auth/login
@@ -82,32 +74,6 @@ func (c *AuthController) Login(w http.ResponseWriter, r *http.Request) {
 
 	// Present response
 	c.authPresenter.PresentAuthentication(w, response)
-}
-
-// GitHubLogin handles POST /auth/github
-func (c *AuthController) GitHubLogin(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
-	// Parse request body
-	var req GitHubLoginRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.authPresenter.PresentError(w, "invalid request body", http.StatusBadRequest)
-		return
-	}
-
-	// Execute use case
-	ucReq := &auth.GitHubAuthenticateRequest{
-		Token: req.Token,
-	}
-
-	response, err := c.githubAuthenticateUC.Execute(ctx, ucReq)
-	if err != nil {
-		c.authPresenter.PresentError(w, "GitHub authentication failed", http.StatusUnauthorized)
-		return
-	}
-
-	// Present response
-	c.authPresenter.PresentGitHubAuthentication(w, response)
 }
 
 // ValidateAPIKey handles POST /auth/validate

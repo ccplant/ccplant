@@ -30,6 +30,7 @@ export type AuthCookiePayload =
   | {
       version: typeof AUTH_COOKIE_VERSION;
       type: 'github_oauth';
+      legacy_github_token?: true;
       session_id: string;
       access_token: string;
     };
@@ -127,6 +128,27 @@ export function encryptApiKey(apiKey: string): string {
   });
 }
 
+// Only an explicit compatibility response can opt in to storing provider credentials.
+const browserToken = /^ccp-session-v1\.[A-Za-z0-9_-]{43}$/
+
+const legacyGitHubToken = /^(?:gh[pous]_|github_pat_|ccp-gh-v1\.).+$/;
+
+export function encryptGitHubSession(sessionId: string, token: string, legacy = false): string {
+  if (legacy && legacyGitHubToken.test(token) && sessionId && !sessionId.startsWith('login-')) {
+    return encryptAuthCookie({
+      version: AUTH_COOKIE_VERSION,
+      type: 'github_oauth',
+      legacy_github_token: true,
+      session_id: sessionId,
+      access_token: token,
+    });
+  }
+  if (!/^login-[a-f0-9]{64}$/.test(sessionId) || !browserToken.test(token)) {
+    throw new Error('Expected a ccplant browser session');
+  }
+  return encryptOAuthSession(sessionId, token);
+}
+
 export function encryptOAuthSession(sessionId: string, accessToken: string): string {
   return encryptAuthCookie({
     version: AUTH_COOKIE_VERSION,
@@ -182,6 +204,8 @@ export async function getAuthSessionFromCookie(): Promise<AuthCookiePayload | nu
       return null;
     }
 
+    // Older OAuth cookies have no mode marker. The API decides whether
+    // their credential is still valid under the current authentication mode.
     return decryptAuthCookie(encryptedCookie);
   } catch (error) {
     console.error('Failed to decrypt authentication cookie:', error);

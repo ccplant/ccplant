@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import {
   AUTH_COOKIE_NAME,
   AUTH_COOKIE_OPTIONS,
-  encryptOAuthSession,
+  encryptGitHubSession,
 } from '@/lib/cookie-auth'
 import { getPublicBaseUrl, getPublicUrl } from '@/lib/public-url'
 import { getRequestBackendBaseUrl } from '@/lib/server-backend-url'
@@ -43,7 +43,7 @@ export async function GET(request: NextRequest) {
 
     const backendBaseUrl = await getRequestBackendBaseUrl(request.nextUrl.hostname)
     const connectionLogin = cookies.get('oauth_connection_login')?.value === '1'
-    const callbackUrl = new URL(`${backendBaseUrl}${connectionLogin ? '/oauth/github-connections/callback' : '/oauth/callback'}`)
+    const callbackUrl = new URL(`${backendBaseUrl}${connectionLogin ? '/auth/github-connections/callback' : '/oauth/callback'}`)
     callbackUrl.searchParams.set('code', code)
     callbackUrl.searchParams.set('state', state)
     const response = await fetch(callbackUrl, {
@@ -76,7 +76,7 @@ export async function GET(request: NextRequest) {
     const redirectResponse = NextResponse.redirect(new URL('/chats', redirectUrl))
     redirectResponse.cookies.set(
       AUTH_COOKIE_NAME,
-      encryptOAuthSession(data.session_id, data.access_token),
+      encryptGitHubSession(data.session_id, data.access_token, data.legacy_github_token === true),
       AUTH_COOKIE_OPTIONS,
     )
     redirectResponse.cookies.set('oauth_state', '', {

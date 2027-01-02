@@ -105,6 +105,7 @@ spec:
               {{- end }}
             {{- end }}
             - {name: AGENTAPI_AUTH_GITHUB_ENABLED, value: {{ .Values.config.auth.github.enabled | quote }}}
+            - {name: AGENTAPI_AUTH_GITHUB_ALLOW_LEGACY_TOKENS, value: {{ .Values.config.auth.github.allowLegacyTokens | quote }}}
             - {name: AGENTAPI_AUTH_GITHUB_BASE_URL, value: {{ .Values.config.auth.github.baseUrl | quote }}}
             - {name: AGENTAPI_AUTH_GITHUB_TOKEN_HEADER, value: {{ .Values.config.auth.github.tokenHeader | quote }}}
             - {name: AGENTAPI_AUTH_GITHUB_OAUTH_CLIENT_ID, value: {{ $oauth.clientId | quote }}}
@@ -141,7 +142,9 @@ spec:
               valueFrom: {secretKeyRef: {name: {{ . | quote }}, key: {{ $.Values.config.vapid.privateKeyRef.key | quote }}}}
             {{- end }}
             {{- range concat (.Values.env | default list) ($api.env | default list) }}
+            {{- if ne .name "AGENTAPI_AUTH_GITHUB_ALLOW_LEGACY_TOKENS" }}
             {{- toYaml (list .) | nindent 12 }}
+            {{- end }}
             {{- end }}
           {{- with $authConfigSecretRef.name }}
           volumeMounts:

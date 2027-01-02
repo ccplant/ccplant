@@ -6,8 +6,13 @@ import {
   decryptAuthCookie,
   encryptApiKey,
   encryptOAuthSession,
+  encryptGitHubSession,
+  getApiKeyFromCookie,
   renewApiKeyCookie,
 } from '../cookie-auth'
+
+const getCookie = vi.hoisted(() => vi.fn())
+vi.mock('next/headers', () => ({ cookies: async () => ({ get: getCookie }) }))
 
 describe('versioned authentication cookie', () => {
   const cookieGet = vi.fn()
@@ -46,6 +51,31 @@ describe('versioned authentication cookie', () => {
       session_id: 'session-123',
       access_token: 'github-access-token',
     })
+  })
+
+  it('forwards only the ccplant token after GitHub login', async () => {
+    const token = 'ccp-session-v1.' + 'A'.repeat(43)
+    const id = 'login-' + 'a'.repeat(64)
+    getCookie.mockReturnValue({ value: encryptGitHubSession(id, token) })
+    expect(await getApiKeyFromCookie()).toBe(token)
+    expect(() => encryptGitHubSession(id, 'gho_provider')).toThrow()
+  })
+
+  it.each(['gho_old', 'ghp_old', 'github_pat_old', 'ccp-gh-v1.old', 'opaque-legacy-token'])('preserves an existing %s cookie across upgrades', async token => {
+    getCookie.mockReturnValue({ value: encryptOAuthSession('old-session', token) })
+    expect(await getApiKeyFromCookie()).toBe(token)
+  })
+
+  it.each(['gho_example', 'ccp-gh-v1.example'])('accepts legacy login for %s', async token => {
+    getCookie.mockReturnValue({ value: encryptGitHubSession('legacy', token, true) })
+    expect(await getApiKeyFromCookie()).toBe(token)
+    expect(() => encryptGitHubSession('legacy', token)).toThrow()
+  })
+
+  it('keeps existing Google login API keys', async () => {
+    const key = 'a'.repeat(64)
+    getCookie.mockReturnValue({ value: encryptOAuthSession('google', key) })
+    expect(await getApiKeyFromCookie()).toBe(key)
   })
 
   it('rejects tampered ciphertext', () => {

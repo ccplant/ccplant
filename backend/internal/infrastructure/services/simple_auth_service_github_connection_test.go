@@ -4,7 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"sync"
+
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,69 +16,18 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 )
 
-type staticGitHubConnectionCredentialResolver struct {
-	credential *auth.GitHubConnectionCredential
-}
-
-type staticGitHubMembershipResolver struct{}
-
-func (staticGitHubMembershipResolver) ResolveTeamMemberships(context.Context, string) ([]auth.GitHubTeamMembership, bool, error) {
-	return nil, false, nil
-}
-
-func (staticGitHubMembershipResolver) ResolveApplicationUserForExternalIdentity(context.Context, string, int64) (string, string, error) {
-	return "user-1", "principal-1", nil
-}
-
-func (r staticGitHubConnectionCredentialResolver) ResolveGitHubConnectionCredential(context.Context, string) (*auth.GitHubConnectionCredential, error) {
-	return r.credential, nil
-}
-
-func TestGitHubConnectionAuthenticationCoalescesConcurrentRequests(t *testing.T) {
-	var userRequests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/user" {
-			http.NotFound(w, r)
-			return
-		}
-		userRequests.Add(1)
-		time.Sleep(50 * time.Millisecond)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"login":"octocat","id":1,"name":"Octo Cat"}`))
-	}))
+func TestGitHubCredentialsDoNotAuthenticateAPIRequests(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1) }))
 	defer server.Close()
-
 	svc := NewSimpleAuthService()
-	svc.SetGitHubAuthConfig(&config.GitHubAuthConfig{
-		Enabled:     true,
-		UserMapping: config.GitHubUserMapping{AllowUsersWithoutTeam: true},
-	})
-	svc.SetGitHubConnectionCredentialResolver(staticGitHubConnectionCredentialResolver{
-		credential: &auth.GitHubConnectionCredential{ConnectionID: "github-main", APIURL: server.URL, AccessToken: "token"},
-	})
-	svc.SetGitHubMembershipResolver(staticGitHubMembershipResolver{})
-	credential, err := auth.SealGitHubConnectionCredential("github-main", "token", "secret")
-	require.NoError(t, err)
-
-	const requestCount = 8
-	errs := make(chan error, requestCount)
-	var wg sync.WaitGroup
-	for range requestCount {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, authErr := svc.AuthenticateUser(context.Background(), &services.Credentials{
-				Type: services.CredentialTypeToken, Token: credential,
-			})
-			errs <- authErr
-		}()
+	svc.SetGitHubAuthConfig(&config.GitHubAuthConfig{Enabled: true, BaseURL: server.URL})
+	const sealed = "ccp-gh-v1.Z2l0aHVi.cHJvdmlkZXItdG9rZW4.HxNbdSvQp1N-mJTIYn_sB_VlisPuLZKWbM4w3pGP3ss"
+	for _, token := range []string{"provider-token", sealed} {
+		_, err := svc.AuthenticateUser(t.Context(), &services.Credentials{Type: services.CredentialTypeToken, Token: token})
+		require.Error(t, err)
 	}
-	wg.Wait()
-	close(errs)
-	for authErr := range errs {
-		require.NoError(t, authErr)
-	}
-	require.Equal(t, int32(1), userRequests.Load())
+	require.Zero(t, calls.Load())
 }
 
 // Hold one database lookup open while a second request authenticates the
@@ -107,25 +56,12 @@ func (r *blockingGitHubTeamRepository) ListRelevant(ctx context.Context, _ []ent
 }
 
 func TestGitHubAuthenticationDoesNotSerializeMembershipLookups(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/user" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"login":"octocat","id":1}`))
-	}))
-	defer server.Close()
-
 	for _, tc := range []struct {
 		name     string
 		existing bool
 	}{{"new user", false}, {"existing user", true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := NewSimpleAuthService()
-			svc.SetGitHubAuthConfig(&config.GitHubAuthConfig{
-				BaseURL: server.URL, Enabled: true, UserMapping: config.GitHubUserMapping{AllowUsersWithoutTeam: true},
-			})
 			if tc.existing {
 				svc.AddUser(entities.NewUser("octocat", entities.UserTypeRegular, "octocat"))
 			}
@@ -141,7 +77,7 @@ func TestGitHubAuthenticationDoesNotSerializeMembershipLookups(t *testing.T) {
 			start := func() <-chan result {
 				done := make(chan result, 1)
 				go func() {
-					user, err := svc.AuthenticateUser(ctx, &services.Credentials{Type: services.CredentialTypeToken, Token: "token"})
+					user, err := svc.GitHubSessionUser(ctx, &auth.UserContext{UserID: "octocat", GitHubUser: &auth.GitHubUserInfo{Login: "octocat", ID: 1}})
 					done <- result{user, err}
 				}()
 				return done
@@ -171,14 +107,12 @@ func TestGitHubAuthenticationDoesNotSerializeMembershipLookups(t *testing.T) {
 			require.Equal(t, int32(2), repo.calls.Load())
 
 			stored := svc.users["octocat"]
-			require.NotNil(t, stored)
-			require.NotContains(t, stored.Permissions(), entities.PermissionAdmin)
-			require.False(t, stored.IsMemberOfTeam("old-team"))
 			if tc.existing {
+				require.NotNil(t, stored)
 				require.Nil(t, stored.GitHubInfo())
+				require.NotContains(t, stored.Permissions(), entities.PermissionAdmin)
 			} else {
-				require.True(t, stored.IsMemberOfTeam("fresh-team"))
-				require.Empty(t, stored.GitHubInfo().Teams())
+				require.Nil(t, stored)
 			}
 		})
 	}

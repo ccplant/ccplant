@@ -5,7 +5,7 @@
 ## 目次
 
 1. [前提条件](#前提条件)
-2. [GitHub Personal Access Token の作成](#github-personal-access-token-の作成)
+2. [ブラウザログインと移行](#ブラウザログインと移行)
 3. [設定ファイルの作成](#設定ファイルの作成)
 4. [認証方式の選択](#認証方式の選択)
 5. [チーム・組織ベースの権限設定](#チーム組織ベースの権限設定)
@@ -61,25 +61,20 @@ HTTP または HTTPS の絶対 URL を指定し、ユーザー情報・クエリ
 - 組織のメンバーシップ（チームベース権限を使用する場合）
 - agentapi-proxy v1.x 以降
 
-## GitHub Personal Access Token の作成
+## ブラウザログインと移行
 
-### GitHub.com の場合
+既定では GitHub Token による API 認証と既存のブラウザ Cookie を引き続き使用できます。エージェントからの GitHub Token による直接認証を防ぐには、新方式を有効にしてください。
 
-1. GitHub.com にログインします
-2. **Settings** → **Developer settings** → **Personal access tokens** → **Tokens (classic)** に移動
-3. **Generate new token** → **Generate new token (classic)** をクリック
-4. 以下の権限を選択します：
-   - `read:user` - ユーザー情報の読み取り
-   - `read:org` - 組織情報の読み取り
-   - `read:team` - チーム情報の読み取り (private organization の場合)
-5. **Generate token** をクリック
-6. 生成されたトークンをコピーして安全に保存します
+API サーバーで環境変数 `AGENTAPI_AUTH_GITHUB_ALLOW_LEGACY_TOKENS` を設定し、全レプリカを再起動します。フロントエンドの環境変数は不要です。GitHub 認証自体は `AGENTAPI_AUTH_GITHUB_ENABLED=true` が前提です。
 
-### GitHub Enterprise Server の場合
+| 値 | 新規ブラウザログイン | GitHub Token による直接認証 |
+| --- | --- | --- |
+| 未設定または `true`（既定） | 旧方式の GitHub 認証情報を暗号化 Cookie に保存 | 許可 |
+| `false` | ccplant API Token を発行し、GitHub API には Connection を使用 | 拒否 |
 
-1. GHES インスタンスにログインします
-2. **Settings** → **Developer settings** → **Personal access tokens** に移動
-3. 上記と同様の権限でトークンを作成します
+新方式では組み込み OAuth でも Connection 用の暗号化対応ストレージが必要です。OAuth コールバックは code と state を検証し、GitHub のアクセストークンを Connection に保存します。レスポンスの access_token は有効期間 24 時間の ccplant API トークンです。ログアウトするとそのブラウザのセッションが失効します。
+
+新方式への切り替え後、旧 Cookie の利用者は同じ GitHub アカウントで再ログインしてください。CLI や自動化では ccplant API トークンを使用してください。既存の ccplant API トークンはどちらの方式でも使えます。
 
 ## 設定ファイルの作成
 
@@ -92,7 +87,6 @@ HTTP または HTTPS の絶対 URL を指定し、ユーザー情報・クエリ
     "github": {
       "enabled": true,
       "base_url": "https://api.github.com",
-      "token_header": "Authorization",
       "user_mapping": {
         "default_role": "guest",
         "default_permissions": ["read"],
@@ -138,7 +132,6 @@ ID は proxy の `auth.github.base_url` が指す GitHub API のアカウント�
     "github": {
       "enabled": true,
       "base_url": "https://github.enterprise.com/api/v3",
-      "token_header": "Authorization",
       "user_mapping": {
         "default_role": "employee",
         "default_permissions": ["read"],
@@ -168,7 +161,6 @@ ID は proxy の `auth.github.base_url` が指す GitHub API のアカウント�
     "github": {
       "enabled": true,
       "base_url": "https://api.github.com",
-      "token_header": "Authorization",
       "user_mapping": {
         "default_role": "user",
         "default_permissions": ["read"],
@@ -249,71 +241,11 @@ ID は proxy の `auth.github.base_url` が指す GitHub API のアカウント�
 
 ### APIリクエストでの認証
 
-#### Bearer Token形式
-```bash
-curl -H "Authorization: Bearer ghp_xxxxxxxxxxxx" \
-     https://your-proxy.com/api/sessions
-```
+ccplant の API トークンを Bearer または X-API-Key ヘッダーに指定します。
 
-#### Token形式
-```bash
-curl -H "Authorization: token ghp_xxxxxxxxxxxx" \
-     https://your-proxy.com/api/sessions
-```
+    curl -H "Authorization: Bearer $CCPLANT_API_TOKEN" "$CCPLANT_URL/user/info"
 
-### プログラムでの使用
-
-#### JavaScript/Node.js
-```javascript
-const headers = {
-  'Authorization': `Bearer ${process.env.GITHUB_TOKEN}`,
-  'Content-Type': 'application/json'
-};
-
-fetch('https://your-proxy.com/api/sessions', { headers })
-  .then(response => response.json())
-  .then(data => console.log(data));
-```
-
-#### Python
-```python
-import os
-import requests
-
-headers = {
-    'Authorization': f'Bearer {os.environ["GITHUB_TOKEN"]}',
-    'Content-Type': 'application/json'
-}
-
-response = requests.get('https://your-proxy.com/api/sessions', headers=headers)
-print(response.json())
-```
-
-#### Go
-```go
-package main
-
-import (
-    "fmt"
-    "net/http"
-    "os"
-)
-
-func main() {
-    client := &http.Client{}
-    req, _ := http.NewRequest("GET", "https://your-proxy.com/api/sessions", nil)
-    req.Header.Set("Authorization", "Bearer "+os.Getenv("GITHUB_TOKEN"))
-    
-    resp, err := client.Do(req)
-    if err != nil {
-        fmt.Printf("Error: %v\n", err)
-        return
-    }
-    defer resp.Body.Close()
-    
-    fmt.Printf("Status: %s\n", resp.Status)
-}
-```
+個人セッションの作成・再開には指定された Connection を使います。ブラウザログインの認可情報を利用する場合も Connection から取得します。チームセッションには個人ログインのトークンを引き継ぎません。
 
 ## トラブルシューティング
 
@@ -323,8 +255,7 @@ func main() {
 
 **原因と対処法**:
 - **無効なトークン**: トークンが正しいか、期限切れでないか確認
-- **権限不足**: トークンに必要な権限（`read:user`, `read:org`, `read:team`）があるか確認
-- **ヘッダー形式**: `Authorization: Bearer <token>` または `Authorization: token <token>` の形式で送信しているか確認
+- GitHub のトークンを直接送信していないか、ログインに使った Connection が有効か確認
 
 #### 2. 権限不足 (403 Forbidden)
 

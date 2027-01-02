@@ -348,7 +348,6 @@ graph TB
 graph TB
     subgraph "Service Ports (usecases/ports/services/)"
         AuthSvc[AuthService]
-        GitHubAuthSvc[GitHubAuthService]
         ProxySvc[ProxyService]
         EncryptionSvc[EncryptionService]
         CredSyncer[CredentialsSecretSyncer]
@@ -383,7 +382,6 @@ graph TB
     K8sMarketplaceSyncer --> K8S2
 
     style AuthSvc fill:#fff4e1
-    style GitHubAuthSvc fill:#fff4e1
     style ProxySvc fill:#fff4e1
     style EncryptionSvc fill:#fff4e1
 ```
@@ -395,7 +393,6 @@ graph TB
     subgraph "Use Cases (usecases/)"
         AuthenticateUserUC[AuthenticateUserUseCase]
         ValidateAPIKeyUC[ValidateAPIKeyUseCase]
-        GitHubAuthUC[GitHubAuthenticateUseCase]
         ValidatePermissionUC[ValidatePermissionUseCase]
         SessionUC[SessionUseCase]
         ShareUC[ShareUseCase]
@@ -403,7 +400,6 @@ graph TB
 
     subgraph "Ports"
         AuthSvc2[AuthService]
-        GitHubAuthSvc2[GitHubAuthService]
         UserRepo2[UserRepository]
         SessionMgr2[SessionManager]
         ShareRepo2[ShareRepository]
@@ -412,8 +408,6 @@ graph TB
     AuthenticateUserUC --> AuthSvc2
     AuthenticateUserUC --> UserRepo2
     ValidateAPIKeyUC --> AuthSvc2
-    GitHubAuthUC --> GitHubAuthSvc2
-    GitHubAuthUC --> UserRepo2
     ValidatePermissionUC --> UserRepo2
     SessionUC --> SessionMgr2
     ShareUC --> ShareRepo2
@@ -421,7 +415,6 @@ graph TB
 
     style AuthenticateUserUC fill:#e1f5ff
     style ValidateAPIKeyUC fill:#e1f5ff
-    style GitHubAuthUC fill:#e1f5ff
     style ValidatePermissionUC fill:#e1f5ff
     style SessionUC fill:#e1f5ff
     style ShareUC fill:#e1f5ff
@@ -468,14 +461,12 @@ graph TB
         subgraph "Services"
             CAuthService[AuthService]
             CProxyService[ProxyService]
-            CGitHubAuthService[GitHubAuthService]
             CEncryptionService[EncryptionService]
         end
 
         subgraph "Use Cases"
             CAuthenticateUserUC[AuthenticateUserUC]
             CValidateAPIKeyUC[ValidateAPIKeyUC]
-            CGitHubAuthenticateUC[GitHubAuthenticateUC]
             CValidatePermissionUC[ValidatePermissionUC]
         end
 
@@ -499,13 +490,11 @@ graph TB
     Step6 --> CAuthMiddleware
 
     CAuthController --> CAuthenticateUserUC
-    CAuthController --> CGitHubAuthenticateUC
     CAuthController --> CValidateAPIKeyUC
     CAuthMiddleware --> CValidatePermissionUC
 
     CAuthenticateUserUC --> CAuthService
     CAuthenticateUserUC --> CUserRepo
-    CGitHubAuthenticateUC --> CGitHubAuthService
 
     style Container fill:#f5e1ff
     style Step1 fill:#e1ffe1
@@ -615,58 +604,32 @@ sequenceDiagram
 
 ### 6.3 GitHub OAuth 認証フロー
 
+以下は `AGENTAPI_AUTH_GITHUB_ALLOW_LEGACY_TOKENS=false` の場合です。既定では従来の GitHub Token 認証を使用します。
+
 ```mermaid
 sequenceDiagram
-    participant User as User (Browser)
-    participant Proxy as agentapi-proxy
+    participant User as Browser
+    participant Web as Frontend
+    participant Proxy as ccplant API
     participant GitHub as GitHub OAuth
-    participant Controller as AuthController
-    participant UseCase as GitHubAuthenticateUseCase
-    participant GitHubAuthSvc as GitHubAuthService
-    participant UserRepo as UserRepository
+    participant Connection as GitHub Connection
 
-    User->>Proxy: GET /auth/github
-    activate Proxy
-    Proxy->>GitHubAuthSvc: GenerateOAuthURL()
-    GitHubAuthSvc-->>Proxy: OAuth URL
-    Proxy-->>User: 302 Redirect to GitHub
-    deactivate Proxy
-
-    User->>GitHub: Authorize app
-    GitHub-->>User: 302 Redirect to callback
-
-    User->>Proxy: GET /auth/github/callback?code=xxx
-    activate Proxy
-    Proxy->>Controller: HandleCallback(code)
-    activate Controller
-
-    Controller->>UseCase: Authenticate(ctx, code)
-    activate UseCase
-
-    UseCase->>GitHubAuthSvc: ExchangeCodeForToken(ctx, code)
-    activate GitHubAuthSvc
-    GitHubAuthSvc->>GitHub: POST /login/oauth/access_token
-    GitHub-->>GitHubAuthSvc: access_token
-    deactivate GitHubAuthSvc
-
-    UseCase->>GitHubAuthSvc: GetUserInfo(ctx, token)
-    activate GitHubAuthSvc
-    GitHubAuthSvc->>GitHub: GET /user
-    GitHub-->>GitHubAuthSvc: User data
-    deactivate GitHubAuthSvc
-
-    UseCase->>UserRepo: FindByGitHubID(ctx, githubID)
-    activate UserRepo
-    UserRepo-->>UseCase: User (or create new)
-    deactivate UserRepo
-
-    UseCase-->>Controller: User, Token
-    deactivate UseCase
-
-    Controller->>Controller: Set session cookie
-    Controller-->>User: 302 Redirect to dashboard
-    deactivate Controller
-    deactivate Proxy
+    User->>GitHub: ログインを承認
+    GitHub-->>User: code と state 付きでリダイレクト
+    User->>Web: OAuth コールバック
+    Web->>Proxy: 検証済みの state と code
+    Proxy->>GitHub: 認可コードを交換し本人を確認
+    GitHub-->>Proxy: GitHub の認可情報
+    Proxy->>Connection: 既存のユーザーと対応づけて保存
+    Proxy-->>Web: ccplant API トークンとセッション ID
+    Web-->>User: 暗号化した HttpOnly Cookie
+    User->>Web: API リクエスト
+    Web->>Proxy: ccplant API トークン
+    Proxy->>Connection: ログイン時の紐づけを確認
+    opt GitHub API の利用が必要な場合
+        Proxy->>Connection: 利用権限を確認して最新の認可情報を取得
+        Proxy->>GitHub: GitHub API リクエスト
+    end
 ```
 
 ### 6.4 通知送信フロー
