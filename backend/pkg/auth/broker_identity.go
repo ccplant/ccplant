@@ -19,6 +19,7 @@ const brokerIdentityPrefix = "broker:v1."
 
 type brokerIdentity struct {
 	StorageWrite map[string]bool `json:",omitempty"`
+	Team         string          `json:",omitempty"`
 	Owner        entities.UserID
 	Session      string
 	ControlHash  [32]byte
@@ -34,13 +35,21 @@ func SessionBrokerIdentity(secret, session, owner, control string, storageWrite 
 	return signBrokerIdentity(secret, brokerIdentity{Owner: entities.UserID(owner), Session: session, ControlHash: sha256.Sum256([]byte(control)), StorageWrite: storageWrite})
 }
 
+// TeamBrokerIdentity binds the team principal to one session and role snapshot.
+func TeamBrokerIdentity(secret, session, team, control string, storageWrite map[string]bool) string {
+	if team == "" || session == "" || control == "" {
+		return ""
+	}
+	return signBrokerIdentity(secret, brokerIdentity{Team: team, Session: session, ControlHash: sha256.Sum256([]byte(control)), StorageWrite: storageWrite})
+}
+
 // SciaIdentity only permits the identity lookup used by SCIA.
 func SciaIdentity(secret, owner string) string {
 	return signBrokerIdentity(secret, brokerIdentity{Owner: entities.UserID(owner), Expires: time.Now().Add(24 * time.Hour).Unix()})
 }
 
 func signBrokerIdentity(secret string, claims brokerIdentity) string {
-	if secret == "" || claims.Owner == "" {
+	if secret == "" || (claims.Owner == "" && claims.Team == "") {
 		return ""
 	}
 	data, err := json.Marshal(claims)
@@ -59,7 +68,7 @@ func verifyBrokerIdentity(c echo.Context, secret, token string, service services
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(payload)
 	var claims brokerIdentity
-	if err != nil || json.Unmarshal(raw, &claims) != nil || claims.Owner == "" || (claims.Session == "" && claims.Expires <= time.Now().Unix()) {
+	if err != nil || json.Unmarshal(raw, &claims) != nil || (claims.Owner == "" && claims.Team == "") || (claims.Session == "" && claims.Expires <= time.Now().Unix()) {
 		return nil, echo.ErrUnauthorized
 	}
 	r := c.Request()
@@ -86,6 +95,28 @@ func verifyBrokerIdentity(c echo.Context, secret, token string, service services
 			return nil, echo.ErrForbidden
 		}
 		perms = entities.SessionBrokerPermissions()
+	}
+	if claims.Team != "" {
+		resolver, ok := service.(interface {
+			BrokerTeamAccount(context.Context, string, string) (*entities.ServiceAccount, error)
+		})
+		if !ok || claims.Session == "" {
+			return nil, echo.ErrUnauthorized
+		}
+		account, err := resolver.BrokerTeamAccount(r.Context(), claims.Team, claims.Session)
+		if err != nil || account == nil || account.TeamID() != claims.Team {
+			return nil, echo.ErrUnauthorized
+		}
+		user := entities.NewServiceAccountUser(account.UserID(), claims.Team, account.Permissions())
+		var allowed []entities.Permission
+		for _, permission := range perms {
+			if user.HasPermission(permission) {
+				allowed = append(allowed, permission)
+			}
+		}
+		user.SetPermissions(allowed)
+		user.MarkNamedAPIToken()
+		return user, nil
 	}
 	validator, ok := service.(interface {
 		ValidateBrokerOwner(context.Context, entities.UserID, string) error

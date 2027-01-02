@@ -112,3 +112,49 @@ func TestSessionBrokerIdentity(t *testing.T) {
 	_, err = check("/api-tokens", identity, "", "")
 	require.Error(t, err)
 }
+
+func TestTeamSessionBrokerIdentity(t *testing.T) {
+	manager := newTestBrokerManager(t)
+	manager.k8sConfig.ProvisionerToken = "fixture"
+	repo := newFakeTeamConfigRepo()
+	manager.teamConfigRepo = repo
+	service := NewSimpleAuthService()
+	service.SetTeamMembershipResolver(repo, nil)
+	_, account, err := service.CreateServiceAccountForTeam(context.Background(), "team", repo)
+	require.NoError(t, err)
+	req := &entities.RunServerRequest{UserID: "alice", Scope: entities.ScopeTeam, TeamID: "team"}
+	session := NewKubernetesSession("session", req, "deployment", "service", "volume", "test-ns", 9000, nil, nil)
+	sessions := &brokerSessionSource{session: session}
+	service.SetBrokerSessions(sessions, nil)
+	settings := manager.buildSessionSettings(context.Background(), session, req, nil)
+	require.NotContains(t, settings.Env, "AGENTAPI_KEY")
+	require.NotEmpty(t, settings.BrokerIdentity)
+	mounted, err := marshalMountedSessionSettings(settings)
+	require.NoError(t, err)
+	require.NotContains(t, string(mounted), account.APIKey())
+	require.NotContains(t, string(mounted), settings.BrokerIdentity)
+	check := func(key, control string) error {
+		r := httptest.NewRequest("GET", "/user/info", nil)
+		r.Header.Set("Authorization", "Bearer "+key)
+		r.Header.Set("X-CCPlant-Session-ID", session.ID())
+		r.Header.Set("X-CCPlant-Session-Control-Token", control)
+		c := echo.New().NewContext(r, httptest.NewRecorder())
+		c.SetPath("/user/info")
+		return auth.AuthMiddleware(manager.config, service)(func(c echo.Context) error {
+			user := auth.GetUserFromContext(c)
+			require.Equal(t, account.UserID(), user.ID())
+			require.Equal(t, "team", user.TeamID())
+			require.True(t, user.HasPermission(entities.PermissionSessionRead))
+			return nil
+		})(c)
+	}
+	control := settings.AuthorizedTeamCapabilityToken
+	require.NoError(t, check(settings.BrokerIdentity, control))
+	require.Error(t, check(settings.BrokerIdentity, ""))
+	require.Error(t, check(settings.BrokerIdentity, "changed"))
+	_, _, err = service.CreateServiceAccountForTeam(context.Background(), "other", repo)
+	require.NoError(t, err)
+	require.Error(t, check(auth.TeamBrokerIdentity("fixture", session.ID(), "other", control, nil), control))
+	sessions.session = nil
+	require.Error(t, check(settings.BrokerIdentity, control))
+}

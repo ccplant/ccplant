@@ -7971,10 +7971,6 @@ func (m *KubernetesSessionManager) buildSessionSettings(
 		if err != nil {
 			log.Printf("[K8S_SESSION] Team config not found for team %s in session settings: %v", req.TeamID, err)
 		} else {
-			if sa := teamConfig.ServiceAccount(); sa != nil {
-				env["AGENTAPI_KEY"] = sa.APIKey()
-				log.Printf("[K8S_SESSION] Added service account API key to session settings env for team %s", req.TeamID)
-			}
 			for k, v := range teamConfig.EnvVars() {
 				env[k] = v
 			}
@@ -8204,13 +8200,17 @@ fi`,
 		settings.Env[sessionsettings.ProxyEndpointEnv] = m.k8sConfig.ProvisionerProxyURL
 	}
 
-	if req.Scope == entities.ScopeUser || req.Scope == "" {
-		delete(settings.Env, "AGENTAPI_KEY")
+	delete(settings.Env, "AGENTAPI_KEY")
+	if req.Scope == entities.ScopeUser || req.Scope == "" || req.Scope == entities.ScopeTeam {
 		storageWrite := make(map[string]bool)
 		for _, attachment := range settings.Storages {
 			storageWrite[attachment.StorageID] = storageWrite[attachment.StorageID] || !attachment.ReadOnly
 		}
-		settings.BrokerIdentity = auth.SessionBrokerIdentity(m.k8sConfig.ProvisionerToken, session.id, req.UserID, settings.AuthorizedTeamCapabilityToken, storageWrite)
+		if req.Scope == entities.ScopeTeam {
+			settings.BrokerIdentity = auth.TeamBrokerIdentity(m.k8sConfig.ProvisionerToken, session.id, req.TeamID, settings.AuthorizedTeamCapabilityToken, storageWrite)
+		} else {
+			settings.BrokerIdentity = auth.SessionBrokerIdentity(m.k8sConfig.ProvisionerToken, session.id, req.UserID, settings.AuthorizedTeamCapabilityToken, storageWrite)
+		}
 	}
 	// Slack integration: embed SlackParams so the provisioner can launch
 	// acp-posts as a subprocess. This enables stock sessions (which have no
