@@ -497,6 +497,24 @@ it('keeps a legacy profile connection until migration is selected', async () => 
 })
 
 describe('SessionProfileEditor API token roles', () => {
+  it('adds a direct permission alongside a role and clears a permission-only selection', async () => {
+    const permission = 'session_profile:secret_detach'
+    const profile = { id: 'profile', name: 'API grants', scope: 'user' as const, created_at: '', updated_at: '', config: { api_token_roles: ['custom-read'] } }
+    const props = { section: 'runtime', onSuccess: vi.fn(), onClose: vi.fn() }
+    const { rerender } = render(<SessionProfileEditor {...props} editingProfile={profile} />)
+    fireEvent.change(screen.getByLabelText('個別権限を検索'), { target: { value: 'secret_detach' } })
+    fireEvent.click(screen.getByLabelText(/session_profile:secret_detach/))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1))
+    expect(mocks.update.mock.calls[0][1].config.api_token_roles).toEqual(['custom-read', permission])
+    rerender(<SessionProfileEditor {...props} editingProfile={{ ...profile, config: { api_token_roles: [permission] } }} />)
+    expect(screen.getByLabelText(/session_profile:secret_detach/)).toBeChecked()
+    fireEvent.click(screen.getByLabelText(/session_profile:secret_detach/))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(2))
+    expect(mocks.update.mock.calls[1][1].config.api_token_roles).toEqual([])
+  })
+
   it('saves a selected role and clears the final assigned role', async () => {
     const profile = { id: 'profile', name: 'API roles', scope: 'user' as const, created_at: '', updated_at: '', config: {} }
     const props = { section: 'runtime', onSuccess: vi.fn(), onClose: vi.fn() }

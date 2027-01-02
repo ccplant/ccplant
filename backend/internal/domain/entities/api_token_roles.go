@@ -107,6 +107,7 @@ var apiTokenResourceRoleCatalog = []apiTokenResourceRoles{
 		editor: []Permission{
 			PermissionSettingsSecretCreate, PermissionSettingsSecretUpdate, PermissionSettingsSecretValues,
 			PermissionSettingsSecretDelete, PermissionSettingsSecretUse,
+			PermissionProfileSecretDetach,
 		},
 	},
 	{
