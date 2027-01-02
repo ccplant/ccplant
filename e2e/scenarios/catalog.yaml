@@ -341,6 +341,13 @@ scenarios:
     package: ./scenarios/api
     test: TestSessionProfileWriteGrant
     timeout: 2m
+  - id: api.session.profile-environment-secret-removal
+    category: session
+    description: 一時 DB で Secret 割り当てが残った環境変数の削除と再取得を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestProfileEnvironmentSecretRemoval
+    timeout: 1m
   - id: api.session.profile-environment-removal
     category: session
     description: プロファイルの環境変数を一部削除、全件削除し、再取得して確認する

@@ -109,7 +109,11 @@ type CompatibleAPIProvider = keyof typeof compatibleAPILabels
 type KeyValuePair = { key: string; value: string }
 
 function editableEnvironmentKeys(config: SessionProfile['config']) {
-  const keys = config?.environment ? Object.keys(config.environment) : config?.environment_keys ?? []
+  const keys = [...new Set([
+    ...Object.keys(config?.environment ?? {}),
+    ...(config?.environment_keys ?? []),
+    ...(config?.secret_bindings ?? []).filter(binding => binding.kind === 'env').map(binding => binding.name),
+  ])]
   return keys.filter(key => key !== 'CODEX_MODEL' && key !== 'ANTHROPIC_MODEL')
 }
 
@@ -746,7 +750,7 @@ export default function SessionProfileEditor({
 
       const extraConfig = { ...editingProfile?.config }
       const parsedPiPackages = piPackages.split('\n').map(value => value.trim()).filter(Boolean)
-      for (const key of ['secret_bindings', 'settings_team_id', 'compatible_api_secret_id', 'compatible_api_secret_ids', 'codex_connection', 'claude_connection', 'pi_connection', 'environment', 'tags', 'pool', 'mcp_servers', 'params', 'sandbox_policy_id', 'session_ttl', 'unsynced_file_paths', 'source_session_profile_id', 'secret_ids', 'authorized_team_ids', 'api_token_roles', 'github_repositories', 'slack_posting', 'skills', 'pi_packages', 'files', 'repositories', 'command_wrapper_template', 'system_prompt', 'system_prompt_mode', 'session_state', 'acp_capabilities', 'policy_yaml'] as const) delete extraConfig[key]
+      for (const key of ['secret_bindings', 'settings_team_id', 'compatible_api_secret_id', 'compatible_api_secret_ids', 'codex_connection', 'claude_connection', 'pi_connection', 'environment', 'environment_keys', 'remove_environment_keys', 'tags', 'pool', 'mcp_servers', 'params', 'sandbox_policy_id', 'session_ttl', 'unsynced_file_paths', 'source_session_profile_id', 'secret_ids', 'authorized_team_ids', 'api_token_roles', 'github_repositories', 'slack_posting', 'skills', 'pi_packages', 'files', 'repositories', 'command_wrapper_template', 'system_prompt', 'system_prompt_mode', 'session_state', 'acp_capabilities', 'policy_yaml'] as const) delete extraConfig[key]
       const allowedSlackChannels = slackChannels.split('\n').map(value => value.trim()).filter(Boolean)
       const allowSlackWebAPI = slackWebAPI && slackCredential.startsWith(SLACK_SECRET_PREFIX)
       const parsedGitHubRepositories = githubRepositories.split('\n').map(value => value.trim()).filter(Boolean)
@@ -828,6 +832,11 @@ export default function SessionProfileEditor({
           } : {}),
         }
         savedProfile = await client.updateSessionProfile(editingProfile.id, updateData)
+        const savedKeys = new Set(editableEnvironmentKeys(savedProfile?.config))
+        if (removedKeys.some(key => savedKeys.has(key))) {
+          setError('削除した環境変数が保存結果に残っています。ほかの変更は保存されている可能性があります。')
+          return
+        }
       } else {
         const scopeParams = createScope ?? getScopeParams()
         const createData: CreateSessionProfileRequest = {
@@ -1412,7 +1421,10 @@ export default function SessionProfileEditor({
                             <button
                               type="button"
                               aria-label={`環境変数 ${pair.key} を削除`}
-                              onClick={() => removePair(envPairs, setEnvPairs, idx)}
+                              onClick={() => {
+                                setBindings(current => current.filter(b => b.kind !== 'env' || b.name !== pair.key.trim()))
+                                removePair(envPairs, setEnvPairs, idx)
+                              }}
                               className="shrink-0 p-1 text-gray-400 hover:text-red-500 dark:hover:text-red-400"
                             >
                               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">

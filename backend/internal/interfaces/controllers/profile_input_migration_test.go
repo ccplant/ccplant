@@ -1,6 +1,8 @@
 package controllers
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http/httptest"
 	"testing"
 
@@ -87,4 +89,51 @@ func TestMigrateProfileInputs(t *testing.T) {
 	old, err := profiles.GetVersion(ctx, p.ID(), 1)
 	require.NoError(t, err)
 	require.Empty(t, old.Config().SecretBindings)
+}
+
+func TestProfileEnvironmentRemovalAfterSecretMigration(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	profiles := repositories.NewKubernetesSessionProfileRepository(client, "default")
+	controller := NewSessionProfileController(profiles, repositories.NewKubernetesSettingsRepository(client, "default"))
+	request := func(body any) echo.Context {
+		data, err := json.Marshal(body)
+		require.NoError(t, err)
+		req := httptest.NewRequest("PUT", "/?apply=true", bytes.NewReader(data))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		ec := echo.New().NewContext(req, httptest.NewRecorder())
+		ec.SetParamNames("id")
+		ec.SetParamValues("pi")
+		authenticateSecretRequest(t, ec, createTestUser("alice", false))
+		return ec
+	}
+	ec := request(nil)
+	ctx := ec.Request().Context()
+	p := entities.NewSessionProfile("pi", "Pi", "alice")
+	cfg := entities.NewSessionProfileConfig()
+	cfg.SetEnvironment(map[string]string{"PI_MODEL": "fixture", "KEEP": "keep"})
+	p.SetConfig(cfg)
+	grant, ok := auth.AuthorizeProfileCreate(ctx, p)
+	require.True(t, ok)
+	require.NoError(t, profiles.Create(ctx, p, grant))
+	require.NoError(t, controller.MigrateInputs(ec))
+
+	current, err := profiles.Get(ctx, p.ID())
+	require.NoError(t, err)
+	cfg = current.Config()
+	require.Len(t, cfg.SecretBindings, 2)
+	for _, key := range []string{"PI_MODEL", "KEEP"} {
+		update := request(map[string]any{"config": map[string]any{
+			"remove_environment_keys": []string{key},
+			"secret_bindings":         cfg.SecretBindings,
+		}})
+		require.NoError(t, controller.UpdateSessionProfile(update))
+		current, err = profiles.Get(ctx, p.ID())
+		require.NoError(t, err)
+		cfg = current.Config()
+		require.NotContains(t, cfg.Environment(), key)
+		if key == "PI_MODEL" {
+			require.Equal(t, "keep", cfg.Environment()["KEEP"])
+		}
+	}
+	require.Empty(t, cfg.SecretBindings)
 }
