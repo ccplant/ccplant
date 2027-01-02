@@ -5347,6 +5347,23 @@
         }
       }
     },
+    "/session-profiles/{id}/migrate-inputs": {
+      "post": {
+        "summary": "Preview or migrate inline profile environment variables, MCP environment variables and headers to Secrets",
+        "operationId": "migrateSessionProfileInputs",
+        "tags": ["SessionProfiles"],
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "apply", "in": "query", "schema": {"type": "boolean", "default": false}}
+        ],
+        "responses": {
+          "200": {"description": "Input count and whether a new revision was written", "content": {"application/json": {"schema": {"type": "object", "required": ["inputs", "applied"], "properties": {"inputs": {"type": "integer", "minimum": 0}, "applied": {"type": "boolean"}}}}}},
+          "403": {"description": "Missing profile or Secret permission"},
+          "404": {"description": "Session profile not found"},
+          "409": {"description": "Settings scope mismatch or write conflict"}
+        }
+      }
+    },
     "/session-profiles/{id}/versions": {
       "get": {
         "summary": "List retained session profile versions",

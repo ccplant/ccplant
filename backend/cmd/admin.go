@@ -157,7 +157,7 @@ or ~/.ccplant/config.yaml. The API token must have admin permission.`,
 		return api.logs(ctx, "/admin/session-runners/"+url.PathEscape(item.ID)+"/logs", url.Values{"manager_id": {item.ManagerID}, "session_id": {id}, "scope": {"system"}, "tail": {strconv.Itoa(opts.tail)}})
 	}))
 
-	root.AddCommand(runners, session, logs)
+	root.AddCommand(runners, session, logs, newMigrateProfileInputsCommand(opts))
 	return root
 }
 
