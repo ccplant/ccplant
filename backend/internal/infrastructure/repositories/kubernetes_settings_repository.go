@@ -1172,3 +1172,114 @@ func settingsAnnotations(owner string) map[string]string {
 func settingsRevision(s *corev1.Secret) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(string(s.UID)+"/"+s.ResourceVersion+"/"+s.Annotations["agentapi.proxy/settings-generation"]+"/"+string(s.Data[SecretKeySettings]))))
 }
+
+// ComposeSettingsSecrets copies opaque stored fields in one resource-version
+// guarded update. Do not call fromSecret or toJSON here: both resolve values.
+func (r *KubernetesSettingsRepository) ComposeSettingsSecrets(ctx context.Context, owner string, batch []portrepos.SecretComposition) error {
+	conflict := portrepos.ErrSettingsSecretConflict
+	if len(batch) == 0 {
+		return conflict
+	}
+	for _, out := range batch {
+		if _, ok := auth.AuthorizeSettingsSecret(ctx, owner, out.Metadata.ID, entities.PermissionSettingsSecretCreate); !ok || out.Metadata.ID == settingsEnvironmentSecretID {
+			return conflict
+		}
+		for _, src := range out.Sources {
+			if _, ok := auth.AuthorizeSettingsSecret(ctx, owner, src.SecretID, entities.PermissionSettingsSecretUse); !ok || src.SecretID == settingsEnvironmentSecretID {
+				return conflict
+			}
+		}
+	}
+	secrets := r.client.CoreV1().Secrets(r.namespace)
+	stored, err := secrets.Get(ctx, r.secretName(owner), metav1.GetOptions{})
+	if errors.IsNotFound(err) {
+		return conflict
+	}
+	if err != nil {
+		return err
+	}
+	var doc map[string]json.RawMessage
+	var name string
+	var entries []json.RawMessage
+	if json.Unmarshal(stored.Data[SecretKeySettings], &doc) != nil || json.Unmarshal(doc["name"], &name) != nil || storedOwner(stored, name) != owner || json.Unmarshal(doc["secret_settings"], &entries) != nil {
+		return conflict
+	}
+	type sourceEntry struct {
+		ID        string                     `json:"id"`
+		Version   int64                      `json:"version"`
+		Values    map[string]json.RawMessage `json:"values"`
+		Encrypted map[string]json.RawMessage `json:"encrypted_values"`
+	}
+	sources := map[string]sourceEntry{}
+	for _, raw := range entries {
+		var item sourceEntry
+		if json.Unmarshal(raw, &item) != nil || item.ID == "" || sources[item.ID].ID != "" {
+			return conflict
+		}
+		sources[item.ID] = item
+	}
+	seen := map[string]bool{}
+	remaining := corev1.MaxSecretSize
+	for _, out := range batch {
+		m := out.Metadata
+		if seen[m.ID] || sources[m.ID].ID != "" || len(out.Sources) == 0 {
+			return conflict
+		}
+		seen[m.ID] = true
+		next := struct {
+			secretSettingJSON
+			Plain  map[string]json.RawMessage `json:"values,omitempty"`
+			Sealed map[string]json.RawMessage `json:"encrypted_values,omitempty"`
+		}{secretSettingJSON: secretSettingJSON{ID: m.ID, Name: m.Name, Tags: m.Tags, Projections: m.Projections, Version: 1, CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt}, Plain: map[string]json.RawMessage{}, Sealed: map[string]json.RawMessage{}}
+		for key, src := range out.Sources {
+			item, ok := sources[src.SecretID]
+			if !ok || item.Version != src.Version {
+				return conflict
+			}
+			encrypted, hasEncrypted := item.Encrypted[src.Key]
+			plain, hasPlain := item.Values[src.Key]
+			if hasEncrypted == hasPlain {
+				return conflict
+			}
+			remaining -= len(encrypted) + len(plain) + len(key)
+			if remaining < 0 {
+				return conflict
+			}
+			if hasEncrypted {
+				next.Sealed[key] = encrypted
+			} else {
+				// Do not propagate legacy plaintext when encryption is enabled.
+				if enc := r.encryptionSvc(); enc != nil && enc.Algorithm() != "noop" {
+					return conflict
+				}
+				next.Plain[key] = plain
+			}
+		}
+		raw, err := json.Marshal(next)
+		if err != nil {
+			return err
+		}
+		entries = append(entries, raw)
+	}
+	doc["secret_settings"], err = json.Marshal(entries)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	stored.Data[SecretKeySettings] = data
+	total := 0
+	for _, v := range stored.Data {
+		total += len(v)
+	}
+	if total > corev1.MaxSecretSize {
+		return conflict
+	}
+	_, err = secrets.Update(ctx, stored, metav1.UpdateOptions{})
+	if errors.IsConflict(err) {
+		return conflict
+	}
+	return err
+}

@@ -110,7 +110,7 @@ func (c *SessionProfileController) migrateProfileCompatibleAPI(ctx context.Conte
 	return nil
 }
 
-// bindProfileInputs stages one scoped Secret per inline input before the
+// bindProfileInputs stages scoped Secrets for inline inputs before the
 // versioned profile write. Existing mappings are retained only for unchanged
 // values in the same scope.
 func (c *SessionProfileController) bindProfileInputs(ctx context.Context, p *entities.SessionProfile, cfg *entities.SessionProfileConfig, requested []entities.SecretBinding, version int) error {
@@ -202,23 +202,51 @@ func (c *SessionProfileController) appendProfileInputs(ctx context.Context, p *e
 	}
 	var additions []entities.SecretSetting
 	var grants []auth.SettingsSecretGrant
+	stage := func(seed, name string, data map[string]string) (string, error) {
+		id := profileInputSecretID(seed)
+		grant, allowed := auth.AuthorizeSettingsSecret(ctx, owner, id, entities.PermissionSettingsSecretCreate)
+		if !allowed {
+			return "", echo.ErrForbidden
+		}
+		if _, allowed = auth.AuthorizeSettingsSecret(ctx, owner, id, entities.PermissionSettingsSecretUse); !allowed {
+			return "", echo.ErrForbidden
+		}
+		now := time.Now().UTC()
+		additions = append(additions, entities.SecretSetting{ID: id, Name: name, Values: data, Version: 1, CreatedAt: now, UpdatedAt: now})
+		grants = append(grants, grant)
+		return id, nil
+	}
+	env := make(map[string]string)
 	for target, value := range values {
 		if value == "" {
 			continue
 		}
+		if target.Kind == "env" {
+			env[target.Name] = value
+			continue
+		}
 		seed := fmt.Sprintf("%q/%q/%d/%q/%q/%q", owner, p.ID(), version, target.Kind, target.Server, target.Name)
-		id := "sec_" + strings.ReplaceAll(uuid.NewSHA1(uuid.NameSpaceOID, []byte(seed)).String(), "-", "")
-		grant, allowed := auth.AuthorizeSettingsSecret(ctx, owner, id, entities.PermissionSettingsSecretCreate)
-		if !allowed {
-			return echo.ErrForbidden
+		id, err := stage(seed, p.Name()+" · "+target.Server+" "+target.Kind+" "+target.Name, map[string]string{"value": value})
+		if err != nil {
+			return err
 		}
-		if _, allowed = auth.AuthorizeSettingsSecret(ctx, owner, id, entities.PermissionSettingsSecretUse); !allowed {
-			return echo.ErrForbidden
-		}
-		now := time.Now().UTC()
-		additions = append(additions, entities.SecretSetting{ID: id, Name: p.Name() + " · " + target.Server + " " + target.Kind + " " + target.Name, Values: map[string]string{"value": value}, Version: 1, CreatedAt: now, UpdatedAt: now})
-		grants = append(grants, grant)
 		cfg.SecretBindings = append(cfg.SecretBindings, entities.SecretBinding{SecretTarget: target, SecretKeyRef: entities.SecretKeyRef{SecretID: id, Key: "value"}})
+	}
+	if len(env) > 0 {
+		if err := validateSecretSetting(env, nil); err != nil {
+			return err
+		}
+		seed := fmt.Sprintf("%q/%q/%d/env", owner, p.ID(), version)
+		id, err := stage(seed, p.Name()+" · env", env)
+		if err != nil {
+			return err
+		}
+		for key := range env {
+			cfg.SecretBindings = append(cfg.SecretBindings, entities.SecretBinding{
+				SecretTarget: entities.SecretTarget{Kind: "env", Name: key},
+				SecretKeyRef: entities.SecretKeyRef{SecretID: id, Key: key},
+			})
+		}
 	}
 	if !preview && len(additions) > 0 {
 		if err := appender.AppendSettingsSecrets(ctx, owner, additions, grants); err != nil {
@@ -226,6 +254,27 @@ func (c *SessionProfileController) appendProfileInputs(ctx context.Context, p *e
 		}
 	}
 	return nil
+}
+
+func profileInputSecretID(seed string) string {
+	return "sec_" + strings.ReplaceAll(uuid.NewSHA1(uuid.NameSpaceOID, []byte(seed)).String(), "-", "")
+}
+
+// Older revisions generated one Secret per variable. Match the original
+// scope, profile and target, since display names can be changed or reused.
+func generatedProfileEnv(owner string, p *entities.SessionProfile, b entities.SecretBinding) bool {
+	if b.Kind != "env" || b.Server != "" || (b.Key != "value" && b.Key != b.Name) {
+		return false
+	}
+	for v := p.Version(); v > 0; v-- {
+		if b.Key == "value" && b.SecretID == profileInputSecretID(fmt.Sprintf("%q/%q/%d/%q/%q/%q", owner, p.ID(), v, "env", "", b.Name)) {
+			return true
+		}
+		if b.Key == b.Name && b.SecretID == profileInputSecretID(fmt.Sprintf("%q/%q/%d/env", owner, p.ID(), v)) {
+			return true
+		}
+	}
+	return false
 }
 
 // MigrateInputs changes only the storage of existing inputs. No replacement
@@ -255,6 +304,31 @@ func (c *SessionProfileController) MigrateInputs(ec echo.Context) error {
 	for target, value := range values {
 		if value == "" {
 			delete(values, target)
+		}
+	}
+	// Consolidate only when multiple generated Secrets or new inline env
+	// values would otherwise leave the current revision split.
+	var keep, generated []entities.SecretBinding
+	ids := make(map[string]bool)
+	for _, b := range cfg.SecretBindings {
+		if cfg.Environment()[b.Name] != "" && generatedProfileEnv(owner, p, b) {
+			generated = append(generated, b)
+			ids[b.SecretID] = true
+		} else {
+			keep = append(keep, b)
+		}
+	}
+	hasInlineEnv := false
+	for target := range values {
+		if target.Kind == "env" {
+			hasInlineEnv = true
+			break
+		}
+	}
+	if len(ids) > 1 || (hasInlineEnv && len(ids) > 0) {
+		cfg.SecretBindings = keep
+		for _, b := range generated {
+			values[b.SecretTarget] = cfg.Environment()[b.Name]
 		}
 	}
 	apply := ec.QueryParam("apply") == "true"

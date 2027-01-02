@@ -78,6 +78,14 @@ func TestProfileEnvironmentSecretRemoval(t *testing.T) {
 		return saved.Config.Bindings
 	}
 	bindings := read("KEEP", "PI_MODEL")
+	if bindings[0]["secret_id"] == "" || bindings[0]["secret_id"] != bindings[1]["secret_id"] {
+		t.Fatal("expected one shared Secret")
+	}
+	for _, b := range bindings {
+		if b["key"] != b["name"] {
+			t.Fatal("expected variable name as Secret key")
+		}
+	}
 	request(t, c, http.MethodPut, path, map[string]any{"config": map[string]any{
 		"remove_environment_keys": []string{"PI_MODEL"}, "secret_bindings": bindings,
 	}}, nil, http.StatusOK)

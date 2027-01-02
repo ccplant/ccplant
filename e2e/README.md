@@ -1,5 +1,7 @@
 # ccplant E2E
 
+`api.settings.secret-compose` は `E2E_PROXY_SERVER_BINARY` のローカル API と PATH 上の `redis-server` を使い、Secret の統合、分割、コピー、版競合時の一括拒否を確認します。終了時に一時 DB ごと破棄します。
+
 `api.session.profile-environment-secret-removal` は `E2E_PROXY_SERVER_BINARY` の実 API、PATH 上の `redis-server` と一時 DB で、古い Secret 割り当てを含む更新後も Pi の環境変数が復活しないことを検証します。テスト終了時に DB ごと破棄します。
 
 `api.session.profile-environment-removal` は一時的な個人プロファイルで環境変数を順に削除し、保存ごとに再取得してキーを確認します。終了時にプロファイルを削除します。

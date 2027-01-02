@@ -121,6 +121,11 @@ func TestProfileEnvironmentRemovalAfterSecretMigration(t *testing.T) {
 	require.NoError(t, err)
 	cfg = current.Config()
 	require.Len(t, cfg.SecretBindings, 2)
+	require.Equal(t, cfg.SecretBindings[0].SecretID, cfg.SecretBindings[1].SecretID)
+	for _, binding := range cfg.SecretBindings {
+		require.Equal(t, binding.Name, binding.Key)
+	}
+	require.Equal(t, map[string]string{"PI_MODEL": "fixture", "KEEP": "keep"}, cfg.Environment())
 	for _, key := range []string{"PI_MODEL", "KEEP"} {
 		update := request(map[string]any{"config": map[string]any{
 			"remove_environment_keys": []string{key},
@@ -136,4 +141,71 @@ func TestProfileEnvironmentRemovalAfterSecretMigration(t *testing.T) {
 		}
 	}
 	require.Empty(t, cfg.SecretBindings)
+}
+
+func TestConsolidateProfileEnvSecrets(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	profiles := repositories.NewKubernetesSessionProfileRepository(client, "default")
+	settings := repositories.NewKubernetesSettingsRepository(client, "default")
+	controller := NewSessionProfileController(profiles, settings)
+	request := func(query string) (echo.Context, *httptest.ResponseRecorder) {
+		rec := httptest.NewRecorder()
+		ec := echo.New().NewContext(httptest.NewRequest("POST", "/"+query, nil), rec)
+		ec.SetParamNames("id")
+		ec.SetParamValues("legacy")
+		authenticateSecretRequest(t, ec, createTestUser("alice", false))
+		return ec, rec
+	}
+	ec, _ := request("")
+	ctx := ec.Request().Context()
+	p := entities.NewSessionProfile("legacy", "Legacy", "alice")
+	cfg := entities.NewSessionProfileConfig()
+	env := map[string]string{"A": "first", "B": "second", "MANUAL": "manual"}
+	for name, value := range env {
+		id := profileInputSecretID(`"alice"/"legacy"/1/"env"/""/"` + name + `"`)
+		if name == "MANUAL" {
+			id = "sec_manual"
+		}
+		grant, ok := auth.AuthorizeSettingsSecret(ctx, "alice", id, entities.PermissionSettingsSecretCreate)
+		require.True(t, ok)
+		require.NoError(t, settings.AppendSettingsSecrets(ctx, "alice", []entities.SecretSetting{{ID: id, Name: name, Values: map[string]string{"value": value}, Version: 1}}, []auth.SettingsSecretGrant{grant}))
+		cfg.SecretBindings = append(cfg.SecretBindings, entities.SecretBinding{SecretTarget: entities.SecretTarget{Kind: "env", Name: name}, SecretKeyRef: entities.SecretKeyRef{SecretID: id, Key: "value"}})
+	}
+	p.SetConfig(cfg)
+	grant, ok := auth.AuthorizeProfileCreate(ctx, p)
+	require.True(t, ok)
+	require.NoError(t, profiles.Create(ctx, p, grant))
+	for _, step := range []struct {
+		query, body string
+		version     int
+	}{
+		{"", `{"inputs":2,"applied":false}`, 1},
+		{"?apply=true", `{"inputs":2,"applied":true}`, 2},
+		{"?apply=true", `{"inputs":0,"applied":false}`, 2},
+	} {
+		ec, rec := request(step.query)
+		require.NoError(t, controller.MigrateInputs(ec))
+		require.JSONEq(t, step.body, rec.Body.String())
+		current, err := profiles.Get(ctx, p.ID())
+		require.NoError(t, err)
+		require.Equal(t, step.version, current.Version())
+		got := current.Config()
+		require.Equal(t, env, got.Environment())
+		require.Len(t, got.SecretBindings, 3)
+		if step.version == 2 {
+			for _, b := range got.SecretBindings {
+				if b.Name == "MANUAL" {
+					require.Equal(t, "sec_manual", b.SecretID)
+					continue
+				}
+				require.Equal(t, b.Name, b.Key)
+				require.Equal(t, profileInputSecretID(`"alice"/"legacy"/2/env`), b.SecretID)
+			}
+		}
+	}
+	old, err := profiles.GetVersion(ctx, p.ID(), 1)
+	require.NoError(t, err)
+	prior := old.Config()
+	require.Equal(t, env, prior.Environment())
+	require.ElementsMatch(t, cfg.SecretBindings, prior.SecretBindings)
 }

@@ -825,6 +825,7 @@ func (r *Router) registerConditionalRoutes() error {
 		r.echo.GET("/settings/managers", r.handlers.settingsController.GetAvailableManagers)
 		r.echo.GET("/settings/:name/secrets", r.handlers.settingsController.ListSecrets)
 		r.echo.POST("/settings/:name/secrets", r.handlers.settingsController.CreateSecret)
+		r.echo.POST("/settings/:name/secrets/compose", r.handlers.settingsController.ComposeSecrets)
 		r.echo.PATCH("/settings/:name/secrets/:secretId", r.handlers.settingsController.UpdateSecret)
 		r.echo.PUT("/settings/:name/secrets/:secretId/values", r.handlers.settingsController.UpdateSecretValues)
 		r.echo.PATCH("/settings/:name/secrets/:secretId/values", r.handlers.settingsController.PatchSecretValues)

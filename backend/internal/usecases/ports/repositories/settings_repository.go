@@ -59,3 +59,18 @@ type SlackIdentityWriter interface {
 }
 
 var ErrSettingsConflict = errors.New("settings changed")
+
+// SecretSource pins a single key to the revision selected by the caller.
+type SecretSource struct {
+	entities.SecretKeyRef
+	Version int64 `json:"version"`
+}
+
+type SecretComposition struct {
+	Metadata entities.SecretSetting
+	Sources  map[string]SecretSource
+}
+
+type SettingsSecretComposer interface {
+	ComposeSettingsSecrets(context.Context, string, []SecretComposition) error
+}
