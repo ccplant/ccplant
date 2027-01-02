@@ -510,3 +510,27 @@ it.each([['DROP'], ['DROP', 'KEEP', 'CODEX_MODEL', 'ANTHROPIC_MODEL']])(
     expect(mocks.update.mock.calls[0][1].config.environment).toBeUndefined()
   }
 )
+
+it('keeps the deletion pending if the server returns the removed Pi binding', async () => {
+  const profile = {
+    id: 'profile', name: 'Environment', created_at: '', updated_at: '',
+    config: {
+      environment: {},
+      environment_keys: ['KEEP'],
+      secret_bindings: [{ kind: 'env', name: 'PI_MODEL', secret_id: 'secret', key: 'value' }],
+    },
+  }
+  const onSuccess = vi.fn()
+  mocks.update.mockResolvedValueOnce(profile)
+  render(<SessionProfileEditor section="environment" onClose={vi.fn()} onSuccess={onSuccess} editingProfile={profile} />)
+  fireEvent.click(screen.getByRole('button', { name: '環境変数 PI_MODEL を削除' }))
+  fireEvent.click(screen.getByRole('button', { name: '保存' }))
+  await screen.findByText(/削除した環境変数が保存結果に残っています/)
+  expect(onSuccess).not.toHaveBeenCalled()
+  expect(screen.queryByDisplayValue('PI_MODEL')).not.toBeInTheDocument()
+  expect(screen.getByDisplayValue('KEEP')).toBeInTheDocument()
+  const config = mocks.update.mock.calls[0][1].config
+  expect(config.remove_environment_keys).toEqual(['PI_MODEL'])
+  expect(config.secret_bindings).toEqual([])
+  expect(config.environment_keys).toBeUndefined()
+})

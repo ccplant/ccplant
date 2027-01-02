@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -810,7 +811,11 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 				return err
 			}
 		}
-		if err := c.bindProfileInputs(ctx.Request().Context(), profile, &config, req.Config.SecretBindings, profile.Version()+1); err != nil {
+		// A stale binding would resolve the deleted variable back into the profile.
+		bindings := slices.DeleteFunc(req.Config.SecretBindings, func(b entities.SecretBinding) bool {
+			return b.Kind == "env" && slices.Contains(req.Config.RemoveEnvironmentKeys, b.Name)
+		})
+		if err := c.bindProfileInputs(ctx.Request().Context(), profile, &config, bindings, profile.Version()+1); err != nil {
 			return err
 		}
 		profile.SetConfig(config)
@@ -1206,11 +1211,11 @@ func mergeProfileSecretMap(existing, provided map[string]string, removed []strin
 	for key, value := range existing {
 		merged[key] = value
 	}
-	for _, key := range removed {
-		delete(merged, key)
-	}
 	for key, value := range provided {
 		merged[key] = value
+	}
+	for _, key := range removed {
+		delete(merged, key)
 	}
 	return merged
 }

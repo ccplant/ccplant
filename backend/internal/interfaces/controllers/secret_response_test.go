@@ -51,7 +51,7 @@ func TestSecretPreserveSessionProfileEnvironmentOnOmittedUpdate(t *testing.T) {
 
 func TestSessionProfileEnvironmentRemoval(t *testing.T) {
 	existing := map[string]string{"KEEP": "saved", "DROP": "old"}
-	got := mergeProfileSecretMap(existing, map[string]string{"NEW": "added"}, []string{"DROP"})
+	got := mergeProfileSecretMap(existing, map[string]string{"NEW": "added", "DROP": "stale"}, []string{"DROP"})
 	if len(got) != 2 || got["KEEP"] != "saved" || got["NEW"] != "added" {
 		t.Fatal("unexpected environment after partial removal")
 	}

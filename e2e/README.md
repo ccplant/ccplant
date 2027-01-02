@@ -1,5 +1,7 @@
 # ccplant E2E
 
+`api.session.profile-environment-secret-removal` は `E2E_PROXY_SERVER_BINARY` の実 API、PATH 上の `redis-server` と一時 DB で、古い Secret 割り当てを含む更新後も Pi の環境変数が復活しないことを検証します。テスト終了時に DB ごと破棄します。
+
 `api.session.profile-environment-removal` は一時的な個人プロファイルで環境変数を順に削除し、保存ごとに再取得してキーを確認します。終了時にプロファイルを削除します。
 
 `api.integration.manual-schedule-profile-roles` は専用 Preview の `E2E_PARAM_POOL` と `E2E_PARAM_LIVE_SESSION=true` を使い、手動起動時のロール委譲拒否と所有者の起動成功を検証します。テスト用のトークン、セッション、スケジュール、プロファイルを終了時に削除します。
