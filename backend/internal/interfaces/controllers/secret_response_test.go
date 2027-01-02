@@ -43,8 +43,19 @@ func TestSecretResponseManagedFileIsWriteOnly(t *testing.T) {
 }
 
 func TestSecretPreserveSessionProfileEnvironmentOnOmittedUpdate(t *testing.T) {
-	got := mergeProfileSecretMap(map[string]string{"TOKEN": "old"}, nil)
+	got := mergeProfileSecretMap(map[string]string{"TOKEN": "old"}, nil, nil)
 	if got["TOKEN"] != "old" {
 		t.Fatalf("omitted environment erased existing secret: %#v", got)
+	}
+}
+
+func TestSessionProfileEnvironmentRemoval(t *testing.T) {
+	existing := map[string]string{"KEEP": "saved", "DROP": "old"}
+	got := mergeProfileSecretMap(existing, map[string]string{"NEW": "added"}, []string{"DROP"})
+	if len(got) != 2 || got["KEEP"] != "saved" || got["NEW"] != "added" {
+		t.Fatal("unexpected environment after partial removal")
+	}
+	if len(mergeProfileSecretMap(existing, nil, []string{"KEEP", "DROP"})) != 0 {
+		t.Fatal("expected all variables to be removed")
 	}
 }

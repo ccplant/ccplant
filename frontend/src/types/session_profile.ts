@@ -55,6 +55,8 @@ export interface SessionProfileConfig {
   environment?: Record<string, string>;
   /** Names of configured write-only environment variables. */
   environment_keys?: string[];
+  /** Keys to delete when updating a profile. */
+  remove_environment_keys?: string[];
   tags?: Record<string, string>;
   pool?: string;
   initial_message_template?: string;
