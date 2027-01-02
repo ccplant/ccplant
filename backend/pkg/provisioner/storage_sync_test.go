@@ -4,12 +4,16 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
@@ -192,4 +196,32 @@ func TestRegularRootStorageSyncExcludesManagedNamespaces(t *testing.T) {
 
 	storage.Managed = true
 	require.True(t, storageSyncPathAllowed(storage, "session-state/codex/state.json"))
+}
+
+func TestStorageManifestUnauthorizedBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var calls int
+		client := &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			status := http.StatusUnauthorized
+			if calls == 7 {
+				status = http.StatusOK
+			}
+			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+		})}
+		go runOneStorageSync(ctx, client, "https://storage.example", "key", sessionsettings.StorageAttachment{StorageID: "test", MountPath: t.TempDir(), ReadOnly: true})
+		for i, seconds := range []int{10, 20, 40, 80, 160, 300, 300, 10} {
+			time.Sleep(time.Duration(seconds)*time.Second - time.Millisecond)
+			synctest.Wait()
+			require.Equal(t, i, calls)
+			time.Sleep(time.Millisecond)
+			synctest.Wait()
+			require.Equal(t, i+1, calls)
+		}
+		cancel()
+		synctest.Wait()
+		require.Equal(t, 9, calls, "shutdown still flushes immediately")
+	})
 }

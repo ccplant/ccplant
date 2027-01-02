@@ -46,6 +46,8 @@
 `api.integration.slackbot-scope-authorization` は一時チームとチームトークンを作り、チーム SlackBot に対する所属内の操作と別チームからの拒否を確認します。Slack へ接続せず、作成したリソースは終了時に削除します。 また、停止中の個人 Bot を一時チームへ移譲し、API トークン失効と Slack ID・接続情報の独立した認可を確認する。
 `api.integration.storage-grant` は一時チーム、API トークン、個人・チームの object_snapshot を作成し、操作別権限、越境拒否、添付拒否、失効、削除済みファイルの再保存拒否を検証します。終了時に作成物を削除します。
 
+`api.integration.storage-manifest-retry` はリポジトリの backend を Go でビルドし、`E2E_TARGET_API_URL` の Preview API にランダムな無効トークンで一覧取得を3回行います。401 後の待機と終了時の同期を確認します。リソースは作成しません。
+
 `api.session.profile-write-grant` は汎用権限のみでの一覧・詳細・履歴・プレビュー拒否、失効済みトークンの拒否も検証します。本人の一時トークンに `session:create` と `session_profile:read` だけを付与し、個人 Profile の取得は成功して更新と削除は拒否されることを確認します。別スコープのチームトークンによる変更の拒否と、Profile の明示的な権限によるコピー先チームでの操作も確認します。作成したリソースは終了時に削除します。
 
 `api.settings.permissions` は Manager 一覧に `settings:list` と `session_manager:available` の両方が必要なことを確認する。本人・基底設定を参照し、一時チームの設定のみを保存・削除して、専用権限、越境拒否、失効、古い ETag の拒否を検証する。
