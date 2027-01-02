@@ -1,5 +1,7 @@
 # ccplant E2E
 
+`api.session.profile-environment-removal` は一時的な個人プロファイルで環境変数を順に削除し、保存ごとに再取得してキーを確認します。終了時にプロファイルを削除します。
+
 `api.integration.manual-schedule-profile-roles` は専用 Preview の `E2E_PARAM_POOL` と `E2E_PARAM_LIVE_SESSION=true` を使い、手動起動時のロール委譲拒否と所有者の起動成功を検証します。テスト用のトークン、セッション、スケジュール、プロファイルを終了時に削除します。
 
 `frontend.session.workspace-save-errors` はブラウザー内で Workspace 保存の 422 と 503 を模擬し、ダイアログ内の理由表示と入力保持を確認します。実セッションは使用しません。
