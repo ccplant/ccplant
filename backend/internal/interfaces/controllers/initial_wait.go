@@ -9,6 +9,23 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/pkg/metrics"
 )
 
+// The failed receipt is written before the route. Reconciliation can replay
+// this projection after a crash without touching a new allocation or deletion.
+func failedStartRoute(r *repositories.SessionRoute, a *core.Allocation, now time.Time) *repositories.SessionRoute {
+	if r == nil || a == nil || a.Status != core.AllocationFailed || a.Attempts < core.MaxStartAttempts ||
+		a.RunnerID != "" || a.ManagerID != "" || a.LeaseID != "" || a.RuntimeTokenHash == "" ||
+		r.Transport != repositories.SessionRouteTransportDirectRuntime || r.DeletionRequestID != "" ||
+		(r.Status != "starting" && r.Status != "creating") || r.SessionID != a.SessionID ||
+		r.Pool != a.Pool || r.AllocationID == "" || r.AllocationID != a.AllocationID || r.Generation+1 != a.Generation {
+		return nil
+	}
+	next := *r
+	next.Status, next.StatusUpdatedAt = "error", now
+	next.ManagerID, next.RemoteSessionID = "", ""
+	next.Generation, next.RuntimeTokenHash = a.Generation, a.RuntimeTokenHash
+	return &next
+}
+
 func initialPoolRoute(r *repositories.SessionRoute) bool {
 	return r.Transport == repositories.SessionRouteTransportDirectRuntime && r.Generation == 1 && r.ManagerID == "" && r.RemoteSessionID == "" && r.Pool != "" && r.RuntimeTokenHash != "" && !r.StartedAt.IsZero() && r.DeletionRequestID == ""
 }
@@ -66,7 +83,7 @@ func (c *SessionController) cleanupFailedWaits(ctx context.Context, allocations 
 	}
 	failed := map[string]*core.Allocation{}
 	for id, a := range allocations {
-		if a.Status == core.AllocationFailed && a.Generation == 1 && a.Attempts == 0 && a.ManagerID == "" && a.RunnerID == "" && a.LeaseID == "" && a.AllocationID != "" {
+		if a.Status == core.AllocationFailed && ((a.Generation == 1 && a.Attempts == 0) || a.Attempts >= core.MaxStartAttempts) && a.ManagerID == "" && a.RunnerID == "" && a.LeaseID == "" && a.AllocationID != "" {
 			failed[id] = a
 		}
 	}

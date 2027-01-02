@@ -167,3 +167,46 @@ func initialWaitSeconds(t *testing.T) float64 {
 	}
 	return 0
 }
+
+func TestRunnerAllocationStartFailureReconciliation(t *testing.T) {
+	ctx := t.Context()
+	s := &initialWaitStore{Store: infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")}
+	a := &core.Allocation{SessionID: "id", Pool: "pool", AuthorizedManagerIDs: []string{"A"}, RuntimeTokenHash: "hash", RuntimeToken: "token"}
+	require.NoError(t, s.Enqueue(ctx, a))
+	require.NoError(t, s.CreateRunner(ctx, &core.Runner{ID: "runner", ManagerID: "A", Pool: "pool", TokenHash: "credential"}))
+	r := &repositories.SessionRoute{SessionID: "id", Pool: "pool", Transport: repositories.SessionRouteTransportDirectRuntime, Status: "starting", ManagerID: "A", RemoteSessionID: "runner", StartedAt: a.CreatedAt}
+	for i := 1; i <= core.MaxStartAttempts; i++ {
+		runner, err := s.GetRunner(ctx, "runner")
+		require.NoError(t, err)
+		require.Equal(t, core.RunnerIdle, runner.Status)
+		lease, ok, err := s.ClaimNext(core.WithRunnerClaim(ctx, runner), "pool", "runner", time.Minute)
+		require.NoError(t, err)
+		require.True(t, ok)
+		r.Generation, r.AllocationID, r.RuntimeTokenHash = lease.Generation, lease.AllocationID, lease.RuntimeTokenHash
+		grant := core.WithRunnerResult(ctx, runner, core.AllocationPending, "id", lease.AllocationID, lease.LeaseID, lease.Generation)
+		result, err := s.Fail(grant, "id", "runner", lease.LeaseID)
+		require.NoError(t, err)
+		require.NotEqual(t, lease.RuntimeTokenHash, result.RuntimeTokenHash)
+		if i < core.MaxStartAttempts {
+			require.Equal(t, core.AllocationPending, result.Status)
+		} else {
+			require.Equal(t, core.AllocationFailed, result.Status)
+		}
+	}
+	runner, err := s.GetRunner(ctx, "runner")
+	require.NoError(t, err)
+	require.Equal(t, core.RunnerIdle, runner.Status)
+	_, ok, err := s.ClaimNext(core.WithRunnerClaim(ctx, runner), "pool", "runner", time.Minute)
+	require.NoError(t, err)
+	require.False(t, ok)
+	routes := &waitRoutes{reconcileRouteRepo: &reconcileRouteRepo{routes: map[string]*repositories.SessionRoute{"id": r}}}
+	c := controllers.NewSessionController(&routeSessionManagerProvider{manager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}, waitCreator{&fakeSessionCreator{}, s}, controllers.WithSessionRouteRepository(routes), controllers.WithSessionRunnerStore(s))
+	c.ReconcileSessionRoutes(ctx, controllers.SessionRouteReconcileOptions{DryRun: true})
+	require.Equal(t, "starting", routes.routes["id"].Status)
+	routes.reject = true
+	require.Equal(t, 1, c.ReconcileSessionRoutes(ctx, controllers.SessionRouteReconcileOptions{}).Failed)
+	routes.reject = false
+	c.ReconcileSessionRoutes(ctx, controllers.SessionRouteReconcileOptions{})
+	require.Equal(t, "error", routes.routes["id"].Status)
+	require.Empty(t, routes.routes["id"].RemoteSessionID)
+}
