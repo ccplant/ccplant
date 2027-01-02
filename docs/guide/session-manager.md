@@ -92,6 +92,17 @@ unset REGISTRATION_TOKEN
 
 :::
 
+Linux の `ccplant native install` は、インスタンスごとに systemd の自動更新タイマーも登録します。署名付き GitHub Release の CLI と `/usr/bin/python3` が必要です。手動管理する場合はインストール時に `--auto-update=false` を指定します。macOS と Kubernetes のインストールには影響しません。
+
+約15分ごとに安定版を確認し、セッションの稼働中は次回に延期します。更新用サービスが署名とチェックサムを検証し、Manager を再起動します。更新後のローカル状態確認に失敗した場合は旧版に戻します。標準インストールの実行ファイルは既定で `/usr/local/libexec/ccplant-native/agentapi-native/ccplant`、名前付きでは `agentapi-native-<instance>/ccplant` です。隔離用 helper の `--binary` にも同じパスを指定してください。別の場所に設置した実行ファイルや helper 自体は更新されません。
+
+既定インスタンスの確認例です。名前付きの場合は `agentapi-native` に `-<instance>` を付けてください。
+
+```bash
+systemctl list-timers ccplant-update-agentapi-native.timer
+journalctl -u ccplant-update-agentapi-native.service -n 20
+```
+
 Session Podの配置設定など、Chart固有の追加設定はHelm valuesファイルを
 `-f`（または`--values`）で渡せます。複数回指定した場合は後のファイルが優先され、
 接続資格情報などCLIが管理する値は最後に安全に上書きされます。

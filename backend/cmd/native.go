@@ -45,6 +45,7 @@ var NativeCmd = &cobra.Command{
 }
 
 type nativeManageOptions struct {
+	autoUpdate                                                                                           bool
 	isolationHelper                                                                                      string
 	isolationHosts                                                                                       []string
 	upstream, name, listen, apiKeyEnv, apiKeyFile, configPath, instance                                  string
@@ -82,6 +83,9 @@ func init() {
 
 	install := &cobra.Command{Use: "install", Short: "Register and install the native ESM daemon", RunE: runNativeInstall}
 	f := install.Flags()
+	if runtime.GOOS == "linux" {
+		f.BoolVar(&nativeManageOpts.autoUpdate, "auto-update", true, "install a systemd timer for signed stable updates while idle")
+	}
 	f.StringVar(&nativeManageOpts.isolationHelper, "isolation-helper", defaultNativeHelper(runtime.GOOS), "Linux or macOS isolated launcher socket")
 	f.StringArrayVar(&nativeManageOpts.isolationHosts, "isolation-https-host", nil, "Linux only: allow isolated HTTPS to this public hostname")
 	f.StringVar(&nativeManageOpts.upstream, "upstream", "", "parent agentapi-proxy URL")
@@ -180,6 +184,12 @@ func runNativeInstall(command *cobra.Command, _ []string) error {
 	paths, err := nativePaths(nativeManageOpts.configPath, instance)
 	if err != nil {
 		return err
+	}
+	if runtime.GOOS == "linux" && nativeManageOpts.autoUpdate {
+		if err := prepareNativeUpdate(paths); err != nil {
+			return err
+		}
+		paths.binary = filepath.Join(nativeUpdateBase(paths), "ccplant")
 	}
 	active, _ := filepath.Glob(filepath.Join(paths.state, "sessions", "*"))
 	if len(active) > 0 && !nativeManageOpts.force {
@@ -317,6 +327,11 @@ func nativePaths(configOverride, instance string) (nativeInstallPaths, error) {
 	if err != nil {
 		return nativeInstallPaths{}, err
 	}
+	if runtime.GOOS == "linux" {
+		if _, err := os.Stat(filepath.Join(nativeUpdateBase(paths), "ccplant")); err == nil {
+			paths.binary = filepath.Join(nativeUpdateBase(paths), "ccplant")
+		}
+	}
 	return paths, nil
 }
 
@@ -392,10 +407,15 @@ func installNativeService(paths nativeInstallPaths, cfg nativeDaemonConfig) erro
 			return err
 		}
 	}
+	if runtime.GOOS == "linux" {
+		if err := removeNativeUpdateUnits(paths); err != nil {
+			return err
+		}
+	}
 	if err := copyExecutable(paths.binary); err != nil {
 		return err
 	}
-	if runtime.GOOS == "linux" {
+	if runtime.GOOS == "linux" && filepath.Dir(paths.binary) != nativeUpdateBase(paths) {
 		uid, gid := lookupUID("agentapi"), lookupGID("agentapi")
 		// The daemon replaces this checksummed binary during dashboard-initiated
 		// upgrades. The directory contains only the managed native ESM executable.
@@ -427,13 +447,24 @@ func installNativeService(paths nativeInstallPaths, cfg nativeDaemonConfig) erro
 		if err := atomicWriteFile(paths.service, []byte(unit), 0o644); err != nil {
 			return err
 		}
+		if nativeManageOpts.autoUpdate {
+			if err := writeNativeUpdateUnits(paths); err != nil {
+				return err
+			}
+		}
 		if err := runCommand("systemctl", "daemon-reload"); err != nil {
 			return err
 		}
 		if err := runCommand("systemctl", "enable", nativeServiceUnitName(paths.service)); err != nil {
 			return err
 		}
-		return runCommand("systemctl", "restart", nativeServiceUnitName(paths.service))
+		if err := runCommand("systemctl", "restart", nativeServiceUnitName(paths.service)); err != nil {
+			return err
+		}
+		if nativeManageOpts.autoUpdate {
+			return runCommand("systemctl", "enable", "--now", filepath.Base(nativeUpdateUnit(paths))+".timer")
+		}
+		return nil
 	}
 	plist := renderNativeLaunchAgent(paths, cfg.ManagerEnvironment)
 	if err := atomicWriteFile(paths.service, []byte(plist), 0o600); err != nil {
@@ -1024,6 +1055,9 @@ func runNativeUninstall(_ *cobra.Command, _ []string) error {
 		terminateNativeSessions(active)
 	}
 	if runtime.GOOS == "linux" {
+		if err := removeNativeUpdateUnits(paths); err != nil {
+			return err
+		}
 		_ = runCommand("systemctl", "disable", "--now", nativeServiceUnitName(paths.service))
 		_ = os.Remove(paths.service)
 		_ = runCommand("systemctl", "daemon-reload")
@@ -1064,6 +1098,13 @@ func runNativeUninstall(_ *cobra.Command, _ []string) error {
 		// when no other discovered instance still references it.
 		if !nativeBinaryUsedByOtherInstances(instance, paths.binary) {
 			_ = os.Remove(paths.binary)
+			if runtime.GOOS == "linux" && filepath.Dir(paths.binary) == nativeUpdateBase(paths) {
+				previous := filepath.Join(nativeUpdateBase(paths), "previous-release")
+				_ = os.Remove(filepath.Join(previous, "ccplant"))
+				_ = os.Remove(filepath.Join(previous, "manager"))
+				_ = os.Remove(previous)
+				_ = os.Remove(nativeUpdateBase(paths))
+			}
 		}
 		_ = os.Remove(paths.config)
 		_ = os.Remove(paths.credentials)
