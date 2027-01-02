@@ -1041,6 +1041,9 @@ func (s *Store) transitionLease(ctx context.Context, sessionID, runnerID, leaseI
 			allocation.RunnerID, allocation.LeaseID = "", ""
 			allocation.LeaseExpiresAt = time.Time{}
 			allocation.Generation++
+			if allocation.Attempts >= core.MaxStartAttempts {
+				allocation.Status = core.AllocationFailed
+			}
 		}
 		raw, err := s.encodeResource(ctx, &allocation)
 		if err != nil {

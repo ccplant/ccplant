@@ -108,3 +108,13 @@ func TestNativeStorageAttachmentScope(t *testing.T) {
 		require.Error(t, iso.configureStorage(cfg))
 	}
 }
+
+func TestNativeStorageBrokerIdentityOnly(t *testing.T) {
+	iso := &isolatedSession{parent: &sessionsettings.ParentRuntimeConfig{Endpoint: "https://example.org/api/v1"}}
+	cfg := &sessionsettings.SessionSettings{BrokerIdentity: "parent-only", Storages: []sessionsettings.StorageAttachment{{StorageID: "data", Kind: "object_snapshot", StoragePath: "skills", MountPath: "/home/agentapi/.agents/skills"}}}
+	require.NoError(t, iso.configureStorage(cfg))
+	require.Equal(t, "parent-only", iso.storage.key)
+	require.Empty(t, cfg.BrokerIdentity)
+	require.NotEmpty(t, cfg.Env["AGENTAPI_KEY"])
+	require.NotEqual(t, "parent-only", cfg.Env["AGENTAPI_KEY"])
+}

@@ -1559,6 +1559,21 @@ func (c *SessionPoolController) finishRunnerAllocation(ctx echo.Context, status 
 	if err != nil {
 		return sessionRunnerStoreError(err)
 	}
+	if a.Status == core.AllocationFailed {
+		log.Printf("[SESSION_RUNNER] session %s failed to start after %d attempts (manager=%s runner=%s)", session, a.Attempts, runner.ManagerID, runner.ID)
+		if c.routes != nil {
+			route, err := freshSessionRoute(ctx.Request().Context(), c.routes, session)
+			if err != nil {
+				return err
+			}
+			if next := failedStartRoute(route, a, c.now()); next != nil {
+				if err := c.routes.Save(ctx.Request().Context(), next); err != nil {
+					return err
+				}
+				c.notifyRouteStatus(next)
+			}
+		}
+	}
 	return ctx.JSON(http.StatusOK, map[string]any{"session_id": a.SessionID, "status": a.Status, "generation": a.Generation, "allocation_id": a.AllocationID})
 }
 

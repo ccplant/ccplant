@@ -2,6 +2,10 @@ package sessionrunner
 
 import "time"
 
+// MaxStartAttempts bounds requeues on explicit runner failure. A lost poll
+// response alone never terminates a lease that may still start.
+const MaxStartAttempts = 3
+
 const InitialClaimWait = 15 * time.Minute
 
 // Never treat a requeue or an expired lease as an unstarted session.

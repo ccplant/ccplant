@@ -48,6 +48,9 @@ func (s *isolatedSession) configureStorage(settings *sessionsettings.SessionSett
 		attachments: settings.Storages,
 	}
 	settings.Env = maps.Clone(settings.Env)
+	if settings.Env == nil {
+		settings.Env = make(map[string]string)
+	}
 	settings.BrokerIdentity = ""
 	settings.Env["AGENTAPI_KEY"] = s.storage.token
 	settings.Env["AGENTAPI_PROXY_ENDPOINT"] = isolatedRuntimeEndpoint

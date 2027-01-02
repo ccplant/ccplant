@@ -359,6 +359,18 @@ func (c *SessionController) ReconcileSessionRoutes(ctx context.Context, opts Ses
 		}
 		observed := observeRuntime(route)
 		result.Scanned++
+		if next := failedStartRoute(route, allocations[route.SessionID], now); next != nil {
+			if !opts.DryRun {
+				if err := c.sessionRouteRepo.Save(ctx, next); err != nil {
+					result.Failed++
+					log.Printf("[ROUTE_RECONCILE] Cannot record startup failure for %s: %v", route.SessionID, err)
+					continue
+				}
+				c.recordSessionStatusUsage(ctx, repositories.SessionStatusEvent{SessionID: next.SessionID, Status: next.Status, Timestamp: now})
+			}
+			result.Finalized["runner_start_failed"]++
+			continue
+		}
 		if expired, err := c.expireInitialWait(ctx, route, allocations[route.SessionID], now, opts.DryRun); err != nil {
 			result.Failed++
 			log.Printf("[ROUTE_RECONCILE] Cannot expire initial wait for %s: %v", route.SessionID, err)
