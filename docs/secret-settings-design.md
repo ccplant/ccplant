@@ -454,3 +454,18 @@ Secret に次の KV を登録する。セッションプロファイルの「認
 移行は書き込み時に行う。個人・チーム設定の旧 env_vars、encrypted_env_vars、MCP の env と headers、Bedrock、OAuth、モデル接続の API キーを同じ設定更新内で移す。プロファイルは構成保存時、個人ファイルはファイル一覧の更新時、SlackBot の直接指定したトークンペアは Bot の保存時に移す。既存の Kubernetes Secret を指定する Bot は従来の参照を維持する。プロファイルの過去バージョンは保存された形式で保持する。
 
 設定と別レコードの利用先では Secret を先に保存する。後続の書き込みに失敗すると未参照の Secret が残り得る。移行済みの参照を解決できるバージョンをすべての実行サーバーに配布してから設定を更新する。暗号化は設定済みの暗号化サービスに従う。
+
+### 保存済みプロファイルをまとめて移行する
+
+全実行サーバーが Secret 参照を解決できることを確認し、移行 API 対応版のサーバーと CLI を使用する。対象は指定したプロファイルの現行版に直接保存された環境変数、MCP の環境変数と HTTP ヘッダーのうち、空文字と既存の参照を除いた項目。プロファイル名の代わりに `GET /session-profiles` で確認した ID を指定する。
+
+```sh
+ccplant admin migrate-profile-inputs "$PROFILE_ID_1" "$PROFILE_ID_2"
+ccplant admin migrate-profile-inputs --apply "$PROFILE_ID_1" "$PROFILE_ID_2"
+```
+
+既定では権限を確認して移行件数を表示する。実行者には対象の `session_profile:read`、`session_profile:update`、`settings_secret:create`、`settings_secret:use` が必要。別チームの設定を参照する個人プロファイルからチームへの自動移行は拒否する。
+
+`--apply` は実行時点の保存内容から対象を再計算し、変更がある場合だけ新しい版を作る。設定の再入力や現行の編集画面での再検証は不要。過去の版には通常の履歴保持規則が適用される。再度プレビューして全件が unchanged になることを確認する。
+
+一部の ID が失敗しても残りは処理し、終了コードは非ゼロになる。403 の場合は実行者の権限を確認する。409 の場合は設定スコープと同時更新の有無を確認する。Secret 保存後にプロファイルの更新が失敗した場合、同じ版と値の再試行では同じ Secret ID を再利用する。

@@ -126,28 +126,15 @@ func (c *SessionProfileController) bindProfileInputs(ctx context.Context, p *ent
 	if !ok {
 		return echo.ErrForbidden
 	}
-	values := map[entities.SecretTarget]string{}
+	values := profileInputValues(cfg)
 	for name, connection := range map[string]*modelprovider.Connection{"codex_api_key": cfg.CodexConnection(), "claude_api_key": cfg.ClaudeConnection(), "pi_api_key": cfg.PiConnection()} {
 		if connection != nil && connection.APIKey != "" {
 			values[entities.SecretTarget{Kind: "credential", Name: name}] = connection.APIKey
 		}
 	}
-	for k, v := range cfg.Environment() {
-		values[entities.SecretTarget{Kind: "env", Name: k}] = v
-	}
 	for _, f := range cfg.ProfileFiles() {
 		if f.Content != "" && (f.Permissions == "" || f.Permissions == "0600" || f.Permissions == "0400") {
 			values[entities.SecretTarget{Kind: "file", Name: f.Path}] = f.Content
-		}
-	}
-	if servers := cfg.MCPServers(); servers != nil {
-		for name, m := range servers.Servers() {
-			for k, v := range m.Env() {
-				values[entities.SecretTarget{Kind: "mcp_env", Server: name, Name: k}] = v
-			}
-			for k, v := range m.Headers() {
-				values[entities.SecretTarget{Kind: "mcp_header", Server: name, Name: k}] = v
-			}
 		}
 	}
 	if len(values) == 0 && len(requested) == 0 {
@@ -181,6 +168,29 @@ func (c *SessionProfileController) bindProfileInputs(ctx context.Context, p *ent
 			}
 		}
 	}
+	return c.appendProfileInputs(ctx, p, cfg, values, version, appender, false)
+}
+
+func profileInputValues(cfg *entities.SessionProfileConfig) map[entities.SecretTarget]string {
+	values := map[entities.SecretTarget]string{}
+	for k, v := range cfg.Environment() {
+		values[entities.SecretTarget{Kind: "env", Name: k}] = v
+	}
+	if servers := cfg.MCPServers(); servers != nil {
+		for name, m := range servers.Servers() {
+			for k, v := range m.Env() {
+				values[entities.SecretTarget{Kind: "mcp_env", Server: name, Name: k}] = v
+			}
+			for k, v := range m.Headers() {
+				values[entities.SecretTarget{Kind: "mcp_header", Server: name, Name: k}] = v
+			}
+		}
+	}
+	return values
+}
+
+func (c *SessionProfileController) appendProfileInputs(ctx context.Context, p *entities.SessionProfile, cfg *entities.SessionProfileConfig, values map[entities.SecretTarget]string, version int, appender repositories.SettingsSecretAppender, preview bool) error {
+	owner := entities.SlackPostingSettingsOwner(p, *cfg)
 	// Never copy personal inline data into team settings when the profile
 	// merely selects that team for its runtime settings.
 	ownScope := p.UserID()
@@ -210,10 +220,60 @@ func (c *SessionProfileController) bindProfileInputs(ctx context.Context, p *ent
 		grants = append(grants, grant)
 		cfg.SecretBindings = append(cfg.SecretBindings, entities.SecretBinding{SecretTarget: target, SecretKeyRef: entities.SecretKeyRef{SecretID: id, Key: "value"}})
 	}
-	if len(additions) > 0 {
+	if !preview && len(additions) > 0 {
 		if err := appender.AppendSettingsSecrets(ctx, owner, additions, grants); err != nil {
 			return echo.ErrConflict
 		}
 	}
 	return nil
+}
+
+// MigrateInputs changes only the storage of existing inputs. No replacement
+// config is accepted, so legacy profiles need not pass today's editor validation.
+func (c *SessionProfileController) MigrateInputs(ec echo.Context) error {
+	p, _, err := c.authorizedProfile(ec)
+	if err != nil {
+		return err
+	}
+	ctx := ec.Request().Context()
+	grant, ok := auth.AuthorizeProfileUpdate(ctx, p)
+	if !ok {
+		return echo.ErrForbidden
+	}
+	cfg := p.Config()
+	if !auth.AuthorizeProfileSettingsSecrets(ctx, p, cfg) {
+		return echo.ErrForbidden
+	}
+	values := profileInputValues(&cfg)
+	owner := entities.SlackPostingSettingsOwner(p, cfg)
+	for _, b := range cfg.SecretBindings {
+		if _, allowed := auth.AuthorizeSettingsSecret(ctx, owner, b.SecretID, entities.PermissionSettingsSecretUse); !allowed {
+			return echo.ErrForbidden
+		}
+		delete(values, b.SecretTarget)
+	}
+	for target, value := range values {
+		if value == "" {
+			delete(values, target)
+		}
+	}
+	apply := ec.QueryParam("apply") == "true"
+	if len(values) > 0 {
+		appender, ok := c.settingsRepo.(repositories.SettingsSecretAppender)
+		if !ok {
+			return echo.ErrInternalServerError
+		}
+		// Keep the current revision independent of the staged bindings.
+		cfg.SecretBindings = append([]entities.SecretBinding(nil), cfg.SecretBindings...)
+		if err := c.appendProfileInputs(ctx, p, &cfg, values, p.Version()+1, appender, !apply); err != nil {
+			return err
+		}
+		if apply {
+			p.SetConfig(cfg)
+			if err := c.repo.Update(ctx, p, grant); err != nil {
+				return echo.ErrConflict
+			}
+		}
+	}
+	return ec.JSON(http.StatusOK, map[string]any{"inputs": len(values), "applied": apply && len(values) > 0})
 }

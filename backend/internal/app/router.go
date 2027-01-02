@@ -1044,6 +1044,7 @@ func (r *Router) registerConditionalRoutes() error {
 		r.echo.GET("/session-profiles/:id", r.handlers.sessionProfileController.GetSessionProfile, auth.RequireProfileRead)
 		r.echo.GET("/session-profiles/:id/versions", r.handlers.sessionProfileController.ListSessionProfileVersions, auth.RequireProfileRead)
 		r.echo.POST("/session-profiles/:id/rollback", r.handlers.sessionProfileController.RollbackSessionProfile)
+		r.echo.POST("/session-profiles/:id/migrate-inputs", r.handlers.sessionProfileController.MigrateInputs, auth.RequireProfileRead)
 		r.echo.PUT("/session-profiles/:id", r.handlers.sessionProfileController.UpdateSessionProfile)
 		r.echo.DELETE("/session-profiles/:id", r.handlers.sessionProfileController.DeleteSessionProfile)
 		log.Printf("[ROUTES] Session profile endpoints registered")

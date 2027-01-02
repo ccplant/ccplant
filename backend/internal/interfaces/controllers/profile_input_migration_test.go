@@ -1,0 +1,90 @@
+package controllers
+
+import (
+	"net/http/httptest"
+	"testing"
+
+	"github.com/labstack/echo/v4"
+	"github.com/stretchr/testify/require"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"k8s.io/client-go/kubernetes/fake"
+)
+
+func TestMigrateProfileInputs(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	profiles := repositories.NewKubernetesSessionProfileRepository(client, "default")
+	settings := repositories.NewKubernetesSettingsRepository(client, "default")
+	controller := NewSessionProfileController(profiles, settings)
+	request := func(user *entities.User, query string) (echo.Context, *httptest.ResponseRecorder) {
+		rec := httptest.NewRecorder()
+		ec := echo.New().NewContext(httptest.NewRequest("POST", "/"+query, nil), rec)
+		ec.SetParamNames("id")
+		ec.SetParamValues("legacy")
+		authenticateSecretRequest(t, ec, user)
+		return ec, rec
+	}
+	alice := createTestUser("alice", false)
+	ec, _ := request(alice, "")
+	ctx := ec.Request().Context()
+	p := entities.NewSessionProfile("legacy", "Legacy", "alice")
+	cfg := entities.NewSessionProfileConfig()
+	cfg.SetEnvironment(map[string]string{"TOKEN": "fixture-env", "EMPTY": ""})
+	cfg.SetSessionState(&entities.SessionStateConfig{Enabled: true, StorageID: "storage", Components: []string{"agent_state"}, Agents: []string{"codex"}})
+	servers := entities.NewMCPServersSettings()
+	m := entities.NewMCPServer("server", "http")
+	m.SetURL("https://example.com")
+	m.SetHeaders(map[string]string{"Authorization": "fixture-header"})
+	m.SetEnv(map[string]string{"TOKEN": "fixture-mcp"})
+	servers.SetServer("server", m)
+	cfg.SetMCPServers(servers)
+	p.SetConfig(cfg)
+	require.Error(t, validateSessionProfileConfig(cfg))
+	grant, ok := auth.AuthorizeProfileCreate(ctx, p)
+	require.True(t, ok)
+	require.NoError(t, profiles.Create(ctx, p, grant))
+	client.ClearActions()
+
+	denied, _ := request(createTestUser("bob", false), "?apply=true")
+	require.ErrorIs(t, controller.MigrateInputs(denied), echo.ErrForbidden)
+	for _, permission := range []entities.Permission{entities.PermissionSettingsSecretUse, entities.PermissionSettingsSecretCreate} {
+		limited := createTestUser("alice", false)
+		limited.MarkNamedAPIToken()
+		limited.SetPermissions([]entities.Permission{entities.PermissionProfileRead, entities.PermissionProfileUpdate, permission})
+		denied, _ = request(limited, "?apply=true")
+		require.ErrorIs(t, controller.MigrateInputs(denied), echo.ErrForbidden)
+	}
+
+	for _, step := range []struct {
+		query, body string
+		version     int
+	}{
+		{"", `{"inputs":3,"applied":false}`, 1},
+		{"?apply=true", `{"inputs":3,"applied":true}`, 2},
+		{"?apply=true", `{"inputs":0,"applied":false}`, 2},
+	} {
+		ec, rec := request(alice, step.query)
+		require.NoError(t, controller.MigrateInputs(ec))
+		require.JSONEq(t, step.body, rec.Body.String())
+		current, err := profiles.Get(ctx, p.ID())
+		require.NoError(t, err)
+		require.Equal(t, step.version, current.Version())
+		got := current.Config()
+		require.Equal(t, cfg.Environment(), got.Environment())
+		require.Equal(t, cfg.SessionState(), got.SessionState())
+		require.Equal(t, m.Headers(), got.MCPServers().GetServer("server").Headers())
+		require.Equal(t, m.Env(), got.MCPServers().GetServer("server").Env())
+		if step.version == 1 {
+			require.Empty(t, got.SecretBindings)
+			for _, action := range client.Actions() {
+				require.Contains(t, []string{"get", "list"}, action.GetVerb())
+			}
+		} else {
+			require.Len(t, got.SecretBindings, 3)
+		}
+	}
+	old, err := profiles.GetVersion(ctx, p.ID(), 1)
+	require.NoError(t, err)
+	require.Empty(t, old.Config().SecretBindings)
+}

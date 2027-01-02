@@ -308,3 +308,28 @@ func TestAdminLogsRejectInvalidTail(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestAdminMigrateProfileInputs(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.Header.Get("Authorization") != "Bearer secret" {
+			t.Error("expected authenticated POST")
+		}
+		switch r.URL.Path {
+		case "/session-profiles/private/migrate-inputs":
+			http.Error(w, "fixture-sensitive", 403)
+		case "/session-profiles/legacy/migrate-inputs":
+			_, _ = w.Write([]byte(`{"inputs":3,"applied":` + r.URL.Query().Get("apply") + `, "extra":"fixture-sensitive"}`))
+		default:
+			t.Error("unexpected path")
+		}
+	}))
+	defer server.Close()
+	out, err := executeAdmin(t, server, "migrate-profile-inputs", "legacy")
+	if err != nil || !strings.Contains(out, "preview") || strings.Contains(out, "fixture-sensitive") {
+		t.Fatalf("preview: %q %v", out, err)
+	}
+	out, err = executeAdmin(t, server, "migrate-profile-inputs", "--apply", "private", "legacy")
+	if err == nil || !strings.Contains(out, "HTTP 403") || !strings.Contains(out, "migrated") || strings.Contains(out+err.Error(), "fixture-sensitive") {
+		t.Fatalf("apply: %q %v", out, err)
+	}
+}
