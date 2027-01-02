@@ -1793,6 +1793,19 @@ scenarios:
       manager_id: ""
       team_id: ""
       agent_type: pi
+  - id: api.session.team-broker-identity
+    category: session
+    description: チームセッションに API キーがなく、provisioner 経由でチームのポリシーを取得できることを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestTeamSessionBrokerIdentity
+    timeout: 16m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      manager_id: ""
+      team_id: ""
+      agent_type: pi
   - id: api.session.schedule-suspend-resume
     category: session
     description: 再利用スケジュールのセッションを停止し同じセッションとして再開できる

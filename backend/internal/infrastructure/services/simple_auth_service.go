@@ -1255,8 +1255,53 @@ func (s *SimpleAuthService) SetBrokerSessions(manager repositories.SessionManage
 
 // ValidateBrokerOwner checks the session and account without granting account roles.
 func (s *SimpleAuthService) ValidateBrokerOwner(ctx context.Context, owner entities.UserID, id string) error {
+	if err := s.validateBrokerSession(ctx, id, func(user, team, scope string) bool {
+		return user == string(owner) && team == "" && scope != string(entities.ScopeTeam)
+	}); err != nil {
+		return err
+	}
 	s.mu.RLock()
-	manager, routes, repo := s.brokerSessions, s.brokerRoutes, s.localUserRepo
+	repo := s.localUserRepo
+	s.mu.RUnlock()
+	if repo == nil {
+		return nil
+	}
+	user, err := repo.LookupForAuthentication(ctx, owner)
+	if errors.Is(err, entities.ErrLocalUserNotFound) {
+		return nil
+	}
+	if err != nil || user == nil || user.Status != entities.UserStatusActive {
+		return errors.New("broker owner unavailable")
+	}
+	return nil
+}
+
+// BrokerTeamAccount resolves the current account only for a live session of this team.
+func (s *SimpleAuthService) BrokerTeamAccount(ctx context.Context, teamID, id string) (*entities.ServiceAccount, error) {
+	if id == "" || teamID == "" {
+		return nil, errors.New("missing broker team or session")
+	}
+	if err := s.validateBrokerSession(ctx, id, func(_, team, scope string) bool {
+		return team == teamID && scope == string(entities.ScopeTeam)
+	}); err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	repo := s.teamConfigRepo
+	s.mu.RUnlock()
+	if repo == nil {
+		return nil, errors.New("broker team repository unavailable")
+	}
+	team, err := repo.FindByTeamID(ctx, teamID)
+	if err != nil || team == nil || team.TeamID() != teamID || team.ServiceAccount() == nil {
+		return nil, errors.New("broker team account unavailable")
+	}
+	return team.ServiceAccount(), nil
+}
+
+func (s *SimpleAuthService) validateBrokerSession(ctx context.Context, id string, matches func(user, team, scope string) bool) error {
+	s.mu.RLock()
+	manager, routes := s.brokerSessions, s.brokerRoutes
 	s.mu.RUnlock()
 	if id != "" {
 		valid := false
@@ -1272,7 +1317,7 @@ func (s *SimpleAuthService) ValidateBrokerOwner(ctx context.Context, owner entit
 				return err
 			}
 			if route != nil {
-				if route.SessionID != id || route.UserID != string(owner) || route.TeamID != "" || route.Scope == string(entities.ScopeTeam) || route.DeletionRequestID != "" {
+				if route.SessionID != id || !matches(route.UserID, route.TeamID, string(route.Scope)) || route.DeletionRequestID != "" {
 					return errors.New("broker route unavailable")
 				}
 				valid = true
@@ -1280,21 +1325,11 @@ func (s *SimpleAuthService) ValidateBrokerOwner(ctx context.Context, owner entit
 		}
 		if !valid && manager != nil {
 			session := manager.GetSession(id)
-			valid = session != nil && session.ID() == id && session.UserID() == string(owner) && session.Scope() != entities.ScopeTeam && session.TeamID() == ""
+			valid = session != nil && session.ID() == id && matches(session.UserID(), session.TeamID(), string(session.Scope()))
 		}
 		if !valid {
 			return errors.New("broker session unavailable")
 		}
-	}
-	if repo == nil {
-		return nil
-	}
-	user, err := repo.LookupForAuthentication(ctx, owner)
-	if errors.Is(err, entities.ErrLocalUserNotFound) {
-		return nil
-	}
-	if err != nil || user == nil || user.Status != entities.UserStatusActive {
-		return errors.New("broker owner unavailable")
 	}
 	return nil
 }

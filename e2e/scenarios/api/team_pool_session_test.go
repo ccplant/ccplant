@@ -15,6 +15,15 @@ import (
 )
 
 func TestTeamPoolSession(t *testing.T) {
+	runTeamPoolSession(t, false)
+}
+
+func TestTeamSessionBrokerIdentity(t *testing.T) {
+	runTeamPoolSession(t, true)
+}
+
+func runTeamPoolSession(t *testing.T, verifyBroker bool) {
+	t.Helper()
 	if !strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true") {
 		t.Skip("set E2E_PARAM_LIVE_SESSION=true to run the live team pool scenario")
 	}
@@ -155,6 +164,9 @@ func TestTeamPoolSession(t *testing.T) {
 		SessionID string `json:"session_id"`
 	}
 	agent := envOrDefault("E2E_PARAM_AGENT_TYPE", "pi")
+	if verifyBroker && agent != "pi" {
+		t.Fatal("team broker verification requires agent_type=pi")
+	}
 	start := map[string]any{
 		"scope": "team", "team_id": teamID,
 		"tags": map[string]string{"e2e_run": tag},
@@ -172,15 +184,32 @@ func TestTeamPoolSession(t *testing.T) {
 			TeamID    string `json:"team_id"`
 			IsDefault bool   `json:"is_default"`
 		}
+		config := map[string]any{
+			"pool": pool,
+			"pi_connection": map[string]string{
+				"mode": "openai_compatible", "authentication": "none",
+				"base_url": "http://127.0.0.1:19677/v1", "model": "team-pool-fixture",
+			},
+		}
+		if verifyBroker {
+			var policy struct {
+				ID string `json:"id"`
+			}
+			request(t, c, http.MethodPost, "/sandbox-policies", map[string]any{
+				"name": apitest.UniqueName(), "scope": "team", "team_id": teamID, "count_mode": true,
+			}, &policy, http.StatusCreated)
+			if policy.ID == "" {
+				t.Fatal("team policy missing id")
+			}
+			t.Cleanup(func() {
+				request(t, c, http.MethodDelete, "/sandbox-policies/"+url.PathEscape(policy.ID), nil, nil, http.StatusNoContent, http.StatusOK, http.StatusNotFound)
+			})
+			config["policy_yaml"] = "version: v1\nresources:\n  sandbox-policies:\n    read: true\n"
+			config["command_wrapper_template"] = "test -z \"${AGENTAPI_KEY+x}\" && test \"$AGENTAPI_PROXY_ENDPOINT\" = unix:///tmp/ccplant/provisioner.sock || exit 45; " + profileTeamAuthorizationWrapper(teamID, policy.ID, true)
+		}
 		request(t, c, http.MethodPost, "/session-profiles", map[string]any{
 			"name": apitest.UniqueName(), "scope": "team", "team_id": teamID, "is_default": false,
-			"config": map[string]any{
-				"pool": pool,
-				"pi_connection": map[string]string{
-					"mode": "openai_compatible", "authentication": "none",
-					"base_url": "http://127.0.0.1:19677/v1", "model": "team-pool-fixture",
-				},
-			},
+			"config": config,
 		}, &profile, http.StatusCreated)
 		profileID = profile.ID
 		if profileID == "" || profile.Scope != "team" || profile.TeamID != teamID || profile.IsDefault {
@@ -193,6 +222,9 @@ func TestTeamPoolSession(t *testing.T) {
 		t.Fatal("team session start response omitted session_id")
 	}
 	sessionID = started.SessionID
+	if verifyBroker {
+		proveProfileTeamWrapper(t, c, sessionID)
+	}
 	waitForTeamSessionStatus(t, c, teamID, tag, sessionID, 4*time.Minute, "active", "running")
 }
 
