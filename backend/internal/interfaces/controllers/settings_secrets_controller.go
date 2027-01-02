@@ -447,3 +447,65 @@ func normalizeSecretFilePath(value string) (string, error) {
 	}
 	return value, nil
 }
+
+// ComposeSecrets creates all outputs together without loading resolved settings.
+func (c *SettingsController) ComposeSecrets(ctx echo.Context) error {
+	var req struct {
+		Outputs []struct {
+			Name        string                               `json:"name"`
+			Tags        []string                             `json:"tags"`
+			Keys        map[string]repositories.SecretSource `json:"keys"`
+			Projections []entities.SecretProjection          `json:"projections"`
+		} `json:"outputs"`
+	}
+	if err := ctx.Bind(&req); err != nil || len(req.Outputs) == 0 || len(req.Outputs) > 64 {
+		return echo.ErrBadRequest
+	}
+	owner := urlutil.DecodeSlashParam(ctx.Param("name"))
+	request := ctx.Request().Context()
+	now := time.Now().UTC()
+	var batch []repositories.SecretComposition
+	var result []secretSettingResponse
+	for _, out := range req.Outputs {
+		id := "sec_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+		if _, ok := auth.AuthorizeSettingsSecret(request, owner, id, entities.PermissionSettingsSecretCreate); !ok {
+			return echo.ErrForbidden
+		}
+		if strings.TrimSpace(out.Name) == "" || len(out.Keys) == 0 {
+			return echo.ErrBadRequest
+		}
+		tags, err := normalizeSecretTags(out.Tags)
+		if err != nil {
+			return err
+		}
+		names := make(map[string]string, len(out.Keys))
+		for key, source := range out.Keys {
+			if source.SecretID == "" || source.Key == "" || source.Version < 1 {
+				return echo.ErrBadRequest
+			}
+			if _, ok := auth.AuthorizeSettingsSecret(request, owner, source.SecretID, entities.PermissionSettingsSecretUse); !ok {
+				return echo.ErrForbidden
+			}
+			names[key] = ""
+		}
+		if err := validateSecretSetting(names, out.Projections); err != nil {
+			return err
+		}
+		meta := entities.SecretSetting{ID: id, Name: strings.TrimSpace(out.Name), Tags: tags, Projections: out.Projections, Version: 1, CreatedAt: now, UpdatedAt: now}
+		batch = append(batch, repositories.SecretComposition{Metadata: meta, Sources: out.Keys})
+		meta.Values = names
+		result = append(result, toSecretSettingResponse(meta))
+	}
+	store, ok := c.repo.(repositories.SettingsSecretComposer)
+	if !ok {
+		return echo.ErrInternalServerError
+	}
+	if err := store.ComposeSettingsSecrets(request, owner, batch); err != nil {
+		if errors.Is(err, repositories.ErrSettingsSecretConflict) {
+			return echo.NewHTTPError(http.StatusConflict, "secret source, version or size conflict")
+		}
+		return echo.ErrInternalServerError
+	}
+	ctx.Response().Header().Set("Cache-Control", "no-store")
+	return ctx.JSON(http.StatusCreated, map[string]any{"secrets": result})
+}

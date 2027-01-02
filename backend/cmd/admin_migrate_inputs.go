@@ -24,7 +24,7 @@ func newMigrateProfileInputsCommand(opts *adminOptions) *cobra.Command {
 	var apply, all, includeTeams bool
 	command := &cobra.Command{
 		Use:   "migrate-profile-inputs (--all | PROFILE_ID [PROFILE_ID...])",
-		Short: "Preview migration of profile environment and MCP inputs to Secrets",
+		Short: "Preview migration of profile and MCP inputs and consolidation of generated profile environment Secrets",
 		RunE: func(cmd *cobra.Command, ids []string) error {
 			if all == (len(ids) > 0) {
 				return errors.New("specify either --all or one or more profile IDs")

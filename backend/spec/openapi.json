@@ -5349,7 +5349,7 @@
     },
     "/session-profiles/{id}/migrate-inputs": {
       "post": {
-        "summary": "Preview or migrate inline profile environment variables, MCP environment variables and headers to Secrets",
+        "summary": "Preview or migrate inline profile and MCP inputs and consolidate generated profile environment Secrets",
         "operationId": "migrateSessionProfileInputs",
         "tags": ["SessionProfiles"],
         "parameters": [
@@ -6137,6 +6137,9 @@
     "/settings/{name}/secrets": {
       "get": {"summary":"List settings secrets","description":"Lists metadata and key names. Values are never returned.","operationId":"listSettingsSecrets","tags":["Settings"],"parameters":[{"name":"name","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Secret metadata"},"403":{"description":"Forbidden"}}},
       "post": {"summary":"Create a settings secret","description":"Stores arbitrary key/value data. Values are write-only.","operationId":"createSettingsSecret","tags":["Settings"],"parameters":[{"name":"name","in":"path","required":true,"schema":{"type":"string"}}],"requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CreateSettingsSecretRequest"}}}},"responses":{"201":{"description":"Created","content":{"application/json":{"schema":{"$ref":"#/components/schemas/SettingsSecret"}}}},"400":{"description":"Invalid request"}}}
+    },
+    "/settings/{name}/secrets/compose": {
+      "post": {"summary":"Merge, split or copy settings secrets without decrypting values","description":"Create new secrets atomically in one settings scope. Each output key selects a source ID, version and key. Sources and bindings remain unchanged.","operationId":"composeSettingsSecrets","tags":["Settings"],"parameters":[{"name":"name","in":"path","required":true,"schema":{"type":"string"}}],"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["outputs"],"properties":{"outputs":{"type":"array","items":{"type":"object","required":["name","keys"],"properties":{"name":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"keys":{"type":"object","minProperties":1,"maxProperties":64,"additionalProperties":{"type":"object","required":["secret_id","version","key"],"properties":{"secret_id":{"type":"string"},"version":{"type":"integer","format":"int64","minimum":1},"key":{"type":"string"}}}},"projections":{"type":"array","items":{"$ref":"#/components/schemas/SecretProjection"}}}},"minItems":1,"maxItems":64}}}}}},"responses":{"201":{"description":"Created metadata only","content":{"application/json":{"schema":{"type":"object","required":["secrets"],"properties":{"secrets":{"type":"array","items":{"$ref":"#/components/schemas/SettingsSecret"}}}}}}},"400":{"description":"Invalid request"},"403":{"description":"Forbidden"},"409":{"description":"Invalid source, version or storage size conflict"}}}
     },
     "/settings/{name}/secrets/{secretId}": {
       "patch":{"summary":"Update settings secret metadata","operationId":"updateSettingsSecret","tags":["Settings"],"parameters":[{"name":"name","in":"path","required":true,"schema":{"type":"string"}},{"name":"secretId","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Updated"},"409":{"description":"Version conflict"}}},
