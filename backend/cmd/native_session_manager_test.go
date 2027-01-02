@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/labstack/echo/v4"
@@ -107,4 +108,40 @@ func TestNativeReinstallRejectsIsolationDowngrade(t *testing.T) {
 	require.Error(t, checkNativeIsolationMarker(dir, ""))
 	require.Error(t, checkNativeIsolationMarker(dir, "/other.sock"))
 	require.NoError(t, checkNativeIsolationMarker(dir, "/run/helper.sock"))
+}
+
+func TestNativeDefaultHelper(t *testing.T) {
+	const socket = "/run/ccplant-native/helper.sock"
+	require.Equal(t, socket, defaultNativeHelper("linux"))
+	require.Empty(t, defaultNativeHelper("darwin"))
+	require.Empty(t, defaultNativeHelper("windows"))
+	if runtime.GOOS != "linux" {
+		return
+	}
+	require.Equal(t, socket, nativeManageOpts.isolationHelper)
+	require.Equal(t, socket, nativeSessionManagerOptions.isolationHelper)
+}
+
+func TestNativeLinuxIsolationStartup(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux isolation defaults")
+	}
+	old := nativeSessionManagerOptions
+	t.Cleanup(func() { nativeSessionManagerOptions = old })
+	o := &nativeSessionManagerOptions
+	o.configPath = filepath.Join(t.TempDir(), "native.json")
+	require.NoError(t, os.WriteFile(o.configPath, []byte("{}"), 0600))
+	run := func() error { return runNativeSessionManager(NativeSessionManagerCmd, nil) }
+	require.ErrorContains(t, run(), "re-enroll")
+	o.allowUnisolated = true
+	require.ErrorContains(t, run(), "--upstream-url")
+	require.NoError(t, os.WriteFile(o.configPath, []byte(`{"isolation_helper":"/nonexistent/ccplant/helper.sock","labels":{"native_isolation":"linux-v1"}}`), 0600))
+	require.ErrorContains(t, run(), "cannot disable configured isolation")
+	o.allowUnisolated = false
+	o.configPath = ""
+	o.isolationHelper = filepath.Join(t.TempDir(), "missing.sock")
+	o.stateDir = t.TempDir()
+	o.upstreamURL = "http://127.0.0.1:1"
+	o.connectionToken = "test"
+	require.ErrorContains(t, run(), "native isolation helper not idle")
 }

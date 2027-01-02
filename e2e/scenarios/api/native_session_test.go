@@ -199,7 +199,7 @@ func runNativeSession(t *testing.T, runnerCycle, restart bool) {
 	})
 	startDaemon := func() {
 		t.Helper()
-		daemon = exec.CommandContext(ctx, binary, "native-session-manager", "--config", config)
+		daemon = exec.CommandContext(ctx, binary, "native-session-manager", "--allow-unisolated", "--config", config)
 		daemon.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + root, "TMPDIR=" + root, "GIT_ALLOW_PROTOCOL=file"}
 		daemon.Stdout, daemon.Stderr = logFile, logFile
 		if err := daemon.Start(); err != nil {
