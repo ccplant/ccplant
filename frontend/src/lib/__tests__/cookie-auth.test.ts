@@ -61,12 +61,12 @@ describe('versioned authentication cookie', () => {
     expect(() => encryptGitHubSession(id, 'gho_provider')).toThrow()
   })
 
-  it.each(['gho_old', 'ghp_old', 'github_pat_old', 'ccp-gh-v1.old', 'opaque-legacy-token'])('requires login for a legacy %s cookie', async token => {
+  it.each(['gho_old', 'ghp_old', 'github_pat_old', 'ccp-gh-v1.old', 'opaque-legacy-token'])('preserves an existing %s cookie across upgrades', async token => {
     getCookie.mockReturnValue({ value: encryptOAuthSession('old-session', token) })
-    expect(await getApiKeyFromCookie()).toBeNull()
+    expect(await getApiKeyFromCookie()).toBe(token)
   })
 
-  it.each(['gho_example', 'ccp-gh-v1.example'])('allows explicit rollback for %s', async token => {
+  it.each(['gho_example', 'ccp-gh-v1.example'])('accepts legacy login for %s', async token => {
     getCookie.mockReturnValue({ value: encryptGitHubSession('legacy', token, true) })
     expect(await getApiKeyFromCookie()).toBe(token)
     expect(() => encryptGitHubSession('legacy', token)).toThrow()

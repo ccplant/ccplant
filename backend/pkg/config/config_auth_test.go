@@ -303,7 +303,7 @@ func TestGitHubConnectionAdminUserIDsAreScopedToAPI(t *testing.T) {
 	}
 }
 
-func TestLegacyGitHubTokensRequireOptIn(t *testing.T) {
+func TestLegacyGitHubTokensDefaultEnabled(t *testing.T) {
 	t.Setenv("AGENTAPI_AUTH_GITHUB_ENABLED", "true")
 	for _, v := range []string{"", "true", "false"} {
 		t.Setenv("AGENTAPI_AUTH_GITHUB_ALLOW_LEGACY_TOKENS", v)
@@ -311,7 +311,7 @@ func TestLegacyGitHubTokensRequireOptIn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if cfg.Auth.GitHub == nil || cfg.Auth.GitHub.AllowLegacyTokens != (v == "true") {
+		if cfg.Auth.GitHub == nil || cfg.Auth.GitHub.AllowLegacyTokens != (v != "false") {
 			t.Fatalf("wrong legacy mode for %q", v)
 		}
 	}

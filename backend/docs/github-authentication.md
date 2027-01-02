@@ -63,22 +63,18 @@ HTTP または HTTPS の絶対 URL を指定し、ユーザー情報・クエリ
 
 ## ブラウザログインと移行
 
-GitHub OAuth または GitHub Connection を設定します。組み込み OAuth でも GitHub の認可情報を保存するために Connection 用の暗号化対応ストレージが必要です。
-
-OAuth コールバックは code と state を検証し、GitHub のアクセストークンをサーバー側の Connection に保存します。レスポンスの access_token は有効期間 24 時間の ccplant API トークンです。ログアウトするとそのブラウザのセッションが失効します。Connection は他のセッションやチーム同期でも使うため維持されます。
-
-旧 Cookie の利用者は一度ログインし直してください。同じ GitHub アカウントでログインすると既存のユーザーに紐づきます。旧 Cookie や PAT を API トークンに直接交換する経路はありません。CLI や自動化で GitHub トークンを送信していた場合は ccplant の API トークンに切り替えてください。
-
-### 旧方式への切り替え
+既定では GitHub Token による API 認証と既存のブラウザ Cookie を引き続き使用できます。エージェントからの GitHub Token による直接認証を防ぐには、新方式を有効にしてください。
 
 API サーバーで環境変数 `AGENTAPI_AUTH_GITHUB_ALLOW_LEGACY_TOKENS` を設定し、全レプリカを再起動します。フロントエンドの環境変数は不要です。GitHub 認証自体は `AGENTAPI_AUTH_GITHUB_ENABLED=true` が前提です。
 
 | 値 | 新規ブラウザログイン | GitHub Token による直接認証 |
 | --- | --- | --- |
-| 未設定または `false`（既定） | ccplant API Token を発行し、GitHub API には Connection を使用 | 拒否 |
-| `true` | 旧方式の GitHub 認証情報を暗号化 Cookie に保存 | 許可 |
+| 未設定または `true`（既定） | 旧方式の GitHub 認証情報を暗号化 Cookie に保存 | 許可 |
+| `false` | ccplant API Token を発行し、GitHub API には Connection を使用 | 拒否 |
 
-旧方式は移行時の一時的な互換設定です。エージェントから GitHub Token を使って直接認証できるようになるため、利用範囲に注意してください。既存の ccplant API Token はどちらの方式でも使えます。旧方式から新方式へ戻したら、GitHub Token を使っていたブラウザでは再ログインしてください。
+新方式では組み込み OAuth でも Connection 用の暗号化対応ストレージが必要です。OAuth コールバックは code と state を検証し、GitHub のアクセストークンを Connection に保存します。レスポンスの access_token は有効期間 24 時間の ccplant API トークンです。ログアウトするとそのブラウザのセッションが失効します。
+
+新方式への切り替え後、旧 Cookie の利用者は同じ GitHub アカウントで再ログインしてください。CLI や自動化では ccplant API トークンを使用してください。既存の ccplant API トークンはどちらの方式でも使えます。
 
 ## 設定ファイルの作成
 

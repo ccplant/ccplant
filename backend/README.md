@@ -315,7 +315,7 @@ External Session Manager configuration, see [docs/external-session-manager.md](d
 agentapi-proxy supports flexible authentication mechanisms:
 
 - **Static API Keys**: Pre-configured API keys with role-based permissions
-- **GitHub OAuth**: Browser login issues a ccplant API token and keeps GitHub credentials in a server-side Connection
+- **GitHub OAuth**: GitHub tokens remain supported by default. Set `AGENTAPI_AUTH_GITHUB_ALLOW_LEGACY_TOKENS=false` to use ccplant browser tokens and server-side Connections.
 - **GitHub OAuth Flow**: Full OAuth2 flow for web applications
 - **Hybrid Mode**: Combine multiple authentication methods
 

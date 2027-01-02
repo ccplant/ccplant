@@ -13,7 +13,7 @@ backend:
   config:
     auth:
       github:
-        allowLegacyTokens: false
+        allowLegacyTokens: true
   # Pure-Go CLI image for workers, Session Managers, and CLI injection.
   image:
     repository: ghcr.io/ccplant/ccplant

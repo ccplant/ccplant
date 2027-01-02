@@ -9,17 +9,17 @@ frontendの認証Cookie用Secretを先に作成してください。
 
 ## GitHub 認証の切り替え
 
-GitHub 認証が有効な場合、既定ではブラウザに ccplant API Token を発行し、GitHub API には Connection を使います。
+GitHub 認証が有効な場合、既定では GitHub Token での直接認証と既存のブラウザ Cookie を引き続き使えます。
 
 ```yaml
 backend:
   config:
     auth:
       github:
-        allowLegacyTokens: false
+        allowLegacyTokens: true
 ```
 
-一時的に旧方式へ戻す場合は `true` にします。GitHub Token で API に直接認証できるようになるため、エージェントからの直接認証を防ぐ場合は `false` を維持してください。旧方式から戻す際はブラウザで再ログインが必要です。
+直接認証を無効にするには `false` を指定してください。再ログイン後は ccplant API Token と Connection を使います。
 
 ## GitHub token broker をクラスター内で呼び出す
 

@@ -75,7 +75,7 @@ type BootstrapAdminAuthConfig struct {
 
 // GitHubAuthConfig represents GitHub OAuth authentication
 type GitHubAuthConfig struct {
-	AllowLegacyTokens bool               `json:"allow_legacy_tokens,omitempty" mapstructure:"allow_legacy_tokens"`
+	AllowLegacyTokens bool               `json:"allow_legacy_tokens" mapstructure:"allow_legacy_tokens"`
 	Enabled           bool               `json:"enabled" mapstructure:"enabled"`
 	ConnectionID      string             `json:"connection_id,omitempty" mapstructure:"connection_id"`
 	BaseURL           string             `json:"base_url" mapstructure:"base_url"`
@@ -1851,7 +1851,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("auth.bootstrap_admin.token", "")
 	v.SetDefault("auth.admin_key", "")
 	v.SetDefault("auth.github.enabled", false)
-	v.SetDefault("auth.github.allow_legacy_tokens", false)
+	v.SetDefault("auth.github.allow_legacy_tokens", true)
 	v.SetDefault("auth.github.base_url", "https://api.github.com")
 	v.SetDefault("auth.github.token_header", "Authorization")
 	v.SetDefault("auth.github.oauth.client_id", "")

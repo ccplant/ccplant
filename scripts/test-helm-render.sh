@@ -155,13 +155,13 @@ assert_env_value() {
 }
 
 legacy_auth_env=AGENTAPI_AUTH_GITHUB_ALLOW_LEGACY_TOKENS
-assert_env_value "$legacy_auth_env" false "$TMP_DIR/backend-default.yaml"
-assert_env_value "$legacy_auth_env" false "$TMP_DIR/ccplant-default.yaml"
+assert_env_value "$legacy_auth_env" true "$TMP_DIR/backend-default.yaml"
+assert_env_value "$legacy_auth_env" true "$TMP_DIR/ccplant-default.yaml"
 "$HELM_BIN" template ccplant "$REPO_ROOT/chart/ccplant" \
-  --set backend.config.auth.github.allowLegacyTokens=true \
-  --set "backend.api.env[0].name=$legacy_auth_env" --set-string 'backend.api.env[0].value=false' \
+  --set backend.config.auth.github.allowLegacyTokens=false \
+  --set "backend.api.env[0].name=$legacy_auth_env" --set-string 'backend.api.env[0].value=true' \
   >"$TMP_DIR/legacy-login.yaml"
-assert_env_value "$legacy_auth_env" true "$TMP_DIR/legacy-login.yaml"
+assert_env_value "$legacy_auth_env" false "$TMP_DIR/legacy-login.yaml"
 test "$(grep -c "$legacy_auth_env" "$TMP_DIR/legacy-login.yaml")" -eq 1
 
 # The API reads the legacy organization-wide MCP Secret through an optional
@@ -391,7 +391,7 @@ assert_contains 'name: "session-count-db"' "$TMP_DIR/session-count.yaml"
 "$HELM_BIN" template session-count-cloud-run "$REPO_ROOT/backend/helm/agentapi-proxy" \
   --show-only templates/cloud-run-service.yaml \
   --set cloudRun.enabled=true \
-  --set config.auth.github.allowLegacyTokens=true \
+  --set config.auth.github.allowLegacyTokens=false \
   --set cloudRun.service.name=session-count \
   --set cloudRun.service.project=test-project \
   --set cloudRun.service.region=asia-northeast1 \
@@ -401,7 +401,7 @@ assert_contains 'name: "session-count-db"' "$TMP_DIR/session-count.yaml"
   --set config.sessionCount.databaseUrlSecretRef.name=session-count-db \
   --set config.sessionCount.authTokenSecretRef.name=session-count-db \
   >"$TMP_DIR/session-count-cloud-run.yaml"
-assert_env_value "$legacy_auth_env" true "$TMP_DIR/session-count-cloud-run.yaml"
+assert_env_value "$legacy_auth_env" false "$TMP_DIR/session-count-cloud-run.yaml"
 assert_contains 'name: AGENTAPI_SESSION_COUNT_ENABLED' "$TMP_DIR/session-count-cloud-run.yaml"
 assert_contains 'name: AGENTAPI_SESSION_COUNT_DATABASE_URL' "$TMP_DIR/session-count-cloud-run.yaml"
 

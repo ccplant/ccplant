@@ -604,6 +604,8 @@ sequenceDiagram
 
 ### 6.3 GitHub OAuth 認証フロー
 
+以下は `AGENTAPI_AUTH_GITHUB_ALLOW_LEGACY_TOKENS=false` の場合です。既定では従来の GitHub Token 認証を使用します。
+
 ```mermaid
 sequenceDiagram
     participant User as Browser

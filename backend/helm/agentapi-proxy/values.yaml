@@ -1008,8 +1008,8 @@ config:
     github:
       enabled: false
       baseUrl: "https://api.github.com"
-      # Temporary rollback only. Allows direct GitHub token authentication.
-      allowLegacyTokens: false
+      # Set false to require ccplant API tokens instead of GitHub credentials.
+      allowLegacyTokens: true
       tokenHeader: "Authorization"
       oauth:
         clientId: ""

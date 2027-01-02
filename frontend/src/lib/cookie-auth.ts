@@ -204,16 +204,9 @@ export async function getAuthSessionFromCookie(): Promise<AuthCookiePayload | nu
       return null;
     }
 
-    const session = decryptAuthCookie(encryptedCookie);
-    // Legacy GitHub credentials cannot be exchanged for a login. Google
-    // sessions used the same cookie type but already carry an API key.
-    if (session.type === 'github_oauth'
-      && !browserToken.test(session.access_token)
-      && !/^[a-f0-9]{64}$/.test(session.access_token)
-      && !(session.legacy_github_token === true && legacyGitHubToken.test(session.access_token))) {
-      return null;
-    }
-    return session;
+    // Older OAuth cookies have no mode marker. The API decides whether
+    // their credential is still valid under the current authentication mode.
+    return decryptAuthCookie(encryptedCookie);
   } catch (error) {
     console.error('Failed to decrypt authentication cookie:', error);
     return null;

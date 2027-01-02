@@ -65,7 +65,7 @@ func TestBrowserTokenLifecycle(t *testing.T) {
 	call("GET", "/user/info", "X-API-Key", second.AccessToken, 401)
 }
 
-func TestLegacyGitHubLoginOptIn(t *testing.T) {
+func TestLegacyGitHubLogin(t *testing.T) {
 	s, github := setupTestServerWithOAuthMode(t, true)
 	defer github.Close()
 	_, state, err := s.oauthProvider.GenerateAuthURL("http://localhost:3000/callback")
