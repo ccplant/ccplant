@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -105,14 +106,17 @@ func TestCodexDeviceAuthCallbackUsesAttemptTokenAuthentication(t *testing.T) {
 }
 
 func TestAuthenticateTriggerExecution(t *testing.T) {
-	for _, origin := range []string{"schedule", "webhook"} {
+	for _, origin := range []string{"schedule", "webhook", "slackbot"} {
 		t.Run(origin, func(t *testing.T) {
 			now := time.Now()
 			claims := executiontoken.ExecutionClaims{ExecutionID: "e", SessionID: "session", UserID: "alice", Teams: []string{"org/team"}, ExpiresAt: now.Add(time.Minute).Unix()}
-			if origin == "schedule" {
+			switch origin {
+			case "schedule":
 				claims.ScheduleID = "s"
-			} else {
+			case "webhook":
 				claims.WebhookID = "w"
+			case "slackbot":
+				claims.SlackBotID = "b"
 			}
 			token, err := executiontoken.SignExecutionToken([]byte("secret"), claims)
 			if err != nil {
@@ -125,8 +129,33 @@ func TestAuthenticateTriggerExecution(t *testing.T) {
 			if !authenticateTriggerExecution(ctx, "secret", now) {
 				t.Fatal("valid execution token rejected")
 			}
-			if user := GetUserFromContext(ctx); user == nil || string(user.ID()) != "alice" {
+			user := GetUserFromContext(ctx)
+			if user == nil || string(user.ID()) != "alice" {
 				t.Fatalf("user=%v", user)
+			}
+			want := []entities.Permission{
+				"session:start", "session:create", "session:read", "session_pool:use",
+				"workspace:use", "credentials:use", "sandbox_policy:assign", "storage:attach", "user_file:use",
+			}
+			got := user.Permissions()
+			slices.Sort(got)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Fatalf("trigger user permissions = %v, want %v", got, want)
+			}
+			actor, ok := AuthenticatedPrincipalFromContext(ctx.Request().Context())
+			if !ok {
+				t.Fatal("missing trigger principal")
+			}
+			// Legacy session:read is used by the authorization context only.
+			want = slices.DeleteFunc(want, func(p entities.Permission) bool { return p == entities.PermissionSessionRead })
+			got = slices.Clone(actor.snapshot.permissions)
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Fatalf("trigger principal permissions = %v, want %v", got, want)
+			}
+			if GetAuthorizationContext(ctx).CanCreateInTeam("org/other") {
+				t.Fatal("unexpected access outside execution token teams")
 			}
 			if !GetAuthorizationContext(ctx).CanCreateInTeam("org/team") {
 				t.Fatal("team context not restored")
@@ -141,5 +170,18 @@ func TestGitHubConnectionCallbackUsesStateAuthentication(t *testing.T) {
 	}
 	if isOAuthEndpoint("/auth/github-connections") {
 		t.Fatal("authenticated GitHub connection endpoints must not bypass authentication")
+	}
+}
+
+func TestTriggerPrincipalDoesNotAddCredentialsUse(t *testing.T) {
+	ctx := echo.New().NewContext(httptest.NewRequest("POST", "/start", nil), httptest.NewRecorder())
+	ctx.Set("trigger_execution_claims", executiontoken.ExecutionClaims{UserID: "alice"})
+	user := entities.NewUser("alice", entities.UserTypeRegular, "alice")
+	user.MarkNamedAPIToken()
+	user.SetPermissions([]entities.Permission{entities.PermissionSessionStart, entities.PermissionSessionCreate})
+	attachStoragePrincipal(ctx, buildAuthorizationContext(user))
+	actor, ok := AuthenticatedPrincipalFromContext(ctx.Request().Context())
+	if !ok || !actor.HasPermission(entities.PermissionSessionStart) || actor.HasPermission(entities.PermissionCredentialsUse) {
+		t.Fatal("trigger principal must respect the assigned permissions")
 	}
 }
