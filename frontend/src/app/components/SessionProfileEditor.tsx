@@ -1472,11 +1472,11 @@ export default function SessionProfileEditor({
               </div>
             </div>}
             {active.slug === 'secrets' && <div className="space-y-5">
-              <SecretBindingEditor key={settingsTeamId || teamId || 'personal'} profile scope={settingsTeamId || (scope === 'team' ? teamId : undefined)} secrets={availableSecrets} servers={Object.keys(mcpServers)} saved={legacyConfig?.secret_bindings} bindings={bindings} onChange={next => { setBindings(next); setDirty(true) }} />
+              <SecretBindingEditor key={settingsTeamId || teamId || 'personal'} profile files={profileFiles.map(file => file.path.trim()).filter(Boolean)} scope={settingsTeamId || (scope === 'team' ? teamId : undefined)} secrets={availableSecrets} servers={Object.keys(mcpServers)} saved={legacyConfig?.secret_bindings} bindings={bindings} onChange={next => { setBindings(next); setDirty(true) }} />
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">参照するシークレット</label>
+                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">設定から引き継ぐシークレット</label>
                 <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
-                  このプロファイルで開始するセッションへ投影するシークレットを選択します。値は表示されません。
+                  設定で割り当て済みのシークレットを一部だけ使う場合は、引き継ぐものにチェックを入れてください。
                 </p>
                 {availableSecrets.length === 0 ? (
                   <div className="rounded-lg bg-gray-50 py-8 text-center text-sm text-gray-500 dark:bg-gray-800 dark:text-gray-400">
@@ -1496,7 +1496,7 @@ export default function SessionProfileEditor({
                     })}
                   </div>
                 )}
-                {selectedSecretIds.length === 0 && availableSecrets.length > 0 && <p className="mt-3 text-xs text-gray-500">未選択の場合、既存プロファイルとの互換性のため、この設定スコープで投影が設定されたすべてのシークレットを使用します。</p>}
+                {selectedSecretIds.length === 0 && availableSecrets.length > 0 && <p className="mt-3 text-xs text-gray-500">未選択のため、設定で割り当て済みのシークレットをすべて引き継ぎます。</p>}
               </div>
             </div>}
             {active.slug === 'files' && <div className="space-y-5">

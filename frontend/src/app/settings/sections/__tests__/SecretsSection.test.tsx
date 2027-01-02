@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildSecretPayload, buildSecretValuePatch, type SecretEntry } from '../SecretsSection'
+import { secretUses, buildSecretPayload, buildSecretValuePatch, type SecretEntry } from '../SecretsSection'
 
 describe('buildSecretPayload', () => {
   it('maps environment, file, and arbitrary key/value usages to the API payload', () => {
@@ -29,4 +29,16 @@ describe('buildSecretValuePatch', () => {
       { key: ' added ', value: 'added-secret', existing: false, deleted: false },
     ])).toEqual({ replace: 'new-secret', remove: null, added: 'added-secret' })
   })
+})
+
+it('lists only this secret’s settings targets and deduplicates projections', () => {
+  const uses = secretUses({
+    id: 'one', name: 'GitHub', version: 1, created_at: '', updated_at: '', keys: ['token'],
+    projections: [{ type: 'env', key: 'token', env_name: 'TOKEN' }],
+  }, [
+    { secret_id: 'one', key: 'token', kind: 'env', name: 'TOKEN' },
+    { secret_id: 'two', key: 'token', kind: 'env', name: 'OTHER' },
+    { secret_id: 'one', key: 'token', kind: 'mcp_header', name: 'Authorization', server: 'github' },
+  ])
+  expect(uses).toEqual(['token → 環境変数 · TOKEN', 'token → github · MCP ヘッダー · Authorization'])
 })
