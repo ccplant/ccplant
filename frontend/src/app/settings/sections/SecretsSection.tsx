@@ -4,7 +4,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { KeyRound, Plus, X } from 'lucide-react'
 import { SettingsPageHeader } from '@/components/settings'
 import { createAgentAPIProxyClientFromStorage } from '@/lib/agentapi-proxy-client'
-import type { SecretProjection, SettingsSecret } from '@/types/settings'
+import { formatSecretTarget } from '@/components/settings/secretTargets'
+import type { SecretBinding, SecretProjection, SettingsSecret } from '@/types/settings'
 import { useSettingsScope } from '../SettingsScopeContext'
 
 export type SecretEntry = { key: string; value: string; type: 'unset' | 'env' | 'file' | 'kv'; target: string; permissions: '0400' | '0600' }
@@ -39,8 +40,25 @@ export const buildSecretValuePatch = (entries: SecretValueEdit[]) => {
   return values
 }
 
+export function secretUses(secret: SettingsSecret, bindings: SecretBinding[] = []) {
+  const targets = bindings.filter(b => b.secret_id === secret.id)
+  const projections = (secret.projections ?? []).map(p => ({
+    kind: p.type, name: (p.type === 'env' ? p.env_name : p.path) || p.key,
+    secret_id: secret.id, key: p.key,
+  }))
+  return [...new Set([...targets, ...projections].map(b => b.key + ' → ' + formatSecretTarget(b)))]
+}
+
+function Usage({ uses }: { uses: string[] }) {
+  return <div className="mt-2 break-all text-xs text-gray-600 dark:text-gray-300">
+    {uses.length ? <ul aria-label="この設定での割り当て">{uses.map(use => <li key={use}>{use}</li>)}</ul>
+      : 'この設定での割り当てなし'}
+  </div>
+}
+
 export function SecretsSection() {
-  const { scopeId } = useSettingsScope()
+  const { scopeId, settings } = useSettingsScope()
+  const [query, setQuery] = useState('')
   const [secrets, setSecrets] = useState<SettingsSecret[]>([])
   const [isCreateOpen, setIsCreateOpen] = useState(false)
   const [editingSecret, setEditingSecret] = useState<SettingsSecret | null>(null)
@@ -112,18 +130,24 @@ export function SecretsSection() {
     finally { setIsSubmitting(false) }
   }
 
+  const search = query.trim().toLowerCase()
+  const rows = secrets.map(secret => ({ secret, uses: secretUses(secret, settings.secret_bindings) }))
+    .filter(({ secret, uses }) => [secret.name, ...secret.keys, ...(secret.tags ?? []), ...uses]
+      .some(text => text.toLowerCase().includes(search)))
+
   return <>
-    <SettingsPageHeader title="シークレット" description="任意のキーと値を安全に保存します。保存済みの値は再表示されません。SlackBot やセッションプロファイルから参照できます。" />
+    <SettingsPageHeader title="シークレット" description="環境変数や MCP の値は通常の保存で自動登録されます。同じキーを使うすべての利用先の値をまとめて更新できます。" />
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-4">
-        <p className="text-sm text-gray-600 dark:text-gray-400">登録したシークレットは、利用する機能側で選択して参照できます。</p>
+        <p className="text-sm text-gray-600 dark:text-gray-400">再利用するには、利用先で「既存のシークレットを使う」を開きます。ここに表示する割り当ては現在の設定に限られ、プロファイルや SlackBot などの参照は含みません。</p>
         <button type="button" onClick={() => setIsCreateOpen(true)} className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700"><Plus className="h-4 w-4" /> 追加</button>
       </div>
       {error && !isCreateOpen && !editingSecret && <p role="alert" className="text-sm text-red-600">{error}</p>}
-      {secrets.length > 0 ? <div className="space-y-2">{secrets.map(secret => <div key={secret.id} className="flex items-center justify-between rounded-lg border border-gray-200 p-4 transition-colors hover:border-gray-300 dark:border-gray-700 dark:hover:border-gray-600">
-        <div className="flex min-w-0 items-center gap-3"><KeyRound className="h-5 w-5 shrink-0 text-gray-400" /><div className="min-w-0"><div className="font-medium text-gray-900 dark:text-white">{secret.name}</div><div className="mt-1 truncate text-xs text-gray-500">キー: {secret.keys.join(', ')}</div>{!!secret.tags?.length && <div className="mt-1 truncate text-xs text-gray-500">タグ: {secret.tags.join(', ')}</div>}</div></div>
-        <div className="flex items-center gap-1"><button type="button" className="rounded px-3 py-1 text-sm text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/20" onClick={() => openEdit(secret)}>中身を編集</button><button type="button" className="rounded px-3 py-1 text-sm text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20" onClick={async () => { if (confirm(`「${secret.name}」を削除しますか？`)) { await createAgentAPIProxyClientFromStorage().deleteSettingsSecret(scopeId, secret.id); await reload() } }}>削除</button></div>
-      </div>)}</div> : !error && <div className="rounded-lg bg-gray-50 py-8 text-center text-sm text-gray-500 dark:bg-gray-800 dark:text-gray-400">シークレットはまだありません</div>}
+      {!!secrets.length && <input type="search" aria-label="シークレットを検索" placeholder="名前・キー・タグ・割り当て先で検索" value={query} onChange={event => setQuery(event.target.value)} className="w-full rounded-lg border bg-transparent px-3 py-2 text-sm" />}
+      {rows.length > 0 ? <div className="space-y-2">{rows.map(({ secret, uses }) => <div key={secret.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-200 p-4 transition-colors hover:border-gray-300 dark:border-gray-700 dark:hover:border-gray-600">
+        <div className="flex min-w-0 flex-1 basis-64 items-center gap-3 break-all"><KeyRound className="h-5 w-5 shrink-0 text-gray-400" /><div className="min-w-0"><div className="font-medium text-gray-900 dark:text-white">{secret.name}</div><div className="mt-1 truncate text-xs text-gray-500">キー: {secret.keys.join(', ')}</div>{!!secret.tags?.length && <div className="mt-1 truncate text-xs text-gray-500">タグ: {secret.tags.join(', ')}</div>}<Usage uses={uses} /></div></div>
+        <div className="flex items-center gap-1"><button type="button" className="rounded px-3 py-1 text-sm text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/20" onClick={() => openEdit(secret)}>キーと値を編集</button><button type="button" className="rounded px-3 py-1 text-sm text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20" onClick={async () => { if (confirm(`「${secret.name}」を削除しますか？`)) { await createAgentAPIProxyClientFromStorage().deleteSettingsSecret(scopeId, secret.id); await reload() } }}>削除</button></div>
+      </div>)}</div> : !error && <div className="rounded-lg bg-gray-50 py-8 text-center text-sm text-gray-500 dark:bg-gray-800 dark:text-gray-400">{secrets.length ? '条件に合うシークレットがありません' : 'シークレットはまだありません'}</div>}
     </div>
 
     {isCreateOpen && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
@@ -158,9 +182,13 @@ export function SecretsSection() {
 
     {editingSecret && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
       <div className="w-full max-w-2xl overflow-hidden rounded-lg bg-white shadow-xl dark:bg-gray-800">
-        <div className="flex items-center justify-between border-b border-gray-200 px-6 py-4 dark:border-gray-700"><div><h2 className="text-lg font-semibold text-gray-900 dark:text-white">{editingSecret.name} の中身を編集</h2><p className="mt-1 text-xs text-gray-500">保存済みの値は表示されません。空欄のままなら現在の値を保持します。</p></div><button type="button" aria-label="閉じる" disabled={isSubmitting} onClick={closeEdit} className="text-gray-400 hover:text-gray-600 disabled:opacity-50 dark:hover:text-gray-300"><X className="h-5 w-5" /></button></div>
+        <div className="flex items-center justify-between border-b border-gray-200 px-6 py-4 dark:border-gray-700"><div><h2 className="text-lg font-semibold text-gray-900 dark:text-white">{editingSecret.name} のキーと値を編集</h2><p className="mt-1 text-xs text-gray-500">保存済みの値は表示されません。空欄のままなら現在の値を保持します。</p></div><button type="button" aria-label="閉じる" disabled={isSubmitting} onClick={closeEdit} className="text-gray-400 hover:text-gray-600 disabled:opacity-50 dark:hover:text-gray-300"><X className="h-5 w-5" /></button></div>
         <form onSubmit={saveEdits} className="max-h-[75vh] space-y-4 overflow-y-auto px-6 py-4">
           {error && <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-400">{error}</div>}
+          <div className="rounded-lg border p-3 text-sm">
+            値を変更すると、同じキーを参照するプロファイルなどにも反映されます。
+            <Usage uses={secretUses(editingSecret, settings.secret_bindings)} />
+          </div>
           <SecretTagsInput value={editTags} onChange={setEditTags} />
           <div className="space-y-3">{valueEdits.map((entry, index) => <div key={`${entry.existing ? 'existing' : 'new'}-${index}`} className={`grid gap-2 rounded-lg border p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] ${entry.deleted ? 'border-red-200 bg-red-50/50 opacity-70 dark:border-red-900 dark:bg-red-900/10' : 'border-gray-200 bg-gray-50 dark:border-gray-600 dark:bg-gray-900/40'}`}>
             <input aria-label={`キー ${index + 1}`} readOnly={entry.existing} className="rounded-md border border-gray-300 bg-white px-3 py-2 font-mono text-sm read-only:bg-gray-100 dark:border-gray-600 dark:bg-gray-700 dark:read-only:bg-gray-800" placeholder="キー" value={entry.key} onChange={e => setValueEdits(rows => rows.map((row, i) => i === index ? { ...row, key: e.target.value } : row))} />

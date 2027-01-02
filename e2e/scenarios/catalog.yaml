@@ -2514,7 +2514,7 @@ scenarios:
     capabilities: [chromium]
   - id: frontend.settings.secret-values-edit
     category: settings
-    description: 保存済みSecret値を表示せず、画面から値の上書き、keyの追加・削除を差分更新できる
+    description: 環境変数の通常保存、既存キーの再利用、割り当て先の検索、保存値を表示しない差分更新を確認する
     kind: playwright
     tag: "@settings-secret-values-edit"
     timeout: 2m
